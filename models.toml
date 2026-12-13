@@ -1,0 +1,13 @@
+[agents.agy]
+command = ["agy", "--model", "{model}", "--mode", "auto", "-i", "{task}"]
+
+[agents.claude]
+command = ["claude", "--model", "{model}", "--permission-mode", "acceptEdits", "{task}"]
+
+[roles.implementer]
+agent = "agy"
+model = "gemini-4-hydrogen-high"
+
+[roles.reviewer]
+agent = "agy"
+model = "gemini-4-neon-high"

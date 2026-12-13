@@ -1,0 +1,152 @@
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+from typing import Sequence
+
+from baton.config import ConfigError, load_models_config, load_repo_config, resolve_models
+from baton.github import ExternalCommandError, GitHubClient
+from baton.issue import create_issue_from_file, lint_issue, resolve_repo_target
+from baton.lead import TicketLead
+from baton.tick import collect_status, run_tick
+
+
+def _cmd_issue_lint(args: argparse.Namespace) -> int:
+    path = Path(args.file)
+    if not path.exists():
+        sys.stderr.write(f"오류: 파일을 찾을 수 없습니다: {path}\n")
+        return 1
+
+    allowed_risks = None
+    if args.repo:
+        repo_path = Path(args.repo).expanduser().resolve()
+        if (repo_path / "baton.toml").exists():
+            allowed_risks = load_repo_config(repo_path).issue_risks
+
+    result = lint_issue(path.read_text(encoding="utf-8"), allowed_risks=allowed_risks)
+    if not result.ok:
+        for err in result.errors:
+            sys.stderr.write(f"오류: {err}\n")
+        return 1
+
+    assert result.issue is not None
+    sys.stdout.write(f"통과: 종류={result.issue.kind}, 크기={result.issue.size}, 위험={result.issue.risk}\n")
+    return 0
+
+
+def _cmd_issue_create(args: argparse.Namespace) -> int:
+    path = Path(args.file)
+    if not path.exists():
+        sys.stderr.write(f"오류: 파일을 찾을 수 없습니다: {path}\n")
+        return 1
+
+    gh = GitHubClient()
+    ref, result = create_issue_from_file(gh, args.repo, path, title=args.title)
+    if not result.ok:
+        for err in result.errors:
+            sys.stderr.write(f"오류: {err}\n")
+        return 1
+
+    sys.stdout.write(f"등록됨: #{ref.number} {ref.url}\n")
+    return 0
+
+
+def _cmd_labels_ensure(args: argparse.Namespace) -> int:
+    gh = GitHubClient()
+    repo_slug, _ = resolve_repo_target(gh, args.repo)
+    created, skipped = gh.ensure_labels(repo_slug)
+    for name in created:
+        sys.stdout.write(f"생성: {name}\n")
+    for name in skipped:
+        sys.stdout.write(f"건너뜀: {name}\n")
+    return 0
+
+
+def _cmd_tick(args: argparse.Namespace) -> int:
+    projects_path = Path(args.projects).expanduser() if args.projects else None
+    run_tick(dry_run=args.dry_run, projects_path=projects_path)
+    return 0
+
+
+def _cmd_lead(args: argparse.Namespace) -> int:
+    repo_path = Path(args.repo_path).expanduser() if args.repo_path else None
+    lead = TicketLead(args.ticket, repo_path=repo_path)
+    return lead.run(once=args.once)
+
+
+def _cmd_status(args: argparse.Namespace) -> int:
+    projects_path = Path(args.projects).expanduser() if args.projects else None
+    collect_status(projects_path=projects_path)
+    return 0
+
+
+def _cmd_models(args: argparse.Namespace) -> int:
+    models_cfg = load_models_config()
+    repo_cfg = load_repo_config(Path(args.repo)) if args.repo else None
+    resolved, warnings = resolve_models(models_cfg, repo_cfg)
+    for role, rm in resolved.items():
+        sys.stdout.write(f"{role}: {rm.agent} / {rm.model}\n")
+    for w in warnings:
+        sys.stderr.write(f"{w}\n")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="baton", description="에이전트 하네스 CLI")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_issue = sub.add_parser("issue", help="이슈 형식 검사 및 등록")
+    issue_sub = p_issue.add_subparsers(dest="issue_command", required=True)
+
+    p_lint = issue_sub.add_parser("lint", help="이슈 초안 형식 검사")
+    p_lint.add_argument("file", help="이슈 초안 마크다운 파일")
+    p_lint.add_argument("--repo", help="저장소 경로(선택)")
+    p_lint.set_defaults(func=_cmd_issue_lint)
+
+    p_create = issue_sub.add_parser("create", help="형식 검사 후 GitHub 이슈 등록")
+    p_create.add_argument("--repo", required=True, help="저장소 경로 또는 owner/name")
+    p_create.add_argument("--file", required=True, help="이슈 초안 마크다운 파일")
+    p_create.add_argument("--title", help="이슈 제목(파일 첫 줄 '# 제목' 대신 지정)")
+    p_create.set_defaults(func=_cmd_issue_create)
+
+    p_labels = sub.add_parser("labels", help="저장소 h: 라벨 관리")
+    labels_sub = p_labels.add_subparsers(dest="labels_command", required=True)
+    p_ensure = labels_sub.add_parser("ensure", help="필수 h: 라벨 생성")
+    p_ensure.add_argument("--repo", required=True, help="저장소 경로 또는 owner/name")
+    p_ensure.set_defaults(func=_cmd_labels_ensure)
+
+    p_tick = sub.add_parser("tick", help="등록된 저장소를 조회해 리드 실행")
+    p_tick.add_argument("--dry-run", action="store_true", help="변경 없이 할 일만 출력")
+    p_tick.add_argument("--projects", help="projects.toml 경로(선택)")
+    p_tick.set_defaults(func=_cmd_tick)
+
+    p_lead = sub.add_parser("lead", help="티켓 하나를 끝까지 진행")
+    p_lead.add_argument("ticket", help="티켓 식별자 (<owner/name>#<번호>)")
+    p_lead.add_argument("--repo-path", help="로컬 저장소 경로(선택)")
+    p_lead.add_argument("--once", action="store_true", help="한 단계만 실행")
+    p_lead.set_defaults(func=_cmd_lead)
+
+    p_status = sub.add_parser("status", help="진행 중인 티켓 상태 조회")
+    p_status.add_argument("--projects", help="projects.toml 경로(선택)")
+    p_status.set_defaults(func=_cmd_status)
+
+    p_models = sub.add_parser("models", help="역할별 에이전트와 모델 확인")
+    p_models.add_argument("--repo", help="저장소 경로(선택)")
+    p_models.set_defaults(func=_cmd_models)
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return int(args.func(args))
+    except (ConfigError, ExternalCommandError, ValueError) as exc:
+        sys.stderr.write(f"오류: {exc}\n")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

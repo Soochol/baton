@@ -1,0 +1,513 @@
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Protocol, Sequence
+
+
+class CommandResult(Protocol):
+    returncode: int
+    stdout: str
+    stderr: str
+
+
+Runner = Callable[[list[str], Path | None], CommandResult]
+
+
+class ExternalCommandError(RuntimeError):
+    def __init__(self, cmd: Sequence[str], returncode: int, stderr: str) -> None:
+        self.cmd = list(cmd)
+        self.returncode = returncode
+        self.stderr = stderr
+        super().__init__(f"명령 실패 ({returncode}): {' '.join(cmd)}\n{stderr.strip()}")
+
+
+def default_runner(cmd: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        cmd,
+        cwd=str(cwd) if cwd else None,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+
+H_LABELS: list[tuple[str, str, str]] = [
+    ("h:ready", "0E8A16", "baton: 접수 대기"),
+    ("h:impl", "1D76DB", "baton: 구현 진행"),
+    ("h:verify", "5319E7", "baton: 검증 진행"),
+    ("h:review", "FBCA04", "baton: 리뷰 진행"),
+    ("h:ship-wait", "006B75", "baton: PR 준비됨, 사람 머지 대기"),
+    ("h:merged", "6F42C1", "baton: PR 머지 완료"),
+    ("h:followup", "C5DEF5", "baton: 리뷰 후속 개선"),
+    ("h:needs-you", "D93F0B", "baton: 사람 차례"),
+    ("h:human", "B60205", "baton: 사람 개입 필요"),
+]
+
+
+@dataclass(frozen=True)
+class IssueRef:
+    number: int
+    url: str
+
+
+@dataclass(frozen=True)
+class Issue:
+    number: int
+    title: str
+    body: str
+    author: str
+    labels: list[str]
+    state: str
+    url: str
+    created_at: str = ""
+    updated_at: str = ""
+
+
+@dataclass(frozen=True)
+class Comment:
+    id: int
+    body: str
+    author: str = ""
+
+
+@dataclass(frozen=True)
+class PullRequest:
+    number: int
+    url: str
+    state: str
+    head_ref: str
+    head_oid: str
+    base_ref: str = "main"
+    title: str = ""
+    merge_commit_oid: str = ""
+    mergeable: str = ""
+
+
+_ISSUE_URL_RE = re.compile(r"/issues/(\d+)\s*$")
+_PR_URL_RE = re.compile(r"/pull/(\d+)\s*$")
+
+
+class GitHubClient:
+    def __init__(self, runner: Runner = default_runner) -> None:
+        self._runner = runner
+
+    def _run(self, args: list[str], cwd: Path | None = None) -> str:
+        cmd = ["gh", *args]
+        res = self._runner(cmd, cwd)
+        if res.returncode != 0:
+            raise ExternalCommandError(cmd, res.returncode, res.stderr)
+        return res.stdout
+
+    def _run_json(self, args: list[str], cwd: Path | None = None) -> Any:
+        out = self._run(args, cwd)
+        if not out.strip():
+            return None
+        return json.loads(out)
+
+    def resolve_repo_slug(self, repo_path: Path) -> str:
+        data = self._run_json(["repo", "view", "--json", "nameWithOwner"], cwd=repo_path)
+        if not isinstance(data, dict) or not data.get("nameWithOwner"):
+            raise ExternalCommandError(["gh", "repo", "view"], 1, f"저장소 이름을 찾을 수 없습니다: {repo_path}")
+        return str(data["nameWithOwner"])
+
+    def get_repo_owner(self, repo: str) -> str:
+        data = self._run_json(["repo", "view", repo, "--json", "owner"])
+        if isinstance(data, dict):
+            owner = data.get("owner")
+            if isinstance(owner, dict) and owner.get("login"):
+                return str(owner["login"])
+        return repo.split("/", 1)[0]
+
+    def get_default_branch(self, repo: str) -> str:
+        data = self._run_json(["repo", "view", repo, "--json", "defaultBranchRef"])
+        if isinstance(data, dict):
+            ref = data.get("defaultBranchRef")
+            if isinstance(ref, dict) and ref.get("name"):
+                return str(ref["name"])
+        return "main"
+
+    def list_labels(self, repo: str) -> list[str]:
+        data = self._run_json(["label", "list", "-R", repo, "--limit", "200", "--json", "name"])
+        if not isinstance(data, list):
+            return []
+        return [str(item["name"]) for item in data if isinstance(item, dict) and "name" in item]
+
+    def create_label(self, repo: str, name: str, color: str, description: str) -> None:
+        self._run(["label", "create", name, "-R", repo, "--color", color, "--description", description])
+
+    def ensure_labels(self, repo: str) -> tuple[list[str], list[str]]:
+        existing = set(self.list_labels(repo))
+        created: list[str] = []
+        skipped: list[str] = []
+        for name, color, desc in H_LABELS:
+            if name in existing:
+                skipped.append(name)
+            else:
+                self.create_label(repo, name, color, desc)
+                created.append(name)
+        return created, skipped
+
+    def create_issue(
+        self,
+        repo: str,
+        title: str,
+        body: str,
+        labels: Sequence[str] = (),
+    ) -> IssueRef:
+        args = ["issue", "create", "-R", repo, "--title", title, "--body", body]
+        for label in labels:
+            args.extend(["--label", label])
+        out = self._run(args).strip()
+        match = _ISSUE_URL_RE.search(out)
+        if not match:
+            raise ExternalCommandError(["gh", *args], 1, f"생성된 이슈 번호를 파싱할 수 없습니다: {out!r}")
+        return IssueRef(number=int(match.group(1)), url=out.splitlines()[-1].strip())
+
+    def close_issue(self, repo: str, number: int) -> None:
+        self._run(["issue", "close", str(number), "-R", repo])
+
+    @staticmethod
+    def _parse_issue(raw: dict[str, Any]) -> Issue:
+        author_obj = raw.get("author")
+        author = str(author_obj.get("login", "")) if isinstance(author_obj, dict) else str(author_obj or "")
+        labels_raw = raw.get("labels", [])
+        labels: list[str] = []
+        if isinstance(labels_raw, list):
+            for item in labels_raw:
+                if isinstance(item, dict) and "name" in item:
+                    labels.append(str(item["name"]))
+                elif isinstance(item, str):
+                    labels.append(item)
+        return Issue(
+            number=int(raw["number"]),
+            title=str(raw.get("title", "")),
+            body=str(raw.get("body", "")),
+            author=author,
+            labels=labels,
+            state=str(raw.get("state", "OPEN")),
+            url=str(raw.get("url", "")),
+            created_at=str(raw.get("createdAt", "")),
+            updated_at=str(raw.get("updatedAt", "")),
+        )
+
+    def list_issues(
+        self,
+        repo: str,
+        *,
+        labels: Sequence[str] = (),
+        state: str = "open",
+        limit: int = 100,
+    ) -> list[Issue]:
+        args = [
+            "issue",
+            "list",
+            "-R",
+            repo,
+            "--state",
+            state,
+            "--limit",
+            str(limit),
+            "--json",
+            "number,title,body,author,labels,state,url,createdAt,updatedAt",
+        ]
+        for label in labels:
+            args.extend(["--label", label])
+        data = self._run_json(args)
+        if not isinstance(data, list):
+            return []
+        return [self._parse_issue(item) for item in data if isinstance(item, dict)]
+
+    def get_issue(self, repo: str, number: int) -> Issue:
+        data = self._run_json(
+            [
+                "issue",
+                "view",
+                str(number),
+                "-R",
+                repo,
+                "--json",
+                "number,title,body,author,labels,state,url,createdAt,updatedAt",
+            ]
+        )
+        if not isinstance(data, dict):
+            raise ExternalCommandError(["gh", "issue", "view"], 1, f"이슈 #{number} 정보를 읽을 수 없습니다")
+        return self._parse_issue(data)
+
+    def edit_issue_labels(
+        self,
+        repo: str,
+        number: int,
+        *,
+        add: Sequence[str] = (),
+        remove: Sequence[str] = (),
+    ) -> None:
+        if not add and not remove:
+            return
+        args = ["issue", "edit", str(number), "-R", repo]
+        for label in add:
+            args.extend(["--add-label", label])
+        for label in remove:
+            args.extend(["--remove-label", label])
+        self._run(args)
+
+    def list_comments(self, repo: str, number: int) -> list[Comment]:
+        data = self._run_json(["api", "--method", "GET", f"repos/{repo}/issues/{number}/comments", "--paginate"])
+        if not isinstance(data, list):
+            return []
+        comments: list[Comment] = []
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            user = item.get("user")
+            author = str(user.get("login", "")) if isinstance(user, dict) else ""
+            comments.append(Comment(id=int(item["id"]), body=str(item.get("body", "")), author=author))
+        return comments
+
+    def add_comment(self, repo: str, number: int, body: str) -> int | None:
+        data = self._run_json(
+            ["api", "--method", "POST", f"repos/{repo}/issues/{number}/comments", "-f", f"body={body}"]
+        )
+        if isinstance(data, dict) and "id" in data:
+            return int(data["id"])
+        return None
+
+    def update_comment(self, repo: str, comment_id: int, body: str) -> None:
+        self._run(["api", "--method", "PATCH", f"repos/{repo}/issues/comments/{comment_id}", "-f", f"body={body}"])
+
+    @staticmethod
+    def _parse_pr(raw: dict[str, Any]) -> PullRequest:
+        merge_commit = raw.get("mergeCommit")
+        merge_oid = str(merge_commit.get("oid", "")) if isinstance(merge_commit, dict) else ""
+        return PullRequest(
+            number=int(raw["number"]),
+            url=str(raw.get("url", "")),
+            state=str(raw.get("state", "")).upper(),
+            head_ref=str(raw.get("headRefName", "")),
+            head_oid=str(raw.get("headRefOid", "")),
+            base_ref=str(raw.get("baseRefName", "main")),
+            title=str(raw.get("title", "")),
+            merge_commit_oid=merge_oid,
+            mergeable=str(raw.get("mergeable") or "").upper(),
+        )
+
+    def create_pr(
+        self,
+        repo: str,
+        *,
+        head: str,
+        base: str,
+        title: str,
+        body: str,
+        cwd: Path | None = None,
+    ) -> PullRequest:
+        out = self._run(
+            ["pr", "create", "-R", repo, "--head", head, "--base", base, "--title", title, "--body", body],
+            cwd=cwd,
+        ).strip()
+        url = out.splitlines()[-1].strip() if out else ""
+        match = _PR_URL_RE.search(url)
+        pr_ref: str | int = int(match.group(1)) if match else url or head
+        pr = self.get_pr(repo, pr_ref)
+        if pr is not None:
+            return pr
+        if match:
+            return PullRequest(number=int(match.group(1)), url=url, state="OPEN", head_ref=head, head_oid="")
+        raise ExternalCommandError(["gh", "pr", "create"], 1, f"생성된 PR 정보를 확인할 수 없습니다: {out!r}")
+
+    def get_pr(self, repo: str, pr_ref: str | int) -> PullRequest | None:
+        cmd = [
+            "gh",
+            "pr",
+            "view",
+            str(pr_ref),
+            "-R",
+            repo,
+            "--json",
+            "number,url,state,headRefName,headRefOid,baseRefName,title,mergeCommit,mergeable",
+        ]
+        res = self._runner(cmd, None)
+        if res.returncode != 0 or not res.stdout.strip():
+            return None
+        data = json.loads(res.stdout)
+        if not isinstance(data, dict):
+            return None
+        return self._parse_pr(data)
+
+    def find_pr_for_branch(self, repo: str, branch: str, *, state: str = "all") -> PullRequest | None:
+        data = self._run_json(
+            [
+                "pr",
+                "list",
+                "-R",
+                repo,
+                "--head",
+                branch,
+                "--state",
+                state,
+                "--json",
+                "number,url,state,headRefName,headRefOid,baseRefName,title,mergeCommit,mergeable",
+            ]
+        )
+        if not isinstance(data, list) or not data:
+            return None
+        prs = [self._parse_pr(item) for item in data if isinstance(item, dict)]
+        if not prs:
+            return None
+        priority = {"OPEN": 0, "MERGED": 1, "CLOSED": 2}
+        prs.sort(key=lambda p: (priority.get(p.state, 3), -p.number))
+        return prs[0]
+
+    def get_pr_diff(self, repo: str, pr_ref: str | int) -> str:
+        return self._run(["pr", "diff", str(pr_ref), "-R", repo])
+
+
+class GitClient:
+    def __init__(self, runner: Runner = default_runner) -> None:
+        self._runner = runner
+
+    def _run(self, args: list[str], cwd: Path) -> str:
+        cmd = ["git", *args]
+        res = self._runner(cmd, cwd)
+        if res.returncode != 0:
+            raise ExternalCommandError(cmd, res.returncode, res.stderr)
+        return res.stdout
+
+    def fetch(self, repo_path: Path, remote: str = "origin") -> None:
+        self._run(["fetch", remote], cwd=repo_path)
+
+    def worktree_exists(self, repo_path: Path, worktree_path: Path) -> bool:
+        if not worktree_path.exists():
+            return False
+        target = str(worktree_path.resolve())
+        res = self._runner(["git", "worktree", "list", "--porcelain"], repo_path)
+        if res.returncode != 0:
+            return (worktree_path / ".git").exists()
+        for line in res.stdout.splitlines():
+            if line.startswith("worktree "):
+                wt = line[len("worktree ") :].strip()
+                if str(Path(wt).resolve()) == target:
+                    return True
+        return False
+
+    def ensure_worktree(
+        self,
+        repo_path: Path,
+        worktree_path: Path,
+        branch: str,
+        base: str = "origin/main",
+    ) -> bool:
+        if self.worktree_exists(repo_path, worktree_path):
+            return False
+
+        if worktree_path.exists():
+            if worktree_path.is_dir() and not any(worktree_path.iterdir()):
+                worktree_path.rmdir()
+            else:
+                raise ExternalCommandError(
+                    ["git", "worktree", "add"],
+                    1,
+                    f"worktree 경로가 비어 있지 않은 비-worktree 디렉토리입니다: {worktree_path}",
+                )
+
+        self._runner(["git", "worktree", "prune"], repo_path)
+        worktree_path.parent.mkdir(parents=True, exist_ok=True)
+        if base.startswith("origin/"):
+            self.fetch(repo_path, "origin")
+
+        branch_check = self._runner(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], repo_path)
+        if branch_check.returncode == 0:
+            self._run(["worktree", "add", str(worktree_path), branch], cwd=repo_path)
+        else:
+            self._run(["worktree", "add", "-b", branch, str(worktree_path), base], cwd=repo_path)
+        return True
+
+    def remove_worktree(self, repo_path: Path, worktree_path: Path) -> None:
+        if worktree_path.exists():
+            res = self._runner(["git", "worktree", "remove", str(worktree_path)], repo_path)
+            if res.returncode != 0:
+                self._run(["worktree", "remove", "--force", str(worktree_path)], cwd=repo_path)
+        self._run(["worktree", "prune"], cwd=repo_path)
+
+    def delete_local_branch(self, repo_path: Path, branch: str) -> None:
+        check = self._runner(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], repo_path)
+        if check.returncode == 0:
+            self._run(["branch", "-D", branch], cwd=repo_path)
+
+    @staticmethod
+    def _branch_ref(branch: str) -> str:
+        return branch if branch.startswith("refs/heads/") else f"refs/heads/{branch}"
+
+    def remote_branch_exists(self, repo_path: Path, branch: str, remote: str = "origin") -> bool:
+        ref = self._branch_ref(branch)
+        res = self._runner(["git", "ls-remote", "--heads", remote, ref], repo_path)
+        return res.returncode == 0 and bool(res.stdout.strip())
+
+    def delete_remote_branch(self, repo_path: Path, branch: str, remote: str = "origin") -> None:
+        ref = self._branch_ref(branch)
+        res = self._runner(["git", "push", remote, "--delete", ref], repo_path)
+        if res.returncode != 0:
+            if not self.remote_branch_exists(repo_path, branch, remote=remote):
+                return
+            raise ExternalCommandError(["git", "push", remote, "--delete", ref], res.returncode, res.stderr)
+
+    def is_dirty(self, worktree_path: Path) -> bool:
+        return bool(self._run(["status", "--porcelain"], cwd=worktree_path).strip())
+
+    def push_branch(self, worktree_path: Path, branch: str, remote: str = "origin") -> None:
+        self._run(["push", "-u", remote, branch], cwd=worktree_path)
+
+    def head_sha(self, worktree_path: Path) -> str:
+        return self._run(["rev-parse", "HEAD"], cwd=worktree_path).strip()
+
+    def is_ancestor(self, worktree_path: Path, ancestor: str, descendant: str) -> bool:
+        res = self._runner(["git", "merge-base", "--is-ancestor", ancestor, descendant], worktree_path)
+        return res.returncode == 0
+
+    def is_only_base_merge(
+        self,
+        worktree_path: Path,
+        prev_head: str,
+        new_head: str,
+        base_ref: str,
+    ) -> bool:
+        if not prev_head or not new_head or prev_head == new_head:
+            return False
+        res = self._runner(["git", "log", "--format=%H%x20%P", f"{prev_head}..{new_head}"], worktree_path)
+        if res.returncode != 0:
+            return False
+
+        non_base_commits: list[tuple[str, list[str]]] = []
+        for raw_line in res.stdout.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            parts = line.split()
+            commit_sha = parts[0]
+            parents = parts[1:]
+            if self.is_ancestor(worktree_path, commit_sha, base_ref):
+                continue
+            non_base_commits.append((commit_sha, parents))
+
+        if len(non_base_commits) != 1:
+            return False
+        _, parents = non_base_commits[0]
+        if len(parents) != 2:
+            return False
+        p0, p1 = parents
+        return (self._sha_matches(p0, prev_head) and self.is_ancestor(worktree_path, p1, base_ref)) or (
+            self._sha_matches(p1, prev_head) and self.is_ancestor(worktree_path, p0, base_ref)
+        )
+
+    @staticmethod
+    def _sha_matches(a: str, b: str) -> bool:
+        sa = a.strip().lower()
+        sb = b.strip().lower()
+        if not sa or not sb:
+            return False
+        if sa == sb:
+            return True
+        return min(len(sa), len(sb)) >= 7 and (sa.startswith(sb) or sb.startswith(sa))

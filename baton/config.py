@@ -1,0 +1,224 @@
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+BATON_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_PROJECTS_PATH = Path.home() / ".config" / "baton" / "projects.toml"
+DEFAULT_MODELS_PATH = BATON_ROOT / "models.toml"
+DEFAULT_HANDOFFS_DIR = Path.home() / ".local" / "state" / "handoffs"
+
+
+class ConfigError(Exception):
+    """Raised when a baton configuration file is invalid or inconsistent."""
+
+
+@dataclass(frozen=True)
+class ProjectEntry:
+    path: Path
+
+
+@dataclass(frozen=True)
+class AgentSpec:
+    name: str
+    command: list[str]
+
+
+@dataclass(frozen=True)
+class RoleModel:
+    agent: str
+    model: str
+
+
+@dataclass(frozen=True)
+class ModelsConfig:
+    agents: dict[str, AgentSpec]
+    roles: dict[str, RoleModel]
+
+
+@dataclass(frozen=True)
+class RepoConfig:
+    root: Path
+    verify_local: list[str] = field(default_factory=list)
+    worktrees: Path = Path()
+    herdr_space: str | None = None
+    models: dict[str, dict[str, str]] = field(default_factory=dict)
+    issue_risks: list[str] | None = None
+
+
+def _read_toml(path: Path) -> dict[str, object]:
+    try:
+        with path.open("rb") as fh:
+            data = tomllib.load(fh)
+    except OSError as exc:
+        raise ConfigError(f"설정 파일을 읽을 수 없습니다: {path}: {exc}") from exc
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"TOML 형식이 올바르지 않습니다: {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ConfigError(f"설정 파일 루트가 테이블이 아닙니다: {path}")
+    return data
+
+
+def _resolve_path(raw: str, base_dir: Path) -> Path:
+    p = Path(raw).expanduser()
+    if not p.is_absolute():
+        p = base_dir / p
+    return p.resolve()
+
+
+def load_projects(path: Path | None = None) -> list[ProjectEntry]:
+    if path is None:
+        env_path = os.environ.get("BATON_PROJECTS_FILE")
+        path = Path(env_path).expanduser() if env_path else DEFAULT_PROJECTS_PATH
+    if not path.exists():
+        return []
+
+    data = _read_toml(path)
+    raw_projects = data.get("project", [])
+    if not isinstance(raw_projects, list):
+        raise ConfigError(f"'project'는 배열 테이블([[project]])이어야 합니다: {path}")
+
+    entries: list[ProjectEntry] = []
+    for idx, item in enumerate(raw_projects):
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str) or not item["path"].strip():
+            raise ConfigError(f"project[{idx}]에 유효한 'path' 문자열이 없습니다: {path}")
+        entries.append(ProjectEntry(path=_resolve_path(item["path"], path.parent)))
+    return entries
+
+
+def load_models_config(path: Path | None = None) -> ModelsConfig:
+    path = path or DEFAULT_MODELS_PATH
+    if not path.exists():
+        raise ConfigError(f"모델 설정 파일이 없습니다: {path}")
+
+    data = _read_toml(path)
+    raw_agents = data.get("agents", {})
+    raw_roles = data.get("roles", {})
+    if not isinstance(raw_agents, dict) or not isinstance(raw_roles, dict):
+        raise ConfigError(f"'agents'와 'roles'는 테이블이어야 합니다: {path}")
+
+    agents: dict[str, AgentSpec] = {}
+    for name, spec in raw_agents.items():
+        if not isinstance(spec, dict):
+            raise ConfigError(f"agents.{name}는 테이블이어야 합니다: {path}")
+        cmd = spec.get("command")
+        if not isinstance(cmd, list) or not cmd or not all(isinstance(x, str) for x in cmd):
+            raise ConfigError(f"agents.{name}.command는 비어 있지 않은 문자열 리스트여야 합니다: {path}")
+        agents[name] = AgentSpec(name=name, command=list(cmd))
+
+    roles: dict[str, RoleModel] = {}
+    for role, cfg in raw_roles.items():
+        if not isinstance(cfg, dict):
+            raise ConfigError(f"roles.{role}는 테이블이어야 합니다: {path}")
+        agent = cfg.get("agent")
+        model = cfg.get("model")
+        if not isinstance(agent, str) or not agent.strip():
+            raise ConfigError(f"roles.{role}.agent가 비어 있습니다: {path}")
+        if not isinstance(model, str) or not model.strip():
+            raise ConfigError(f"roles.{role}.model이 비어 있습니다: {path}")
+        if agent not in agents:
+            raise ConfigError(f"roles.{role}.agent '{agent}'가 [agents]에 정의되어 있지 않습니다: {path}")
+        roles[role] = RoleModel(agent=agent, model=model)
+
+    return ModelsConfig(agents=agents, roles=roles)
+
+
+def load_repo_config(repo_path: Path) -> RepoConfig:
+    repo_root = repo_path.expanduser().resolve()
+    cfg_path = repo_root / "baton.toml"
+    if not cfg_path.exists():
+        raise ConfigError(f"저장소 계약 파일이 없습니다: {cfg_path}")
+
+    data = _read_toml(cfg_path)
+
+    verify_tbl = data.get("verify", {})
+    if not isinstance(verify_tbl, dict):
+        raise ConfigError(f"[verify]는 테이블이어야 합니다: {cfg_path}")
+    verify_local = verify_tbl.get("local", [])
+    if not isinstance(verify_local, list) or not all(isinstance(x, str) for x in verify_local):
+        raise ConfigError(f"verify.local은 문자열 리스트여야 합니다: {cfg_path}")
+
+    ws_tbl = data.get("workspace", {})
+    if not isinstance(ws_tbl, dict):
+        raise ConfigError(f"[workspace]는 테이블이어야 합니다: {cfg_path}")
+    raw_wt = ws_tbl.get("worktrees")
+    if raw_wt is None:
+        worktrees = repo_root.parent / f"{repo_root.name}-wt"
+    elif isinstance(raw_wt, str) and raw_wt.strip():
+        worktrees = _resolve_path(raw_wt, repo_root)
+    else:
+        raise ConfigError(f"workspace.worktrees는 비어 있지 않은 문자열이어야 합니다: {cfg_path}")
+
+    herdr_space = ws_tbl.get("herdr_space")
+    if herdr_space is not None and (not isinstance(herdr_space, str) or not herdr_space.strip()):
+        raise ConfigError(f"workspace.herdr_space는 비어 있지 않은 문자열이어야 합니다: {cfg_path}")
+
+    raw_models = data.get("models", {})
+    if not isinstance(raw_models, dict):
+        raise ConfigError(f"[models]는 테이블이어야 합니다: {cfg_path}")
+    models_override: dict[str, dict[str, str]] = {}
+    for role, tbl in raw_models.items():
+        if not isinstance(tbl, dict):
+            raise ConfigError(f"models.{role}는 테이블이어야 합니다: {cfg_path}")
+        entry: dict[str, str] = {}
+        for key in ("agent", "model"):
+            if key in tbl:
+                val = tbl[key]
+                if not isinstance(val, str) or not val.strip():
+                    raise ConfigError(f"models.{role}.{key}는 비어 있지 않은 문자열이어야 합니다: {cfg_path}")
+                entry[key] = val
+        models_override[role] = entry
+
+    issue_risks: list[str] | None = None
+    issue_tbl = data.get("issue")
+    if issue_tbl is not None:
+        if not isinstance(issue_tbl, dict):
+            raise ConfigError(f"[issue]는 테이블이어야 합니다: {cfg_path}")
+        raw_risks = issue_tbl.get("risks")
+        if raw_risks is not None:
+            if not isinstance(raw_risks, list) or not all(isinstance(x, str) for x in raw_risks):
+                raise ConfigError(f"issue.risks는 문자열 리스트여야 합니다: {cfg_path}")
+            issue_risks = list(raw_risks)
+
+    return RepoConfig(
+        root=repo_root,
+        verify_local=list(verify_local),
+        worktrees=worktrees,
+        herdr_space=herdr_space,
+        models=models_override,
+        issue_risks=issue_risks,
+    )
+
+
+def resolve_models(
+    models_cfg: ModelsConfig,
+    repo_cfg: RepoConfig | None = None,
+) -> tuple[dict[str, RoleModel], list[str]]:
+    resolved: dict[str, RoleModel] = dict(models_cfg.roles)
+    if repo_cfg is not None:
+        for role, override in repo_cfg.models.items():
+            base = resolved.get(role)
+            agent = override.get("agent", base.agent if base else "")
+            model = override.get("model", base.model if base else "")
+            if not agent:
+                raise ConfigError(f"역할 '{role}'에 agent가 지정되지 않았습니다.")
+            if not model:
+                raise ConfigError(f"역할 '{role}'에 model이 지정되지 않았습니다.")
+            if agent not in models_cfg.agents:
+                raise ConfigError(f"역할 '{role}'의 agent '{agent}'가 [agents]에 정의되어 있지 않습니다.")
+            resolved[role] = RoleModel(agent=agent, model=model)
+
+    warnings: list[str] = []
+    impl = resolved.get("implementer")
+    rev = resolved.get("reviewer")
+    if impl and rev and impl.agent == rev.agent and impl.model == rev.model:
+        warnings.append(
+            f"경고: implementer와 reviewer가 같은 에이전트/모델({impl.agent} / {impl.model})을 사용합니다."
+        )
+    return resolved, warnings
+
+
+def render_agent_command(agent_spec: AgentSpec, model: str, task: str) -> list[str]:
+    return [part.replace("{model}", model).replace("{task}", task) for part in agent_spec.command]
