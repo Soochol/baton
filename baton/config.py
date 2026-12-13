@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 BATON_ROOT = Path(__file__).resolve().parent.parent
@@ -39,13 +41,74 @@ class ModelsConfig:
 
 
 @dataclass(frozen=True)
+class VerifyStep:
+    run: str
+    when: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class ChecksConfig:
+    required: list[str] = field(default_factory=list)
+    timeout_minutes: int = 30
+
+
+@dataclass(frozen=True)
 class RepoConfig:
     root: Path
     verify_local: list[str] = field(default_factory=list)
+    verify_steps: list[VerifyStep] = field(default_factory=list)
+    checks: ChecksConfig = field(default_factory=ChecksConfig)
     worktrees: Path = Path()
     herdr_space: str | None = None
     models: dict[str, dict[str, str]] = field(default_factory=dict)
     issue_risks: list[str] | None = None
+
+
+@lru_cache(maxsize=256)
+def _compile_glob_regex(norm_pat: str) -> re.Pattern[str]:
+    raw_parts = norm_pat.split("/")
+    parts: list[str] = []
+    for part in raw_parts:
+        if part == "**" and parts and parts[-1] == "**":
+            continue
+        parts.append(part)
+    pat = "/".join(parts)
+
+    regex: list[str] = ["^"]
+    idx = 0
+    n = len(pat)
+    while idx < n:
+        if pat[idx : idx + 3] == "**/":
+            regex.append("(?:[^/]+/)*")
+            idx += 3
+        elif pat[idx : idx + 3] == "/**" and idx + 3 == n:
+            regex.append("/.+")
+            idx += 3
+        elif pat[idx : idx + 2] == "**":
+            while idx + 1 < n and pat[idx + 1] == "*":
+                idx += 1
+            regex.append(".*")
+            idx += 1
+        elif pat[idx] == "*":
+            regex.append("[^/]*")
+            idx += 1
+        elif pat[idx] == "?":
+            regex.append("[^/]")
+            idx += 1
+        else:
+            regex.append(re.escape(pat[idx]))
+            idx += 1
+    regex.append("$")
+    return re.compile("".join(regex))
+
+
+def match_glob(pattern: str, rel_path: str) -> bool:
+    """Match a POSIX relative file path against a glob where `**` crosses directories and `*` does not."""
+    norm_pat = "/".join(part for part in pattern.replace("\\", "/").split("/") if part and part != ".")
+    norm_path = "/".join(part for part in rel_path.replace("\\", "/").split("/") if part and part != ".")
+    if not norm_pat or not norm_path:
+        return False
+    return _compile_glob_regex(norm_pat).match(norm_path) is not None
 
 
 def _read_toml(path: Path) -> dict[str, object]:
@@ -140,6 +203,33 @@ def load_repo_config(repo_path: Path) -> RepoConfig:
     if not isinstance(verify_local, list) or not all(isinstance(x, str) for x in verify_local):
         raise ConfigError(f"verify.local은 문자열 리스트여야 합니다: {cfg_path}")
 
+    verify_steps: list[VerifyStep] = [VerifyStep(run=cmd, when=[]) for cmd in verify_local]
+    raw_steps = verify_tbl.get("step", [])
+    if raw_steps is not None:
+        if not isinstance(raw_steps, list):
+            raise ConfigError(f"[[verify.step]]은 배열 테이블이어야 합니다: {cfg_path}")
+        for idx, item in enumerate(raw_steps):
+            if not isinstance(item, dict):
+                raise ConfigError(f"verify.step[{idx}]는 테이블이어야 합니다: {cfg_path}")
+            run_cmd = item.get("run")
+            if not isinstance(run_cmd, str) or not run_cmd.strip():
+                raise ConfigError(f"verify.step[{idx}].run은 비어 있지 않은 문자열이어야 합니다: {cfg_path}")
+            when_raw = item.get("when", [])
+            if not isinstance(when_raw, list) or not all(isinstance(x, str) and x.strip() for x in when_raw):
+                raise ConfigError(f"verify.step[{idx}].when은 문자열 리스트여야 합니다: {cfg_path}")
+            verify_steps.append(VerifyStep(run=run_cmd, when=list(when_raw)))
+
+    checks_tbl = data.get("checks", {})
+    if not isinstance(checks_tbl, dict):
+        raise ConfigError(f"[checks]는 테이블이어야 합니다: {cfg_path}")
+    required_checks = checks_tbl.get("required", [])
+    if not isinstance(required_checks, list) or not all(isinstance(x, str) and x.strip() for x in required_checks):
+        raise ConfigError(f"checks.required는 문자열 리스트여야 합니다: {cfg_path}")
+    timeout_minutes = checks_tbl.get("timeout_minutes", 30)
+    if isinstance(timeout_minutes, bool) or not isinstance(timeout_minutes, int) or timeout_minutes <= 0:
+        raise ConfigError(f"checks.timeout_minutes는 양의 정수여야 합니다: {cfg_path}")
+    checks_cfg = ChecksConfig(required=list(required_checks), timeout_minutes=timeout_minutes)
+
     ws_tbl = data.get("workspace", {})
     if not isinstance(ws_tbl, dict):
         raise ConfigError(f"[workspace]는 테이블이어야 합니다: {cfg_path}")
@@ -185,6 +275,8 @@ def load_repo_config(repo_path: Path) -> RepoConfig:
     return RepoConfig(
         root=repo_root,
         verify_local=list(verify_local),
+        verify_steps=verify_steps,
+        checks=checks_cfg,
         worktrees=worktrees,
         herdr_space=herdr_space,
         models=models_override,

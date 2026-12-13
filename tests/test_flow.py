@@ -4,6 +4,8 @@ import unittest
 
 from baton.flow import (
     ChangeStage,
+    CheckPRChecks,
+    ChecksArtifact,
     CompleteMerged,
     CreateWorktree,
     EnterShipWait,
@@ -379,6 +381,152 @@ class FlowTest(unittest.TestCase):
     def test_multiple_stage_labels_escalate(self) -> None:
         action = next_action(TicketView(1, ["h:impl", "h:verify"]), RunState())
         self.assertIsInstance(action, EscalateHuman)
+
+    def test_verify_with_required_checks(self) -> None:
+        ticket = TicketView(1, ["h:verify"], pr_url="https://github.com/o/r/pull/1")
+        passed_verify = VerifyArtifact(head="aaa1111", passed=True)
+
+        # checks_required=True waits for GitHub checks even if local verify passed >30m into stage
+        self.assertEqual(
+            next_action(
+                ticket,
+                RunState(
+                    worktree_exists=True,
+                    worktree_head="aaa1111",
+                    verify_artifact=passed_verify,
+                    checks_required=True,
+                    checks_timeout_seconds=45 * 60,
+                    checks_elapsed_seconds=100.0,
+                    stage_elapsed_seconds=31 * 60,
+                ),
+            ),
+            CheckPRChecks(head="aaa1111"),
+        )
+
+        # checks passed -> h:review (or EnterShipWait when skip_review_after_verify)
+        self.assertEqual(
+            next_action(
+                ticket,
+                RunState(
+                    worktree_exists=True,
+                    worktree_head="aaa1111",
+                    verify_artifact=passed_verify,
+                    checks_required=True,
+                    checks_artifact=ChecksArtifact(head="aaa1111", passed=True),
+                ),
+            ),
+            ChangeStage(next_stage="h:review"),
+        )
+        self.assertEqual(
+            next_action(
+                ticket,
+                RunState(
+                    worktree_exists=True,
+                    worktree_head="aaa1111",
+                    verify_artifact=passed_verify,
+                    checks_required=True,
+                    checks_artifact=ChecksArtifact(head="aaa1111", passed=True),
+                    skip_review_after_verify=True,
+                ),
+            ),
+            EnterShipWait(pr_url="https://github.com/o/r/pull/1", reason="PR 준비됨"),
+        )
+
+        # checks failed -> bounces sharing verify_bounces limit 2
+        failed_checks = ChecksArtifact(head="aaa1111", passed=False, failed=["ci-ok"])
+        self.assertEqual(
+            next_action(
+                ticket,
+                RunState(
+                    worktree_exists=True,
+                    worktree_head="aaa1111",
+                    verify_artifact=passed_verify,
+                    checks_required=True,
+                    checks_artifact=failed_checks,
+                    verify_bounces=1,
+                ),
+            ),
+            SendToWorker(role="implementer", kind="checks_failed", next_stage="h:impl", archive_impl=True),
+        )
+        self.assertIsInstance(
+            next_action(
+                ticket,
+                RunState(
+                    worktree_exists=True,
+                    worktree_head="aaa1111",
+                    verify_artifact=passed_verify,
+                    checks_required=True,
+                    checks_artifact=failed_checks,
+                    verify_bounces=2,
+                ),
+            ),
+            EscalateHuman,
+        )
+
+        # update_base shares base_updates limit
+        self.assertEqual(
+            next_action(
+                ticket,
+                RunState(
+                    worktree_exists=True,
+                    worktree_head="aaa1111",
+                    verify_artifact=passed_verify,
+                    checks_required=True,
+                    checks_artifact=failed_checks,
+                    in_update_base=True,
+                    base_updates=0,
+                ),
+            ),
+            SendToWorker(role="implementer", kind="checks_failed", next_stage="h:impl", archive_impl=True),
+        )
+        self.assertIsInstance(
+            next_action(
+                ticket,
+                RunState(
+                    worktree_exists=True,
+                    worktree_head="aaa1111",
+                    verify_artifact=passed_verify,
+                    checks_required=True,
+                    checks_artifact=failed_checks,
+                    in_update_base=True,
+                    base_updates=1,
+                ),
+            ),
+            EscalateHuman,
+        )
+
+        # checks timeout escalates
+        self.assertIsInstance(
+            next_action(
+                ticket,
+                RunState(
+                    worktree_exists=True,
+                    worktree_head="aaa1111",
+                    verify_artifact=passed_verify,
+                    checks_required=True,
+                    checks_timeout_seconds=30 * 60,
+                    checks_elapsed_seconds=30 * 60 + 1,
+                ),
+            ),
+            EscalateHuman,
+        )
+
+        # M1: already passed checks wins even if checks_elapsed_seconds exceeded timeout
+        self.assertEqual(
+            next_action(
+                ticket,
+                RunState(
+                    worktree_exists=True,
+                    worktree_head="aaa1111",
+                    verify_artifact=passed_verify,
+                    checks_required=True,
+                    checks_artifact=ChecksArtifact(head="aaa1111", passed=True),
+                    checks_timeout_seconds=30 * 60,
+                    checks_elapsed_seconds=30 * 60 + 1,
+                ),
+            ),
+            ChangeStage(next_stage="h:review"),
+        )
 
 
 if __name__ == "__main__":

@@ -58,6 +58,14 @@ class VerifyArtifact:
 
 
 @dataclass(frozen=True)
+class ChecksArtifact:
+    head: str
+    passed: bool
+    failed: list[str] = field(default_factory=list)
+    timed_out: bool = False
+
+
+@dataclass(frozen=True)
 class ReviewFinding:
     severity: str
     file: str
@@ -91,6 +99,7 @@ class RunState:
     review_worker: WorkerState = field(default_factory=WorkerState)
     impl_artifact: ImplArtifact | None = None
     verify_artifact: VerifyArtifact | None = None
+    checks_artifact: ChecksArtifact | None = None
     review_artifact: ReviewArtifact | None = None
     nudge_count: int = 0
     review_nudge_count: int = 0
@@ -99,6 +108,9 @@ class RunState:
     base_updates: int = 0
     in_update_base: bool = False
     skip_review_after_verify: bool = False
+    checks_required: bool = False
+    checks_timeout_seconds: int = 30 * 60
+    checks_elapsed_seconds: float = 0.0
     stage_elapsed_seconds: float = 0.0
 
 
@@ -137,6 +149,11 @@ class PublishPR(Action):
 
 @dataclass(frozen=True)
 class RunVerify(Action):
+    head: str
+
+
+@dataclass(frozen=True)
+class CheckPRChecks(Action):
     head: str
 
 
@@ -279,12 +296,45 @@ def next_action(ticket: TicketView, state: RunState) -> Action:
             return Wait(lead_status="blocked", reason=f"검증 상태: {state.verify_worker.status}")
 
         if state.verify_artifact is not None and sha_matches(state.verify_artifact.head, state.worktree_head):
+            if state.verify_artifact.passed:
+                if not state.checks_required:
+                    if state.skip_review_after_verify:
+                        return EnterShipWait(pr_url=ticket.pr_url, reason="PR 준비됨")
+                    return ChangeStage(next_stage="h:review")
+                if state.checks_artifact is not None and sha_matches(state.checks_artifact.head, state.worktree_head):
+                    if state.checks_artifact.passed:
+                        if state.skip_review_after_verify:
+                            return EnterShipWait(pr_url=ticket.pr_url, reason="PR 준비됨")
+                        return ChangeStage(next_stage="h:review")
+                    if state.checks_artifact.timed_out or state.checks_elapsed_seconds > state.checks_timeout_seconds:
+                        return EscalateHuman(
+                            reason=f"GitHub 검사 시간 상한({max(1, state.checks_timeout_seconds // 60)}분) 초과"
+                        )
+                    failed_names = ", ".join(state.checks_artifact.failed) if state.checks_artifact.failed else "checks"
+                    if state.in_update_base:
+                        if state.base_updates < 1:
+                            return SendToWorker(
+                                role="implementer",
+                                kind="checks_failed",
+                                next_stage="h:impl",
+                                archive_impl=True,
+                            )
+                        return EscalateHuman(reason=f"기본 브랜치 반영 GitHub 검사 2회 연속 실패 ({failed_names})")
+                    if state.verify_bounces < 2:
+                        return SendToWorker(
+                            role="implementer",
+                            kind="checks_failed",
+                            next_stage="h:impl",
+                            archive_impl=True,
+                        )
+                    return EscalateHuman(reason=f"GitHub 검사 실패 2회 반송 후 재실패 ({failed_names})")
+                if state.checks_elapsed_seconds > state.checks_timeout_seconds:
+                    return EscalateHuman(
+                        reason=f"GitHub 검사 시간 상한({max(1, state.checks_timeout_seconds // 60)}분) 초과"
+                    )
+                return CheckPRChecks(head=state.worktree_head or "")
             if state.verify_artifact.timed_out or state.stage_elapsed_seconds > limit:
                 return EscalateHuman(reason="검증 시간 상한(30분) 초과")
-            if state.verify_artifact.passed:
-                if state.skip_review_after_verify:
-                    return EnterShipWait(pr_url=ticket.pr_url, reason="PR 준비됨")
-                return ChangeStage(next_stage="h:review")
             cmd = state.verify_artifact.failed_command or "verify"
             if state.in_update_base:
                 if state.base_updates < 1:

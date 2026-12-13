@@ -9,6 +9,7 @@ from baton.config import (
     load_models_config,
     load_projects,
     load_repo_config,
+    match_glob,
     render_agent_command,
     resolve_models,
 )
@@ -79,6 +80,61 @@ model = "gemini-4-hydrogen-high"
             cmd,
             ["agy", "--model", "gemini-4-hydrogen-high", "--mode", "auto", "-i", 'write {"a": 1}'],
         )
+
+    def test_verify_steps_and_checks_config_parsing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "sandbox"
+            repo.mkdir()
+            (repo / "baton.toml").write_text(
+                """
+[verify]
+local = ["echo always"]
+
+[[verify.step]]
+run = "pytest backend"
+when = ["backend/**/*.py", "pyproject.toml"]
+
+[[verify.step]]
+run = "npm test"
+
+[checks]
+required = ["ci-ok", "lint"]
+timeout_minutes = 45
+""",
+                encoding="utf-8",
+            )
+            cfg = load_repo_config(repo)
+            self.assertEqual(cfg.verify_local, ["echo always"])
+            self.assertEqual(len(cfg.verify_steps), 3)
+            self.assertEqual(cfg.verify_steps[0].run, "echo always")
+            self.assertEqual(cfg.verify_steps[0].when, [])
+            self.assertEqual(cfg.verify_steps[1].run, "pytest backend")
+            self.assertEqual(cfg.verify_steps[1].when, ["backend/**/*.py", "pyproject.toml"])
+            self.assertEqual(cfg.verify_steps[2].run, "npm test")
+            self.assertEqual(cfg.verify_steps[2].when, [])
+            self.assertEqual(cfg.checks.required, ["ci-ok", "lint"])
+            self.assertEqual(cfg.checks.timeout_minutes, 45)
+
+            (repo / "baton.toml").write_text("[checks]\ntimeout_minutes = 0\n", encoding="utf-8")
+            with self.assertRaises(ConfigError):
+                load_repo_config(repo)
+
+    def test_match_glob(self) -> None:
+        self.assertTrue(match_glob("backend/**/*.py", "backend/app.py"))
+        self.assertTrue(match_glob("backend/**/*.py", "backend/sub/mod.py"))
+        self.assertFalse(match_glob("backend/**/*.py", "frontend/app.py"))
+        self.assertTrue(match_glob("frontend/**", "frontend/src/index.ts"))
+        self.assertTrue(match_glob("src/*.py", "src/main.py"))
+        self.assertFalse(match_glob("src/*.py", "src/sub/main.py"))
+        self.assertTrue(match_glob("**/*.md", "README.md"))
+        self.assertTrue(match_glob("docs/**", "docs\\guide\\intro.md"))
+        self.assertFalse(match_glob("web/**", "web"))
+        self.assertTrue(match_glob("web/**", "web/index.html"))
+        self.assertTrue(match_glob("**.py", "main.py"))
+        self.assertTrue(match_glob("**.py", "src/sub/main.py"))
+        self.assertFalse(match_glob("*.py", "src/main.py"))
+        self.assertTrue(match_glob("src/**.py", "src/sub/main.py"))
+        self.assertFalse(match_glob("src/**.py", "other/main.py"))
 
 
 if __name__ == "__main__":

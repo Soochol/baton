@@ -325,14 +325,22 @@ def collect_status(
                 continue
             ticket_id = f"{repo_slug}#{issue.number}"
             runtime = _find_runtime(entry.path.name, issue.number, handoffs_root=handoffs_root)
-            lead_status = lead_by_ticket.get(ticket_id, "-")
+            raw_lead_status = lead_by_ticket.get(ticket_id, "-")
+            waiting_checks = (
+                stage == "h:verify"
+                and "h:human" not in issue.labels
+                and raw_lead_status != "-"
+                and runtime is not None
+                and bool(runtime.get("waiting_checks"))
+            )
+            lead_status = f"{raw_lead_status} checks" if waiting_checks else raw_lead_status
             human_turn = (
                 "예"
                 if (
                     "h:needs-you" in issue.labels
                     or "h:human" in issue.labels
                     or stage == "h:ship-wait"
-                    or lead_status == "blocked"
+                    or raw_lead_status == "blocked"
                 )
                 else "아니오"
             )

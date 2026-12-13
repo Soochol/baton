@@ -87,8 +87,31 @@ class PullRequest:
     mergeable: str = ""
 
 
+@dataclass(frozen=True)
+class CheckRunInfo:
+    name: str
+    status: str
+    conclusion: str
+    details_url: str = ""
+    workflow_name: str = ""
+    started_at: str = ""
+    completed_at: str = ""
+
+
+@dataclass(frozen=True)
+class PrChecks:
+    head_oid: str
+    checks: list[CheckRunInfo]
+
+
 _ISSUE_URL_RE = re.compile(r"/issues/(\d+)\s*$")
 _PR_URL_RE = re.compile(r"/pull/(\d+)\s*$")
+_JOB_URL_RE = re.compile(r"/actions/runs/\d+/job/(\d+)")
+
+
+def extract_job_id(details_url: str) -> str | None:
+    match = _JOB_URL_RE.search(details_url or "")
+    return match.group(1) if match else None
 
 
 class GitHubClient:
@@ -364,6 +387,73 @@ class GitHubClient:
     def get_pr_diff(self, repo: str, pr_ref: str | int) -> str:
         return self._run(["pr", "diff", str(pr_ref), "-R", repo])
 
+    def get_pr_checks(self, repo: str, pr_ref: str | int) -> PrChecks | None:
+        cmd = [
+            "gh",
+            "pr",
+            "view",
+            str(pr_ref),
+            "-R",
+            repo,
+            "--json",
+            "headRefOid,statusCheckRollup",
+        ]
+        res = self._runner(cmd, None)
+        if res.returncode != 0 or not res.stdout.strip():
+            return None
+        try:
+            data = json.loads(res.stdout)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(data, dict):
+            return None
+        head_oid = str(data.get("headRefOid", ""))
+        raw_rollup = data.get("statusCheckRollup")
+        checks: list[CheckRunInfo] = []
+        if isinstance(raw_rollup, list):
+            for item in raw_rollup:
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("name") or item.get("context") or "")
+                if not name:
+                    continue
+                if "status" in item:
+                    status = str(item.get("status") or "").upper()
+                    conclusion = str(item.get("conclusion") or "").upper()
+                    started_at = str(item.get("startedAt") or "")
+                    completed_at = str(item.get("completedAt") or "")
+                else:
+                    state = str(item.get("state") or "").upper()
+                    if state == "SUCCESS":
+                        status, conclusion = "COMPLETED", "SUCCESS"
+                    elif state in ("FAILURE", "ERROR"):
+                        status, conclusion = "COMPLETED", "FAILURE"
+                    else:
+                        status, conclusion = "IN_PROGRESS", ""
+                    started_at = str(item.get("startedAt") or item.get("createdAt") or "")
+                    completed_at = str(item.get("completedAt") or "")
+                checks.append(
+                    CheckRunInfo(
+                        name=name,
+                        status=status,
+                        conclusion=conclusion,
+                        details_url=str(item.get("detailsUrl") or item.get("targetUrl") or ""),
+                        workflow_name=str(item.get("workflowName") or ""),
+                        started_at=started_at,
+                        completed_at=completed_at,
+                    )
+                )
+        return PrChecks(head_oid=head_oid, checks=checks)
+
+    def get_job_failed_log(self, repo: str, job_id: str) -> str | None:
+        res = self._runner(
+            ["gh", "run", "view", "--job", str(job_id), "--log-failed", "-R", repo],
+            None,
+        )
+        if res.returncode != 0:
+            return None
+        return res.stdout
+
 
 class GitClient:
     def __init__(self, runner: Runner = default_runner) -> None:
@@ -462,6 +552,14 @@ class GitClient:
 
     def head_sha(self, worktree_path: Path) -> str:
         return self._run(["rev-parse", "HEAD"], cwd=worktree_path).strip()
+
+    def changed_files_against_base(self, worktree_path: Path, base_branch: str) -> list[str]:
+        self._run(["fetch", "origin", base_branch], cwd=worktree_path)
+        out = self._run(
+            ["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", f"origin/{base_branch}...HEAD"],
+            cwd=worktree_path,
+        )
+        return [line.strip() for line in out.splitlines() if line.strip()]
 
     def is_ancestor(self, worktree_path: Path, ancestor: str, descendant: str) -> bool:
         res = self._runner(["git", "merge-base", "--is-ancestor", ancestor, descendant], worktree_path)

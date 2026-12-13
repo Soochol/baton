@@ -17,6 +17,7 @@ from baton.config import (
     load_models_config,
     load_projects,
     load_repo_config,
+    match_glob,
     render_agent_command,
     resolve_models,
 )
@@ -25,6 +26,8 @@ from baton.flow import (
     STAGE_TIMEOUTS_SECONDS,
     Action,
     ChangeStage,
+    CheckPRChecks,
+    ChecksArtifact,
     CompleteMerged,
     CreateWorktree,
     EnterShipWait,
@@ -45,7 +48,15 @@ from baton.flow import (
     next_action,
     sha_matches,
 )
-from baton.github import ExternalCommandError, GitClient, GitHubClient, Issue, PullRequest
+from baton.github import (
+    CheckRunInfo,
+    ExternalCommandError,
+    GitClient,
+    GitHubClient,
+    Issue,
+    PullRequest,
+    extract_job_id,
+)
 from baton.hc import HcClient, TerminalInfo, report_status, sanitize_terminal_name, self_terminal_id
 from baton.statusboard import (
     CONFLICT_COMMENT_MARKER,
@@ -60,6 +71,8 @@ from baton.statusboard import (
 
 WAIT_POLL_SECONDS = 30
 HUMAN_WAIT_SECONDS = 60
+_CHECK_PASS_CONCLUSIONS = {"SUCCESS", "NEUTRAL", "SKIPPED"}
+_CHECK_FAIL_CONCLUSIONS = {"FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"}
 
 
 def parse_ticket_ref(ticket_ref: str) -> tuple[str, int]:
@@ -134,6 +147,25 @@ def _next_numbered_path(handoff_dir: Path, prefix: str, suffix: str) -> tuple[in
     return idx, handoff_dir / f"{prefix}.{idx}{suffix}"
 
 
+def _next_artifact_paths(handoff_dir: Path, prefix: str, *, min_index: int = 1) -> tuple[int, Path, Path]:
+    idx = max(1, min_index)
+    while (handoff_dir / f"{prefix}.{idx}.json").exists() or (handoff_dir / f"{prefix}.{idx}.log").exists():
+        idx += 1
+    return idx, handoff_dir / f"{prefix}.{idx}.json", handoff_dir / f"{prefix}.{idx}.log"
+
+
+def _check_sort_key(item: CheckRunInfo) -> tuple[int, float]:
+    non_stale = 0 if item.conclusion == "STALE" else 1
+    raw_ts = item.completed_at or item.started_at
+    ts_val = 0.0
+    if raw_ts:
+        try:
+            ts_val = datetime.fromisoformat(raw_ts.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            ts_val = 0.0
+    return (non_stale, ts_val)
+
+
 def _latest_numbered_path(handoff_dir: Path, prefix: str, suffix: str) -> tuple[int, Path] | None:
     best_idx = 0
     best_path: Path | None = None
@@ -189,6 +221,24 @@ def _parse_verify_artifact(path: Path) -> VerifyArtifact | None:
         passed=passed,
         failed_command=str(failed_cmd) if failed_cmd else None,
         log_tail=str(data.get("log_tail", "")),
+        timed_out=bool(data.get("timed_out", False)),
+    )
+
+
+def _parse_checks_artifact(path: Path) -> ChecksArtifact | None:
+    data = _load_json(path)
+    if not data:
+        return None
+    head = data.get("head")
+    passed = data.get("passed")
+    if not isinstance(head, str) or not isinstance(passed, bool):
+        return None
+    raw_failed = data.get("failed", [])
+    failed = [str(item) for item in raw_failed] if isinstance(raw_failed, list) else []
+    return ChecksArtifact(
+        head=head.strip(),
+        passed=passed,
+        failed=failed,
         timed_out=bool(data.get("timed_out", False)),
     )
 
@@ -294,6 +344,9 @@ class TicketLead:
             data.setdefault("merged_announced", False)
             data.setdefault("conflict_announced", False)
             data.setdefault("min_verify_index", 1)
+            data.setdefault("min_checks_index", 1)
+            data.setdefault("checks_started_at", None)
+            data.setdefault("waiting_checks", False)
             data.setdefault("base_updates", 0)
             data.setdefault("in_update_base", False)
             data.setdefault("last_bounce_kind", None)
@@ -315,6 +368,9 @@ class TicketLead:
             "last_bounce_kind": None,
             "pre_update_head": None,
             "min_verify_index": 1,
+            "min_checks_index": 1,
+            "checks_started_at": None,
+            "waiting_checks": False,
             "pr_number": None,
             "pr_url": None,
             "active_review_index": None,
@@ -619,20 +675,61 @@ class TicketLead:
         shutil.move(str(impl_path), str(dest))
         return dest
 
+    def _select_verify_commands(self) -> tuple[list[str], list[str]]:
+        steps = self.repo_cfg.verify_steps
+        if not steps:
+            return [], []
+
+        changed_files: list[str] | None = None
+        if any(step.when for step in steps):
+            base_branch = self.gh.get_default_branch(self.repo_slug)
+            changed_files = self.git.changed_files_against_base(self.worktree_path, base_branch)
+
+        selected: list[str] = []
+        skipped: list[str] = []
+        for step in steps:
+            if not step.when:
+                selected.append(step.run)
+                continue
+            assert changed_files is not None
+            if any(match_glob(pat, path) for path in changed_files for pat in step.when):
+                selected.append(step.run)
+            else:
+                skipped.append(step.run)
+        return selected, skipped
+
     def _run_verify(self, head: str, runtime: dict[str, Any]) -> None:
-        idx, log_path = _next_numbered_path(self.handoff_dir, "verify", ".log")
-        json_path = self.handoff_dir / f"verify.{idx}.json"
-        commands = self.repo_cfg.verify_local
+        idx, json_path, log_path = _next_artifact_paths(
+            self.handoff_dir,
+            "verify",
+            min_index=int(runtime.get("min_verify_index", 1)),
+        )
+        commands, skipped_commands = self._select_verify_commands()
 
         if not commands:
-            log_path.write_text("verify.local 명령 없음 (통과 처리)\n", encoding="utf-8")
-            result = {"passed": True, "failed_command": None, "log_tail": "", "head": head, "timed_out": False}
+            empty_msg = (
+                "일치하는 verify 명령 없음 (건너뜀)\n"
+                if skipped_commands
+                else "verify.local 명령 없음 (통과 처리)\n"
+            )
+            log_path.write_text(empty_msg, encoding="utf-8")
+            result = {
+                "passed": True,
+                "failed_command": None,
+                "log_tail": "",
+                "head": head,
+                "timed_out": False,
+                "ran_commands": [],
+                "skipped_commands": skipped_commands,
+            }
             json_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            self._record_history(runtime, "h:verify", "검증 통과", "명령 없음")
-            self._log(f"검증 #{idx} 통과 (명령 없음)")
+            note = f"0개 실행, {len(skipped_commands)}개 건너뜀 (건너뜀)" if skipped_commands else "명령 없음"
+            self._record_history(runtime, "h:verify", "검증 통과", note)
+            self._log(f"검증 #{idx} 통과 ({note})")
             return
 
         logs: list[str] = []
+        ran_commands: list[str] = []
         failed_command: str | None = None
         timed_out = False
         verify_name = self._worker_name("verify")
@@ -646,6 +743,7 @@ class TicketLead:
                 failed_command = cmd_str
                 break
 
+            ran_commands.append(cmd_str)
             existing = self.hc.get(verify_name)
             if existing is not None:
                 if existing.is_live:
@@ -690,15 +788,115 @@ class TicketLead:
             "log_tail": log_tail,
             "head": head,
             "timed_out": timed_out,
+            "ran_commands": ran_commands,
+            "skipped_commands": skipped_commands,
         }
         json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        summary_counts = f"{len(ran_commands)}개 실행, {len(skipped_commands)}개 건너뜀"
         self._record_history(
             runtime,
             "h:verify",
             "검증 통과" if passed else ("검증 시간 초과" if timed_out else "검증 실패"),
-            failed_command or "verify.local 통과",
+            summary_counts if passed else f"{failed_command} ({summary_counts})",
         )
-        self._log(f"검증 #{idx} {'통과' if passed else f'실패 ({failed_command})'}")
+        self._log(f"검증 #{idx} {'통과' if passed else f'실패 ({failed_command})'} [{summary_counts}]")
+
+    def _write_checks_timeout_artifact(self, head: str, runtime: dict[str, Any]) -> None:
+        idx, json_path, _ = _next_artifact_paths(
+            self.handoff_dir,
+            "checks",
+            min_index=int(runtime.get("min_checks_index", 1)),
+        )
+        payload = {"head": head, "passed": False, "failed": [], "timed_out": True}
+        json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        runtime["waiting_checks"] = False
+        runtime["checks_started_at"] = None
+        self._log(f"GitHub 검사 #{idx} 시간 초과")
+
+    def _check_pr_checks(self, head: str, pr: PullRequest | None, runtime: dict[str, Any]) -> bool:
+        pr_ref: str | int | None = pr.number if pr is not None else runtime.get("pr_number")
+        if pr_ref is None:
+            runtime["waiting_checks"] = True
+            return False
+
+        checks_res = self.gh.get_pr_checks(self.repo_slug, pr_ref)
+        if checks_res is None or not sha_matches(checks_res.head_oid, head):
+            runtime["waiting_checks"] = True
+            return False
+
+        by_name: dict[str, CheckRunInfo] = {}
+        for item in checks_res.checks:
+            prev = by_name.get(item.name)
+            if prev is None or _check_sort_key(item) >= _check_sort_key(prev):
+                by_name[item.name] = item
+
+        required = self.repo_cfg.checks.required
+        required_failed = [
+            req
+            for req in required
+            if (c := by_name.get(req)) is not None
+            and c.status == "COMPLETED"
+            and c.conclusion in _CHECK_FAIL_CONCLUSIONS
+        ]
+        if required_failed:
+            failed_items = [
+                c
+                for c in by_name.values()
+                if c.status == "COMPLETED" and c.conclusion in _CHECK_FAIL_CONCLUSIONS
+            ]
+            if not failed_items:
+                failed_items = [by_name[req] for req in required_failed]
+
+            idx, json_path, log_path = _next_artifact_paths(
+                self.handoff_dir,
+                "checks",
+                min_index=int(runtime.get("min_checks_index", 1)),
+            )
+            log_sections: list[str] = []
+            for item in failed_items:
+                job_id = extract_job_id(item.details_url)
+                raw_log = self.gh.get_job_failed_log(self.repo_slug, job_id) if job_id else None
+                header = f"=== {item.name} ({item.conclusion}) ===\n{item.details_url or '(URL 없음)'}\n"
+                if raw_log is not None and raw_log.strip():
+                    tail = "\n".join(raw_log.splitlines()[-150:])
+                    log_sections.append(f"{header}{tail}\n")
+                else:
+                    log_sections.append(header)
+            log_path.write_text("\n".join(log_sections), encoding="utf-8")
+
+            failed_names = list(dict.fromkeys(c.name for c in failed_items))
+            payload = {"head": head, "passed": False, "failed": failed_names, "timed_out": False}
+            json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            runtime["waiting_checks"] = False
+            runtime["checks_started_at"] = None
+            names_str = ", ".join(failed_names)
+            self._record_history(runtime, "h:verify", f"GitHub 검사 실패 ({names_str})", log_path.name)
+            self._log(f"GitHub 검사 #{idx} 실패 ({names_str})")
+            return True
+
+        all_passed = all(
+            (c := by_name.get(req)) is not None
+            and c.status == "COMPLETED"
+            and c.conclusion in _CHECK_PASS_CONCLUSIONS
+            for req in required
+        )
+        if all_passed:
+            idx, json_path, _ = _next_artifact_paths(
+                self.handoff_dir,
+                "checks",
+                min_index=int(runtime.get("min_checks_index", 1)),
+            )
+            payload = {"head": head, "passed": True, "failed": [], "timed_out": False}
+            json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            runtime["waiting_checks"] = False
+            runtime["checks_started_at"] = None
+            names_str = ", ".join(required)
+            self._record_history(runtime, "h:verify", f"GitHub 검사 통과 ({names_str})", "")
+            self._log(f"GitHub 검사 #{idx} 통과 ({names_str})")
+            return True
+
+        runtime["waiting_checks"] = True
+        return False
 
     def _cleanup_stage_workers(self, roles: Sequence[str], runtime: dict[str, Any]) -> None:
         terminals = self.hc.ls(all_terminals=True, labels={"harness.ticket": self.ticket_ref})
@@ -824,6 +1022,10 @@ class TicketLead:
         latest_verify = _latest_numbered_path(self.handoff_dir, "verify", ".json")
         runtime["min_verify_index"] = (latest_verify[0] + 1) if latest_verify else 1
 
+    def _bump_min_checks_index(self, runtime: dict[str, Any]) -> None:
+        latest_checks = _latest_numbered_path(self.handoff_dir, "checks", ".json")
+        runtime["min_checks_index"] = (latest_checks[0] + 1) if latest_checks else 1
+
     def step(self) -> tuple[Action, bool, bool, list[str]]:
         issue = self.gh.get_issue(self.repo_slug, self.issue_number)
         self._write_ticket_md(issue)
@@ -832,6 +1034,7 @@ class TicketLead:
 
         if "h:human" in issue.labels:
             runtime["was_human_blocked"] = True
+            runtime["waiting_checks"] = False
         elif runtime.get("was_human_blocked"):
             runtime["was_human_blocked"] = False
             runtime["stage_started_at"] = self._now()
@@ -842,7 +1045,10 @@ class TicketLead:
             runtime["base_updates"] = 0
             runtime["in_update_base"] = False
             runtime["conflict_announced"] = False
+            runtime["checks_started_at"] = None
+            runtime["waiting_checks"] = False
             self._bump_min_verify_index(runtime)
+            self._bump_min_checks_index(runtime)
             if stage == "h:ship-wait":
                 if "h:needs-you" not in issue.labels:
                     self.gh.edit_issue_labels(self.repo_slug, issue.number, add=["h:needs-you"])
@@ -855,6 +1061,8 @@ class TicketLead:
         if stage and runtime.get("stage") != stage:
             runtime["stage"] = stage
             runtime["stage_started_at"] = self._now()
+            runtime["checks_started_at"] = None
+            runtime["waiting_checks"] = False
 
         worktree_exists = self.git.worktree_exists(self.repo_path, self.worktree_path)
         worktree_head = self.git.head_sha(self.worktree_path) if worktree_exists else None
@@ -865,7 +1073,7 @@ class TicketLead:
         if pr is not None:
             runtime["pr_number"] = pr.number
             runtime["pr_url"] = pr.url
-            if pr.mergeable == "MERGEABLE":
+            if pr.mergeable == "MERGEABLE" and not runtime.get("in_update_base"):
                 runtime["base_updates"] = 0
                 runtime["conflict_announced"] = False
 
@@ -874,6 +1082,15 @@ class TicketLead:
         verify_art = (
             _parse_verify_artifact(latest_verify[1])
             if (latest_verify is not None and latest_verify[0] >= min_verify_idx)
+            else None
+        )
+
+        checks_required = bool(self.repo_cfg.checks.required)
+        latest_checks = _latest_numbered_path(self.handoff_dir, "checks", ".json")
+        min_checks_idx = int(runtime.get("min_checks_index", 1))
+        checks_art = (
+            _parse_checks_artifact(latest_checks[1])
+            if (latest_checks is not None and latest_checks[0] >= min_checks_idx)
             else None
         )
 
@@ -905,6 +1122,19 @@ class TicketLead:
         has_live_children = any(info is not None and info.is_live for info in (impl_info, verify_info, review_info))
 
         elapsed = max(0.0, self._now() - float(runtime.get("stage_started_at") or self._now()))
+        checks_timeout_seconds = max(1, int(self.repo_cfg.checks.timeout_minutes)) * 60
+        checks_elapsed = 0.0
+        if (
+            stage == "h:verify"
+            and checks_required
+            and verify_art is not None
+            and verify_art.passed
+            and sha_matches(verify_art.head, worktree_head)
+            and (checks_art is None or not sha_matches(checks_art.head, worktree_head))
+        ):
+            if runtime.get("checks_started_at") is None:
+                runtime["checks_started_at"] = self._now()
+            checks_elapsed = max(0.0, self._now() - float(runtime["checks_started_at"]))
         skip_review_after_verify = False
         if (
             stage == "h:verify"
@@ -941,6 +1171,7 @@ class TicketLead:
             review_worker=self._to_worker_state(review_info, worker_turns.get("reviewer")),
             impl_artifact=impl_art,
             verify_artifact=verify_art,
+            checks_artifact=checks_art,
             review_artifact=review_art,
             nudge_count=int(runtime.get("nudge_count", 0)),
             review_nudge_count=int(runtime.get("review_nudge_count", 0)),
@@ -949,6 +1180,9 @@ class TicketLead:
             base_updates=int(runtime.get("base_updates", 0)),
             in_update_base=bool(runtime.get("in_update_base", False)),
             skip_review_after_verify=skip_review_after_verify,
+            checks_required=checks_required,
+            checks_timeout_seconds=checks_timeout_seconds,
+            checks_elapsed_seconds=checks_elapsed,
             stage_elapsed_seconds=elapsed,
         )
 
@@ -962,6 +1196,8 @@ class TicketLead:
             self._set_stage_labels(issue, action.next_stage)
             runtime["stage"] = action.next_stage
             runtime["stage_started_at"] = self._now()
+            runtime["checks_started_at"] = None
+            runtime["waiting_checks"] = False
             self._record_history(runtime, "h:ready", "worktree 생성", action.branch)
             self._sync_statusboard(runtime, action.next_stage, "구현 진행 중")
             self._save_runtime(runtime)
@@ -972,6 +1208,8 @@ class TicketLead:
             self._set_stage_labels(issue, action.next_stage)
             runtime["stage"] = action.next_stage
             runtime["stage_started_at"] = self._now()
+            runtime["checks_started_at"] = None
+            runtime["waiting_checks"] = False
             if action.next_stage == "h:review":
                 runtime["in_update_base"] = False
                 runtime["last_bounce_kind"] = None
@@ -1009,6 +1247,8 @@ class TicketLead:
             self._set_stage_labels(issue, action.next_stage)
             runtime["stage"] = action.next_stage
             runtime["stage_started_at"] = self._now()
+            runtime["checks_started_at"] = None
+            runtime["waiting_checks"] = False
             self._record_history(
                 runtime,
                 "h:impl",
@@ -1063,7 +1303,10 @@ class TicketLead:
                     runtime["base_updates"] = int(runtime.get("base_updates", 0)) + 1
                 runtime["nudge_count"] = 0
                 runtime["last_bounce_kind"] = "update_base"
+                runtime["checks_started_at"] = None
+                runtime["waiting_checks"] = False
                 self._bump_min_verify_index(runtime)
+                self._bump_min_checks_index(runtime)
                 self._cleanup_stage_workers(("implementer", "reviewer", "verify"), runtime)
                 base_branch = self.gh.get_default_branch(self.repo_slug)
                 task_override = self._build_update_base_task(base_branch)
@@ -1079,18 +1322,41 @@ class TicketLead:
                     runtime["verify_bounces"] = int(runtime.get("verify_bounces", 0)) + 1
                     runtime["last_bounce_kind"] = "verify_failed"
                 runtime["nudge_count"] = 0
+                runtime["checks_started_at"] = None
+                runtime["waiting_checks"] = False
                 self._bump_min_verify_index(runtime)
+                self._bump_min_checks_index(runtime)
                 self._cleanup_stage_workers(("reviewer", "verify"), runtime)
                 v_latest = _latest_numbered_path(self.handoff_dir, "verify", ".json")
-                v_log = _latest_numbered_path(self.handoff_dir, "verify", ".log")
                 v_json_str = str(v_latest[1]) if v_latest else str(self.handoff_dir)
-                v_log_str = str(v_log[1]) if v_log else ""
+                v_log_path = (self.handoff_dir / f"verify.{v_latest[0]}.log") if v_latest else None
+                v_log_str = str(v_log_path) if (v_log_path is not None and v_log_path.exists()) else ""
                 msg = f"검증 실패. 결과: {v_json_str} 로그: {v_log_str} — 수정 후 commit하고 impl.json을 다시 작성하세요."
+            elif action.kind == "checks_failed":
+                if runtime.get("in_update_base"):
+                    runtime["base_updates"] = int(runtime.get("base_updates", 0)) + 1
+                else:
+                    runtime["verify_bounces"] = int(runtime.get("verify_bounces", 0)) + 1
+                    runtime["last_bounce_kind"] = "checks_failed"
+                runtime["nudge_count"] = 0
+                runtime["checks_started_at"] = None
+                runtime["waiting_checks"] = False
+                self._bump_min_verify_index(runtime)
+                self._bump_min_checks_index(runtime)
+                self._cleanup_stage_workers(("reviewer", "verify"), runtime)
+                c_latest = _latest_numbered_path(self.handoff_dir, "checks", ".json")
+                c_json_str = str(c_latest[1]) if c_latest else str(self.handoff_dir)
+                c_log_path = (self.handoff_dir / f"checks.{c_latest[0]}.log") if c_latest else None
+                c_log_str = str(c_log_path) if (c_log_path is not None and c_log_path.exists()) else ""
+                msg = f"GitHub 검사 실패. 결과: {c_json_str} 로그: {c_log_str} — 수정 후 commit하고 impl.json을 다시 작성하세요."
             elif action.kind == "review_findings":
                 runtime["review_bounces"] = int(runtime.get("review_bounces", 0)) + 1
                 runtime["nudge_count"] = 0
                 runtime["last_bounce_kind"] = "review_findings"
+                runtime["checks_started_at"] = None
+                runtime["waiting_checks"] = False
                 self._bump_min_verify_index(runtime)
+                self._bump_min_checks_index(runtime)
                 idx = int(runtime.get("active_review_index") or 1)
                 if review_art is not None:
                     self._record_review_round(runtime, idx, review_art)
@@ -1150,7 +1416,27 @@ class TicketLead:
             self._save_runtime(runtime)
             return action, False, False, issue.labels
 
+        if isinstance(action, CheckPRChecks):
+            self._report_status("working")
+            was_waiting = bool(runtime.get("waiting_checks"))
+            resolved = self._check_pr_checks(action.head, pr, runtime)
+            if resolved:
+                self._sync_statusboard(runtime, "h:verify", "GitHub 검사 확인 완료")
+                self._save_runtime(runtime)
+                return action, False, False, issue.labels
+            if not was_waiting:
+                self._sync_statusboard(runtime, "h:verify", "GitHub 검사 대기 중")
+            self._save_runtime(runtime)
+            return Wait(lead_status="working", reason="GitHub 검사 대기 중"), False, False, issue.labels
+
         if isinstance(action, EscalateHuman):
+            if (
+                stage == "h:verify"
+                and checks_required
+                and action.reason.startswith("GitHub 검사 시간 상한")
+                and (checks_art is None or not checks_art.timed_out)
+            ):
+                self._write_checks_timeout_artifact(worktree_head or "", runtime)
             return self._escalate_human(runtime, issue, stage, action.reason, has_live_children)
 
         if isinstance(action, EnterShipWait):
@@ -1158,6 +1444,8 @@ class TicketLead:
             runtime["in_update_base"] = False
             runtime["last_bounce_kind"] = None
             runtime["pre_update_head"] = None
+            runtime["checks_started_at"] = None
+            runtime["waiting_checks"] = False
             round_idx = int(runtime.get("active_review_index") or 1)
             if review_art is not None:
                 self._record_review_round(runtime, round_idx, review_art)

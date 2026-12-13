@@ -29,6 +29,42 @@ bin/baton status
 bin/baton models [--repo <경로>]
 ```
 
+## `baton.toml` 설정
+
+대상 저장소 루트에 `baton.toml`을 두면 검증, GitHub 필수 검사, worktree, 모델 설정을 지정할 수 있습니다.
+
+```toml
+# 항상 실행할 로컬 검증 명령 (기존 방식)
+[verify]
+local = ["python3 -m unittest"]
+
+# 변경 파일 glob(when)에 따라 선택 실행할 검증 단계 (when 생략 시 항상 실행)
+[[verify.step]]
+run = "pytest backend/tests"
+when = ["backend/**/*.py", "pyproject.toml"]
+
+[[verify.step]]
+run = "npm test"
+when = ["frontend/**"]
+
+# PR에서 기다릴 GitHub Actions 필수 검사
+[checks]
+required = ["ci-ok"]
+timeout_minutes = 30
+
+[workspace]
+worktrees = "../repo-wt"
+herdr_space = "my-space"
+
+[models.implementer]
+agent = "agy"
+model = "gemini-4-hydrogen-high"
+
+[models.reviewer]
+agent = "agy"
+model = "gemini-4-neon-high"
+```
+
 ## 시험
 
 ```sh

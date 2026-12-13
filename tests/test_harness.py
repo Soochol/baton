@@ -9,8 +9,9 @@ from pathlib import Path
 from unittest import mock
 
 from baton.cli import main as cli_main
-from baton.flow import ChangeStage, CompleteMerged, EscalateHuman, LaunchWorker, RunVerify, Wait
-from baton.github import GitClient, GitHubClient, H_LABELS
+from baton.config import load_repo_config
+from baton.flow import ChangeStage, CheckPRChecks, CompleteMerged, EscalateHuman, LaunchWorker, RunVerify, SendToWorker, Wait
+from baton.github import GitClient, GitHubClient, H_LABELS, extract_job_id
 from baton.hc import HcClient, format_lead_tab_name, format_osc7501, report_status, sanitize_terminal_name
 from baton.lead import TicketLead, _parse_impl_artifact, _parse_review_artifact
 from baton.statusboard import (
@@ -1813,6 +1814,19 @@ class HarnessIntegrationTest(unittest.TestCase):
                 if cmd[:2] == ["hc", "ls"]:
                     return FakeResult(0, json.dumps({"terminals": []}))
                 if cmd[:2] == ["hc", "get"]:
+                    if cmd[3] == "tv-30":
+                        return FakeResult(
+                            0,
+                            json.dumps(
+                                {
+                                    "address": "tv-30",
+                                    "name": "baton-sandbox-30-verify",
+                                    "state": "stopped",
+                                    "exit_code": 0,
+                                    "labels": {},
+                                }
+                            ),
+                        )
                     return FakeResult(3, "", "not_found")
                 if cmd[:2] == ["hc", "run"]:
                     return FakeResult(0, json.dumps({"address": "t-impl-17"}))
@@ -2526,6 +2540,1610 @@ class HarnessIntegrationTest(unittest.TestCase):
                 lead.step()
                 self.assertEqual(call_order, ["hc_run", "hc_get_worker", "herdr_ls", "tab_rename"])
                 self.assertEqual(lead._load_runtime("h:impl")["worker_turns"]["implementer"], 0)
+
+    def test_selective_verify_steps_and_skip_all(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "baton-sandbox"
+            repo.mkdir()
+            (repo / "baton.toml").write_text(
+                """
+[verify]
+local = ["echo always"]
+
+[[verify.step]]
+run = "pytest backend"
+when = ["backend/**/*.py"]
+
+[[verify.step]]
+run = "npm test"
+when = ["frontend/**"]
+
+[workspace]
+worktrees = "../wt"
+""",
+                encoding="utf-8",
+            )
+            wt = root / "wt" / "issue-30"
+            wt.mkdir(parents=True)
+            (wt / ".git").write_text("gitdir: ...", encoding="utf-8")
+
+            sha1 = "1111000000000000000000000000000000000001"
+            changed_state = {"files": ["backend/app.py"]}
+            ran_cmds: list[str] = []
+
+            def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd[:3] == ["gh", "repo", "view"]:
+                    if "nameWithOwner" in cmd:
+                        return FakeResult(0, json.dumps({"nameWithOwner": "vally/baton-sandbox"}))
+                    return FakeResult(0, json.dumps({"defaultBranchRef": {"name": "main"}}))
+                if cmd[:3] == ["gh", "issue", "view"]:
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            {
+                                "number": 30,
+                                "title": "selective verify",
+                                "body": VALID_FEATURE,
+                                "author": {"login": "vally"},
+                                "labels": [{"name": "h:verify"}],
+                                "state": "OPEN",
+                                "url": "https://github.com/vally/baton-sandbox/issues/30",
+                            }
+                        ),
+                    )
+                if cmd[:3] == ["gh", "pr", "list"]:
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            [
+                                {
+                                    "number": 30,
+                                    "url": "https://github.com/vally/baton-sandbox/pull/30",
+                                    "state": "OPEN",
+                                    "headRefName": "h/30",
+                                    "headRefOid": sha1,
+                                    "baseRefName": "main",
+                                    "title": "selective verify",
+                                    "mergeable": "MERGEABLE",
+                                }
+                            ]
+                        ),
+                    )
+                if cmd[:3] == ["gh", "api", "--method"]:
+                    if "GET" in cmd:
+                        return FakeResult(0, "[]")
+                    if "POST" in cmd:
+                        body_arg = next((tok[len("body=") :] for tok in cmd if tok.startswith("body=")), "")
+                        if STATUSBOARD_MARKER not in body_arg:
+                            state["comments"].append(body_arg)  # type: ignore[attr-defined]
+                        return FakeResult(0, json.dumps({"id": 100}))
+                    return FakeResult(0, "{}")
+                if cmd[:3] == ["git", "worktree", "list"]:
+                    return FakeResult(0, f"worktree {wt}\n")
+                if cmd[:3] == ["git", "rev-parse", "HEAD"]:
+                    return FakeResult(0, f"{sha1}\n")
+                if cmd[:3] == ["git", "status", "--porcelain"]:
+                    return FakeResult(0, "")
+                if cmd[:2] == ["git", "fetch"]:
+                    return FakeResult(0, "")
+                if cmd[:6] == ["git", "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames"]:
+                    return FakeResult(0, "\n".join(changed_state["files"]) + "\n")
+                if cmd[:2] == ["hc", "ls"]:
+                    return FakeResult(0, json.dumps({"terminals": []}))
+                if cmd[:2] == ["hc", "get"]:
+                    if cmd[3] == "tv-30":
+                        return FakeResult(
+                            0,
+                            json.dumps(
+                                {
+                                    "address": "tv-30",
+                                    "name": "baton-sandbox-30-verify",
+                                    "state": "stopped",
+                                    "exit_code": 0,
+                                    "labels": {},
+                                }
+                            ),
+                        )
+                    return FakeResult(3, "", "not_found")
+                if cmd[:2] == ["hc", "run"]:
+                    idx = cmd.index("--")
+                    ran_cmds.append(cmd[idx + 3])
+                    return FakeResult(0, json.dumps({"address": "tv-30"}))
+                if cmd[:2] == ["hc", "wait"]:
+                    return FakeResult(0, json.dumps({"reason": "exited"}))
+                if cmd[:2] == ["hc", "read"]:
+                    return FakeResult(0, "ok\n")
+                if cmd[:2] == ["hc", "rm"]:
+                    return FakeResult(0, "{}")
+                return FakeResult(1, "", f"unexpected: {cmd}")
+
+            lead = TicketLead(
+                "vally/baton-sandbox#30",
+                repo_path=repo,
+                handoffs_root=root / "handoffs",
+                gh=GitHubClient(runner=runner),
+                git=GitClient(runner=runner),
+                hc=HcClient(runner=runner),
+                status_reporter=lambda s: True,
+            )
+
+            # 1) backend/app.py changed -> runs echo always + pytest backend, skips npm test
+            action, _, _, _ = lead.step()
+            self.assertEqual(action, RunVerify(head=sha1))
+            self.assertEqual(ran_cmds, ["echo always", "pytest backend"])
+            v1 = json.loads((lead.handoff_dir / "verify.1.json").read_text(encoding="utf-8"))
+            self.assertTrue(v1["passed"])
+            self.assertEqual(v1["ran_commands"], ["echo always", "pytest backend"])
+            self.assertEqual(v1["skipped_commands"], ["npm test"])
+            rt1 = lead._load_runtime("h:verify")
+            self.assertEqual(rt1["history"][-1]["note"], "2개 실행, 1개 건너뜀")
+
+            # 2) Only selective steps, changed file is docs/note.md -> all skipped -> passes
+            (repo / "baton.toml").write_text(
+                '[[verify.step]]\nrun = "pytest backend"\nwhen = ["backend/**/*.py"]\n[workspace]\nworktrees = "../wt"\n',
+                encoding="utf-8",
+            )
+            lead.repo_cfg = load_repo_config(repo)
+            (lead.handoff_dir / "verify.1.json").unlink()
+            changed_state["files"] = ["docs/note.md"]
+            ran_cmds.clear()
+
+            action2, _, _, _ = lead.step()
+            self.assertEqual(action2, RunVerify(head=sha1))
+            self.assertEqual(ran_cmds, [])
+            v2 = json.loads((lead.handoff_dir / "verify.2.json").read_text(encoding="utf-8"))
+            self.assertTrue(v2["passed"])
+            self.assertEqual(v2["ran_commands"], [])
+            self.assertEqual(v2["skipped_commands"], ["pytest backend"])
+            rt2 = lead._load_runtime("h:verify")
+            self.assertIn("건너뜀", rt2["history"][-1]["note"])
+
+    def test_github_checks_wait_fail_log_bounce_pass_and_status(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "baton-sandbox"
+            repo.mkdir()
+            (repo / "baton.toml").write_text(
+                """
+[verify]
+local = []
+
+[checks]
+required = ["ci-ok"]
+timeout_minutes = 30
+
+[workspace]
+worktrees = "../wt"
+""",
+                encoding="utf-8",
+            )
+            projects = root / "projects.toml"
+            projects.write_text(f'[[project]]\npath = "{repo}"\n', encoding="utf-8")
+            wt = root / "wt" / "issue-31"
+            wt.mkdir(parents=True)
+            (wt / ".git").write_text("gitdir: ...", encoding="utf-8")
+
+            sha1 = "aaaa000000000000000000000000000000000001"
+            sha2 = "bbbb000000000000000000000000000000000002"
+            now_val = [1000.0]
+            long_failed_log = "\n".join(f"line-{i}" for i in range(1, 201))
+            state: dict[str, object] = {
+                "labels": ["h:verify"],
+                "head": sha1,
+                "rollup_head": "0000000000000000000000000000000000000000",
+                "rollup": [],
+                "sent_messages": [],
+                "comments": [],
+            }
+
+            lead_term = {
+                "address": "t31",
+                "name": "baton-sandbox-31",
+                "state": "live",
+                "status": {"app": "baton", "state": "working"},
+                "labels": {"harness.ticket": "vally/baton-sandbox#31", "harness.role": "lead"},
+            }
+            impl_term = {
+                "address": "ti31",
+                "name": "baton-sandbox-31-impl",
+                "state": "live",
+                "status": {"app": "agy", "state": "done"},
+                "turn": 1,
+                "labels": {"harness.ticket": "vally/baton-sandbox#31", "harness.role": "implementer"},
+            }
+
+            def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd[:3] == ["gh", "repo", "view"]:
+                    if "nameWithOwner" in cmd:
+                        return FakeResult(0, json.dumps({"nameWithOwner": "vally/baton-sandbox"}))
+                    return FakeResult(0, json.dumps({"defaultBranchRef": {"name": "main"}}))
+                if cmd[:3] == ["gh", "issue", "list"]:
+                    lbl = cmd[cmd.index("--label") + 1]
+                    if lbl not in state["labels"]:  # type: ignore[operator]
+                        return FakeResult(0, "[]")
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            [
+                                {
+                                    "number": 31,
+                                    "title": "checks test",
+                                    "body": VALID_FEATURE,
+                                    "author": {"login": "vally"},
+                                    "labels": [{"name": n} for n in state["labels"]],  # type: ignore[attr-defined]
+                                    "state": "OPEN",
+                                    "url": "https://github.com/vally/baton-sandbox/issues/31",
+                                    "createdAt": "2026-12-13T09:00:00Z",
+                                    "updatedAt": "2026-12-13T09:00:00Z",
+                                }
+                            ]
+                        ),
+                    )
+                if cmd[:3] == ["gh", "issue", "view"]:
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            {
+                                "number": 31,
+                                "title": "checks test",
+                                "body": VALID_FEATURE,
+                                "author": {"login": "vally"},
+                                "labels": [{"name": n} for n in state["labels"]],  # type: ignore[attr-defined]
+                                "state": "OPEN",
+                                "url": "https://github.com/vally/baton-sandbox/issues/31",
+                            }
+                        ),
+                    )
+                if cmd[:3] == ["gh", "issue", "edit"]:
+                    cur = list(state["labels"])  # type: ignore[arg-type]
+                    for i, tok in enumerate(cmd):
+                        if tok == "--add-label" and cmd[i + 1] not in cur:
+                            cur.append(cmd[i + 1])
+                        if tok == "--remove-label" and cmd[i + 1] in cur:
+                            cur.remove(cmd[i + 1])
+                    state["labels"] = cur
+                    return FakeResult(0, "")
+                if cmd[:3] == ["gh", "issue", "comment"]:
+                    state["comments"].append(cmd[cmd.index("--body") + 1])  # type: ignore[attr-defined]
+                    return FakeResult(0, "")
+                if cmd[:3] == ["gh", "pr", "list"]:
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            [
+                                {
+                                    "number": 1715,
+                                    "url": "https://github.com/vally/baton-sandbox/pull/1715",
+                                    "state": "OPEN",
+                                    "headRefName": "h/31",
+                                    "headRefOid": state["head"],
+                                    "baseRefName": "main",
+                                    "title": "checks test",
+                                    "mergeable": "MERGEABLE",
+                                }
+                            ]
+                        ),
+                    )
+                if cmd[:3] == ["gh", "pr", "view"]:
+                    fields = cmd[cmd.index("--json") + 1] if "--json" in cmd else ""
+                    if "statusCheckRollup" in fields:
+                        return FakeResult(
+                            0,
+                            json.dumps(
+                                {
+                                    "headRefOid": state["rollup_head"],
+                                    "statusCheckRollup": state["rollup"],
+                                }
+                            ),
+                        )
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            {
+                                "number": 1715,
+                                "url": "https://github.com/vally/baton-sandbox/pull/1715",
+                                "state": "OPEN",
+                                "headRefName": "h/31",
+                                "headRefOid": state["head"],
+                                "baseRefName": "main",
+                                "title": "checks test",
+                                "mergeable": "MERGEABLE",
+                            }
+                        ),
+                    )
+                if cmd[:5] == ["gh", "run", "view", "--job", "150959809605"]:
+                    return FakeResult(0, long_failed_log)
+                if cmd[:3] == ["gh", "api", "--method"]:
+                    if "GET" in cmd:
+                        return FakeResult(0, "[]")
+                    if "POST" in cmd:
+                        body_arg = next((tok[len("body=") :] for tok in cmd if tok.startswith("body=")), "")
+                        if STATUSBOARD_MARKER not in body_arg:
+                            state["comments"].append(body_arg)  # type: ignore[attr-defined]
+                        return FakeResult(0, json.dumps({"id": 100}))
+                    return FakeResult(0, "{}")
+                if cmd[:3] == ["git", "worktree", "list"]:
+                    return FakeResult(0, f"worktree {wt}\n")
+                if cmd[:3] == ["git", "rev-parse", "HEAD"]:
+                    return FakeResult(0, f"{state['head']}\n")
+                if cmd[:3] == ["git", "status", "--porcelain"]:
+                    return FakeResult(0, "")
+                if cmd[:2] == ["hc", "ls"]:
+                    if any("harness.role=lead" in tok for tok in cmd):
+                        return FakeResult(0, json.dumps({"terminals": [_hc_ls_item(lead_term)]}))
+                    return FakeResult(0, json.dumps({"terminals": [_hc_ls_item(lead_term), _hc_ls_item(impl_term)]}))
+                if cmd[:2] == ["hc", "get"]:
+                    target = cmd[3]
+                    if target == "t31":
+                        return FakeResult(0, json.dumps(_hc_get_item(lead_term)))
+                    if target == "ti31":
+                        return FakeResult(0, json.dumps(_hc_get_item(impl_term)))
+                    return FakeResult(3, "", "not_found")
+                if cmd[:2] == ["hc", "send"]:
+                    state["sent_messages"].append(cmd[-1])  # type: ignore[attr-defined]
+                    return FakeResult(0, "{}")
+                if cmd[:2] in (["hc", "kill"], ["hc", "rm"]):
+                    return FakeResult(0, "{}")
+                return FakeResult(1, "", f"unexpected: {cmd}")
+
+            lead = TicketLead(
+                "vally/baton-sandbox#31",
+                repo_path=repo,
+                handoffs_root=root / "handoffs",
+                gh=GitHubClient(runner=runner),
+                git=GitClient(runner=runner),
+                hc=HcClient(runner=runner),
+                status_reporter=lambda s: True,
+                now_fn=lambda: now_val[0],
+            )
+
+            # 1) Local verify passes (empty commands)
+            a1, _, _, _ = lead.step()
+            self.assertEqual(a1, RunVerify(head=sha1))
+
+            # 2) rollup headRefOid mismatches sha1 -> waits with waiting_checks=True
+            a2, _, _, _ = lead.step()
+            self.assertEqual(a2, Wait(lead_status="working", reason="GitHub 검사 대기 중"))
+            self.assertTrue(lead._load_runtime("h:verify")["waiting_checks"])
+
+            # baton status shows `checks` next to lead status
+            out = io.StringIO()
+            rows = collect_status(
+                projects_path=projects,
+                handoffs_root=root / "handoffs",
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=out,
+                now_ts=now_val[0],
+            )
+            self.assertEqual(rows[0]["lead"], "working checks")
+            self.assertIn("working checks", out.getvalue())
+
+            # 3) matching head, but check is STALE -> still waits
+            state["rollup_head"] = sha1
+            state["rollup"] = [
+                {
+                    "__typename": "CheckRun",
+                    "name": "ci-ok",
+                    "status": "COMPLETED",
+                    "conclusion": "STALE",
+                    "detailsUrl": "https://github.com/vally/baton-sandbox/actions/runs/1/job/150959809605",
+                    "workflowName": "CI",
+                }
+            ]
+            a3, _, _, _ = lead.step()
+            self.assertEqual(a3, Wait(lead_status="working", reason="GitHub 검사 대기 중"))
+
+            # 4) ci-ok fails AND lint (no job url) fails -> resolves checks.1.json & checks.1.log (last 150 lines)
+            state["rollup"] = [
+                {
+                    "__typename": "CheckRun",
+                    "name": "ci-ok",
+                    "status": "COMPLETED",
+                    "conclusion": "FAILURE",
+                    "detailsUrl": "https://github.com/vally/baton-sandbox/actions/runs/49075921007/job/150959809605",
+                    "workflowName": "CI",
+                },
+                {
+                    "__typename": "CheckRun",
+                    "name": "lint",
+                    "status": "COMPLETED",
+                    "conclusion": "FAILURE",
+                    "detailsUrl": "https://ci.example.com/build/99",
+                    "workflowName": "Lint",
+                },
+            ]
+            a4, _, _, _ = lead.step()
+            self.assertEqual(a4, CheckPRChecks(head=sha1))
+            c1 = json.loads((lead.handoff_dir / "checks.1.json").read_text(encoding="utf-8"))
+            self.assertEqual(c1, {"head": sha1, "passed": False, "failed": ["ci-ok", "lint"], "timed_out": False})
+            log_text = (lead.handoff_dir / "checks.1.log").read_text(encoding="utf-8")
+            self.assertNotIn("line-50\n", log_text)
+            self.assertIn("line-51", log_text)
+            self.assertIn("line-200", log_text)
+            self.assertIn("https://ci.example.com/build/99", log_text)
+
+            # 5) Next step bounces to h:impl with checks_failed sharing verify_bounces
+            a5, _, _, _ = lead.step()
+            self.assertEqual(a5, SendToWorker(role="implementer", kind="checks_failed", next_stage="h:impl", archive_impl=True))
+            rt5 = lead._load_runtime("h:impl")
+            self.assertEqual(rt5["verify_bounces"], 1)
+            self.assertFalse(rt5["waiting_checks"])
+            self.assertIn("checks.1.log", state["sent_messages"][-1])  # type: ignore[index]
+
+            # 6) New commit on h:verify passes local verify and GitHub checks -> moves to h:review
+            state["labels"] = ["h:verify"]
+            state["head"] = sha2
+            state["rollup_head"] = sha2
+            state["rollup"] = [
+                {
+                    "__typename": "CheckRun",
+                    "name": "ci-ok",
+                    "status": "COMPLETED",
+                    "conclusion": "SUCCESS",
+                    "detailsUrl": "https://github.com/vally/baton-sandbox/actions/runs/2/job/222",
+                    "workflowName": "CI",
+                }
+            ]
+            lead.step()  # RunVerify sha2
+            lead.step()  # CheckPRChecks sha2 -> writes checks.2.json
+            c2 = json.loads((lead.handoff_dir / "checks.2.json").read_text(encoding="utf-8"))
+            self.assertTrue(c2["passed"])
+            a8, _, _, _ = lead.step()
+            self.assertEqual(a8, ChangeStage(next_stage="h:review"))
+            history_results = [row["result"] for row in lead._load_runtime("h:review")["history"]]
+            self.assertIn("GitHub 검사 실패 (ci-ok, lint)", history_results)
+            self.assertIn("GitHub 검사 통과 (ci-ok)", history_results)
+
+    def test_github_checks_timeout_escalates_once(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "baton-sandbox"
+            repo.mkdir()
+            (repo / "baton.toml").write_text(
+                '[verify]\nlocal = []\n[checks]\nrequired = ["ci-ok"]\ntimeout_minutes = 5\n[workspace]\nworktrees = "../wt"\n',
+                encoding="utf-8",
+            )
+            wt = root / "wt" / "issue-32"
+            wt.mkdir(parents=True)
+            (wt / ".git").write_text("gitdir: ...", encoding="utf-8")
+
+            sha1 = "cccc000000000000000000000000000000000001"
+            now_val = [1000.0]
+            state: dict[str, object] = {"labels": ["h:verify"], "comments": []}
+
+            def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd[:3] == ["gh", "repo", "view"]:
+                    if "nameWithOwner" in cmd:
+                        return FakeResult(0, json.dumps({"nameWithOwner": "vally/baton-sandbox"}))
+                    return FakeResult(0, json.dumps({"defaultBranchRef": {"name": "main"}}))
+                if cmd[:3] == ["gh", "issue", "view"]:
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            {
+                                "number": 32,
+                                "title": "timeout test",
+                                "body": VALID_FEATURE,
+                                "author": {"login": "vally"},
+                                "labels": [{"name": n} for n in state["labels"]],  # type: ignore[attr-defined]
+                                "state": "OPEN",
+                                "url": "https://github.com/vally/baton-sandbox/issues/32",
+                            }
+                        ),
+                    )
+                if cmd[:3] == ["gh", "issue", "edit"]:
+                    cur = list(state["labels"])  # type: ignore[arg-type]
+                    for i, tok in enumerate(cmd):
+                        if tok == "--add-label" and cmd[i + 1] not in cur:
+                            cur.append(cmd[i + 1])
+                        if tok == "--remove-label" and cmd[i + 1] in cur:
+                            cur.remove(cmd[i + 1])
+                    state["labels"] = cur
+                    return FakeResult(0, "")
+                if cmd[:3] == ["gh", "issue", "comment"]:
+                    state["comments"].append(cmd[cmd.index("--body") + 1])  # type: ignore[attr-defined]
+                    return FakeResult(0, "")
+                if cmd[:3] == ["gh", "pr", "list"]:
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            [
+                                {
+                                    "number": 32,
+                                    "url": "https://github.com/vally/baton-sandbox/pull/32",
+                                    "state": "OPEN",
+                                    "headRefName": "h/32",
+                                    "headRefOid": sha1,
+                                    "baseRefName": "main",
+                                    "title": "timeout test",
+                                    "mergeable": "MERGEABLE",
+                                }
+                            ]
+                        ),
+                    )
+                if cmd[:3] == ["gh", "pr", "view"]:
+                    fields = cmd[cmd.index("--json") + 1] if "--json" in cmd else ""
+                    if "statusCheckRollup" in fields:
+                        return FakeResult(0, json.dumps({"headRefOid": sha1, "statusCheckRollup": []}))
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            {
+                                "number": 32,
+                                "url": "https://github.com/vally/baton-sandbox/pull/32",
+                                "state": "OPEN",
+                                "headRefName": "h/32",
+                                "headRefOid": sha1,
+                                "baseRefName": "main",
+                                "title": "timeout test",
+                                "mergeable": "MERGEABLE",
+                            }
+                        ),
+                    )
+                if cmd[:3] == ["gh", "api", "--method"]:
+                    if "GET" in cmd:
+                        return FakeResult(0, "[]")
+                    if "POST" in cmd:
+                        body_arg = next((tok[len("body=") :] for tok in cmd if tok.startswith("body=")), "")
+                        if STATUSBOARD_MARKER not in body_arg:
+                            state["comments"].append(body_arg)  # type: ignore[attr-defined]
+                        return FakeResult(0, json.dumps({"id": 100}))
+                    return FakeResult(0, "{}")
+                if cmd[:3] == ["git", "worktree", "list"]:
+                    return FakeResult(0, f"worktree {wt}\n")
+                if cmd[:3] == ["git", "rev-parse", "HEAD"]:
+                    return FakeResult(0, f"{sha1}\n")
+                if cmd[:3] == ["git", "status", "--porcelain"]:
+                    return FakeResult(0, "")
+                if cmd[:2] == ["hc", "ls"]:
+                    return FakeResult(0, json.dumps({"terminals": []}))
+                return FakeResult(1, "", f"unexpected: {cmd}")
+
+            lead = TicketLead(
+                "vally/baton-sandbox#32",
+                repo_path=repo,
+                handoffs_root=root / "handoffs",
+                gh=GitHubClient(runner=runner),
+                git=GitClient(runner=runner),
+                hc=HcClient(runner=runner),
+                status_reporter=lambda s: True,
+                now_fn=lambda: now_val[0],
+            )
+            lead.step()  # RunVerify (empty)
+            lead.step()  # Wait for checks (sets checks_started_at = 1000.0)
+
+            now_val[0] = 1000.0 + 5 * 60 + 1
+            act, _, _, _ = lead.step()
+            self.assertIsInstance(act, EscalateHuman)
+            self.assertIn("h:human", state["labels"])  # type: ignore[operator]
+            self.assertIn("h:needs-you", state["labels"])  # type: ignore[operator]
+            self.assertEqual(len(state["comments"]), 1)  # type: ignore[arg-type]
+            c1 = json.loads((lead.handoff_dir / "checks.1.json").read_text(encoding="utf-8"))
+            self.assertTrue(c1["timed_out"])
+            self.assertFalse(c1["passed"])
+
+            # Subsequent step does not duplicate comment
+            lead.step()
+            self.assertEqual(len(state["comments"]), 1)  # type: ignore[arg-type]
+
+            # Clearing h:human bumps min_verify_index & min_checks_index and resets checks_started_at
+            state["labels"] = ["h:verify", "h:needs-you"]
+            act_verify, _, _, _ = lead.step()
+            self.assertEqual(act_verify, RunVerify(head=sha1))
+            act_resume, _, _, _ = lead.step()
+            self.assertEqual(act_resume, Wait(lead_status="working", reason="GitHub 검사 대기 중"))
+            self.assertEqual(lead._load_runtime("h:verify")["min_checks_index"], 2)
+
+    def test_verify6_h1_checks_index_uses_json_and_verify_without_log(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "baton-sandbox"
+            repo.mkdir()
+            (repo / "baton.toml").write_text(
+                '[verify]\nlocal = []\n[checks]\nrequired = ["ci-ok"]\ntimeout_minutes = 30\n[workspace]\nworktrees = "../wt"\n',
+                encoding="utf-8",
+            )
+            wt = root / "wt" / "issue-41"
+            wt.mkdir(parents=True)
+            (wt / ".git").write_text("gitdir: ...", encoding="utf-8")
+
+            sha1 = "1111000000000000000000000000000000000041"
+            sha2 = "2222000000000000000000000000000000000041"
+            run_view_calls: list[str] = []
+            state: dict[str, object] = {
+                "labels": ["h:verify"],
+                "head": sha2,
+                "rollup_head": sha2,
+                "rollup": [
+                    {
+                        "__typename": "CheckRun",
+                        "name": "ci-ok",
+                        "status": "COMPLETED",
+                        "conclusion": "FAILURE",
+                        "detailsUrl": "https://github.com/vally/baton-sandbox/actions/runs/49103984402/job/151048341316",
+                        "workflowName": "CI",
+                        "startedAt": "2026-12-13T10:00:00Z",
+                        "completedAt": "2026-12-13T10:02:00Z",
+                    }
+                ],
+                "sent_messages": [],
+            }
+
+            def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd[:3] == ["gh", "repo", "view"]:
+                    if "nameWithOwner" in cmd:
+                        return FakeResult(0, json.dumps({"nameWithOwner": "vally/baton-sandbox"}))
+                    return FakeResult(0, json.dumps({"defaultBranchRef": {"name": "main"}}))
+                if cmd[:3] == ["gh", "issue", "view"]:
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            {
+                                "number": 41,
+                                "title": "h1 repro",
+                                "body": VALID_FEATURE,
+                                "author": {"login": "vally"},
+                                "labels": [{"name": n} for n in state["labels"]],  # type: ignore[attr-defined]
+                                "state": "OPEN",
+                                "url": "https://github.com/vally/baton-sandbox/issues/41",
+                            }
+                        ),
+                    )
+                if cmd[:3] == ["gh", "issue", "edit"]:
+                    cur = list(state["labels"])  # type: ignore[arg-type]
+                    for i, tok in enumerate(cmd):
+                        if tok == "--add-label" and cmd[i + 1] not in cur:
+                            cur.append(cmd[i + 1])
+                        if tok == "--remove-label" and cmd[i + 1] in cur:
+                            cur.remove(cmd[i + 1])
+                    state["labels"] = cur
+                    return FakeResult(0, "")
+                if cmd[:3] == ["gh", "pr", "list"]:
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            [
+                                {
+                                    "number": 41,
+                                    "url": "https://github.com/vally/baton-sandbox/pull/41",
+                                    "state": "OPEN",
+                                    "headRefName": "h/41",
+                                    "headRefOid": state["head"],
+                                    "baseRefName": "main",
+                                    "title": "h1 repro",
+                                    "mergeable": "MERGEABLE",
+                                }
+                            ]
+                        ),
+                    )
+                if cmd[:3] == ["gh", "pr", "view"]:
+                    fields = cmd[cmd.index("--json") + 1] if "--json" in cmd else ""
+                    if "statusCheckRollup" in fields:
+                        return FakeResult(
+                            0,
+                            json.dumps({"headRefOid": state["rollup_head"], "statusCheckRollup": state["rollup"]}),
+                        )
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            {
+                                "number": 41,
+                                "url": "https://github.com/vally/baton-sandbox/pull/41",
+                                "state": "OPEN",
+                                "headRefName": "h/41",
+                                "headRefOid": state["head"],
+                                "baseRefName": "main",
+                                "title": "h1 repro",
+                                "mergeable": "MERGEABLE",
+                            }
+                        ),
+                    )
+                if cmd[:4] == ["gh", "run", "view", "--job"]:
+                    run_view_calls.append(cmd[4])
+                    return FakeResult(0, "error line 1\nerror line 2\n")
+                if cmd[:3] == ["gh", "api", "--method"]:
+                    if "GET" in cmd:
+                        return FakeResult(0, "[]")
+                    return FakeResult(0, json.dumps({"id": 100}))
+                if cmd[:3] == ["git", "worktree", "list"]:
+                    return FakeResult(0, f"worktree {wt}\n")
+                if cmd[:3] == ["git", "rev-parse", "HEAD"]:
+                    return FakeResult(0, f"{state['head']}\n")
+                if cmd[:3] == ["git", "status", "--porcelain"]:
+                    return FakeResult(0, "")
+                if cmd[:2] == ["hc", "ls"]:
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            {
+                                "terminals": [
+                                    _hc_ls_item(
+                                        {
+                                            "address": "ti41",
+                                            "name": "baton-sandbox-41-impl",
+                                            "state": "live",
+                                            "status": {"state": "done"},
+                                            "turn": 1,
+                                        }
+                                    )
+                                ]
+                            }
+                        ),
+                    )
+                if cmd[:2] == ["hc", "get"]:
+                    if cmd[3] == "ti41":
+                        return FakeResult(
+                            0,
+                            json.dumps(
+                                _hc_get_item(
+                                    {
+                                        "address": "ti41",
+                                        "name": "baton-sandbox-41-impl",
+                                        "state": "live",
+                                        "status": {"state": "done"},
+                                        "turn": 1,
+                                        "labels": {"harness.ticket": "vally/baton-sandbox#41", "harness.role": "implementer"},
+                                    }
+                                )
+                            ),
+                        )
+                    return FakeResult(3, "", "not_found")
+                if cmd[:2] == ["hc", "send"]:
+                    state["sent_messages"].append(cmd[-1])  # type: ignore[attr-defined]
+                    return FakeResult(0, "{}")
+                return FakeResult(1, "", f"unexpected: {cmd}")
+
+            lead = TicketLead(
+                "vally/baton-sandbox#41",
+                repo_path=repo,
+                handoffs_root=root / "handoffs",
+                gh=GitHubClient(runner=runner),
+                git=GitClient(runner=runner),
+                hc=HcClient(runner=runner),
+                status_reporter=lambda s: True,
+            )
+            # Round 1 had verify.1.json (no .log) and checks.1.json passed (no .log), then bounced -> min_*_index = 2
+            (lead.handoff_dir / "verify.1.json").write_text(
+                json.dumps({"head": sha1, "passed": True}), encoding="utf-8"
+            )
+            (lead.handoff_dir / "checks.1.json").write_text(
+                json.dumps({"head": sha1, "passed": True, "failed": [], "timed_out": False}),
+                encoding="utf-8",
+            )
+            rt = lead._load_runtime("h:verify")
+            rt["min_verify_index"] = 2
+            rt["min_checks_index"] = 2
+            lead._save_runtime(rt)
+
+            a1, _, _, _ = lead.step()  # RunVerify -> must write verify.2.json, NOT overwrite verify.1.json
+            self.assertEqual(a1, RunVerify(head=sha2))
+            self.assertTrue((lead.handoff_dir / "verify.2.json").exists())
+            self.assertEqual(json.loads((lead.handoff_dir / "verify.1.json").read_text(encoding="utf-8"))["head"], sha1)
+
+            a2, _, _, _ = lead.step()  # CheckPRChecks -> must write checks.2.json & checks.2.log, NOT overwrite checks.1.json
+            self.assertEqual(a2, CheckPRChecks(head=sha2))
+            self.assertEqual(
+                json.loads((lead.handoff_dir / "checks.1.json").read_text(encoding="utf-8")),
+                {"head": sha1, "passed": True, "failed": [], "timed_out": False},
+            )
+            self.assertTrue((lead.handoff_dir / "checks.2.json").exists())
+            self.assertTrue((lead.handoff_dir / "checks.2.log").exists())
+
+            # Next step must bounce once (not repeat CheckPRChecks)
+            a3, _, _, _ = lead.step()
+            self.assertEqual(
+                a3,
+                SendToWorker(role="implementer", kind="checks_failed", next_stage="h:impl", archive_impl=True),
+            )
+            self.assertEqual(run_view_calls, ["151048341316"])
+            self.assertIn("checks.2.log", state["sent_messages"][-1])  # type: ignore[index]
+
+    def test_verify6_h2_update_base_keeps_base_updates_when_mergeable(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "baton-sandbox"
+            repo.mkdir()
+            (repo / "baton.toml").write_text(
+                '[verify]\nlocal = []\n[checks]\nrequired = ["ci-ok"]\ntimeout_minutes = 30\n[workspace]\nworktrees = "../wt"\n',
+                encoding="utf-8",
+            )
+            wt = root / "wt" / "issue-42"
+            wt.mkdir(parents=True)
+            (wt / ".git").write_text("gitdir: ...", encoding="utf-8")
+
+            sha0 = "0000000000000000000000000000000000000042"
+            sha1 = "1111000000000000000000000000000000000042"
+            sha2 = "2222000000000000000000000000000000000042"
+            state: dict[str, object] = {
+                "labels": ["h:ship-wait", "h:needs-you"],
+                "head": sha0,
+                "pr_head": sha0,
+                "mergeable": "CONFLICTING",
+                "comments": [],
+            }
+
+            def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd[:3] == ["gh", "repo", "view"]:
+                    if "nameWithOwner" in cmd:
+                        return FakeResult(0, json.dumps({"nameWithOwner": "vally/baton-sandbox"}))
+                    return FakeResult(0, json.dumps({"defaultBranchRef": {"name": "main"}}))
+                if cmd[:3] == ["gh", "issue", "view"]:
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            {
+                                "number": 42,
+                                "title": "h2 repro",
+                                "body": VALID_FEATURE,
+                                "author": {"login": "vally"},
+                                "labels": [{"name": n} for n in state["labels"]],  # type: ignore[attr-defined]
+                                "state": "OPEN",
+                                "url": "https://github.com/vally/baton-sandbox/issues/42",
+                            }
+                        ),
+                    )
+                if cmd[:3] == ["gh", "issue", "edit"]:
+                    cur = list(state["labels"])  # type: ignore[arg-type]
+                    for i, tok in enumerate(cmd):
+                        if tok == "--add-label" and cmd[i + 1] not in cur:
+                            cur.append(cmd[i + 1])
+                        if tok == "--remove-label" and cmd[i + 1] in cur:
+                            cur.remove(cmd[i + 1])
+                    state["labels"] = cur
+                    return FakeResult(0, "")
+                if cmd[:3] == ["gh", "pr", "list"]:
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            [
+                                {
+                                    "number": 42,
+                                    "url": "https://github.com/vally/baton-sandbox/pull/42",
+                                    "state": "OPEN",
+                                    "headRefName": "h/42",
+                                    "headRefOid": state["pr_head"],
+                                    "baseRefName": "main",
+                                    "title": "h2 repro",
+                                    "mergeable": state["mergeable"],
+                                }
+                            ]
+                        ),
+                    )
+                if cmd[:3] == ["gh", "pr", "view"]:
+                    fields = cmd[cmd.index("--json") + 1] if "--json" in cmd else ""
+                    if "statusCheckRollup" in fields:
+                        return FakeResult(
+                            0,
+                            json.dumps(
+                                {
+                                    "headRefOid": state["pr_head"],
+                                    "statusCheckRollup": [
+                                        {
+                                            "__typename": "CheckRun",
+                                            "name": "ci-ok",
+                                            "status": "COMPLETED",
+                                            "conclusion": "FAILURE",
+                                            "detailsUrl": "https://github.com/vally/baton-sandbox/actions/runs/1/job/99",
+                                            "workflowName": "CI",
+                                            "startedAt": "2026-12-13T10:00:00Z",
+                                            "completedAt": "2026-12-13T10:01:00Z",
+                                        }
+                                    ],
+                                }
+                            ),
+                        )
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            {
+                                "number": 42,
+                                "url": "https://github.com/vally/baton-sandbox/pull/42",
+                                "state": "OPEN",
+                                "headRefName": "h/42",
+                                "headRefOid": state["pr_head"],
+                                "baseRefName": "main",
+                                "title": "h2 repro",
+                                "mergeable": state["mergeable"],
+                            }
+                        ),
+                    )
+                if cmd[:4] == ["gh", "run", "view", "--job"]:
+                    return FakeResult(0, "failed log\n")
+                if cmd[:3] == ["gh", "api", "--method"]:
+                    if "GET" in cmd:
+                        return FakeResult(0, "[]")
+                    if "POST" in cmd:
+                        body_arg = next((tok[len("body=") :] for tok in cmd if tok.startswith("body=")), "")
+                        if STATUSBOARD_MARKER not in body_arg:
+                            state["comments"].append(body_arg)  # type: ignore[attr-defined]
+                        return FakeResult(0, json.dumps({"id": 100}))
+                    return FakeResult(0, "{}")
+                if cmd[:3] == ["git", "worktree", "list"]:
+                    return FakeResult(0, f"worktree {wt}\n")
+                if cmd[:3] == ["git", "rev-parse", "HEAD"]:
+                    return FakeResult(0, f"{state['head']}\n")
+                if cmd[:3] == ["git", "status", "--porcelain"]:
+                    return FakeResult(0, "")
+                if cmd[:2] == ["git", "push"]:
+                    state["pr_head"] = state["head"]
+                    return FakeResult(0, "")
+                if cmd[:2] == ["hc", "ls"]:
+                    return FakeResult(0, json.dumps({"terminals": []}))
+                if cmd[:2] == ["hc", "get"]:
+                    return FakeResult(3, "", "not_found")
+                if cmd[:2] == ["hc", "run"]:
+                    return FakeResult(0, json.dumps({"address": "ti42"}))
+                return FakeResult(1, "", f"unexpected: {cmd}")
+
+            lead = TicketLead(
+                "vally/baton-sandbox#42",
+                repo_path=repo,
+                handoffs_root=root / "handoffs",
+                gh=GitHubClient(runner=runner),
+                git=GitClient(runner=runner),
+                hc=HcClient(runner=runner),
+                status_reporter=lambda s: True,
+            )
+            # 1) CONFLICTING in h:ship-wait -> update_base (in_update_base=True)
+            a1, _, _, _ = lead.step()
+            self.assertEqual(
+                a1,
+                SendToWorker(role="implementer", kind="update_base", next_stage="h:impl", archive_impl=True),
+            )
+            # 2) Implementer resolves conflict -> PR becomes MERGEABLE! First checks failure -> base_updates becomes 1
+            state["head"] = sha1
+            state["mergeable"] = "MERGEABLE"
+            (lead.handoff_dir / "impl.json").write_text(
+                json.dumps({"head": sha1, "title": "merge base", "summary": "resolved"}),
+                encoding="utf-8",
+            )
+            lead.step()  # PublishPR -> h:verify
+            lead.step()  # RunVerify (empty)
+            lead.step()  # CheckPRChecks -> fails
+            a_bounce, _, _, _ = lead.step()
+            self.assertEqual(
+                a_bounce,
+                SendToWorker(role="implementer", kind="checks_failed", next_stage="h:impl", archive_impl=True),
+            )
+            rt_mid = lead._load_runtime("h:impl")
+            self.assertEqual(rt_mid["base_updates"], 1)
+            self.assertTrue(rt_mid["in_update_base"])
+
+            # 3) Next step in h:impl with PR MERGEABLE must NOT reset base_updates!
+            state["head"] = sha2
+            (lead.handoff_dir / "impl.json").write_text(
+                json.dumps({"head": sha2, "title": "fix checks", "summary": "attempt 2"}),
+                encoding="utf-8",
+            )
+            lead.step()  # PublishPR -> h:verify (must keep base_updates == 1)
+            self.assertEqual(lead._load_runtime("h:verify")["base_updates"], 1)
+            lead.step()  # RunVerify (empty)
+            lead.step()  # CheckPRChecks -> fails 2nd time
+            a_esc, _, _, _ = lead.step()
+            self.assertIsInstance(a_esc, EscalateHuman)
+            self.assertIn("h:human", state["labels"])  # type: ignore[operator]
+
+    def test_verify6_m1_resolved_checks_clears_timer_and_survives_elapsed_timeout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "baton-sandbox"
+            repo.mkdir()
+            (repo / "baton.toml").write_text(
+                '[verify]\nlocal = []\n[checks]\nrequired = ["ci-ok"]\ntimeout_minutes = 5\n[workspace]\nworktrees = "../wt"\n',
+                encoding="utf-8",
+            )
+            wt = root / "wt" / "issue-43"
+            wt.mkdir(parents=True)
+            (wt / ".git").write_text("gitdir: ...", encoding="utf-8")
+
+            sha1 = "3333000000000000000000000000000000000043"
+            now_val = [1000.0]
+            state: dict[str, object] = {
+                "labels": ["h:verify"],
+                "conclusion": "",
+                "status": "IN_PROGRESS",
+            }
+
+            def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd[:3] == ["gh", "repo", "view"]:
+                    if "nameWithOwner" in cmd:
+                        return FakeResult(0, json.dumps({"nameWithOwner": "vally/baton-sandbox"}))
+                    return FakeResult(0, json.dumps({"defaultBranchRef": {"name": "main"}}))
+                if cmd[:3] == ["gh", "issue", "view"]:
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            {
+                                "number": 43,
+                                "title": "m1 repro",
+                                "body": VALID_FEATURE,
+                                "author": {"login": "vally"},
+                                "labels": [{"name": n} for n in state["labels"]],  # type: ignore[attr-defined]
+                                "state": "OPEN",
+                                "url": "https://github.com/vally/baton-sandbox/issues/43",
+                            }
+                        ),
+                    )
+                if cmd[:3] == ["gh", "issue", "edit"]:
+                    cur = list(state["labels"])  # type: ignore[arg-type]
+                    for i, tok in enumerate(cmd):
+                        if tok == "--add-label" and cmd[i + 1] not in cur:
+                            cur.append(cmd[i + 1])
+                        if tok == "--remove-label" and cmd[i + 1] in cur:
+                            cur.remove(cmd[i + 1])
+                    state["labels"] = cur
+                    return FakeResult(0, "")
+                if cmd[:3] == ["gh", "pr", "list"]:
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            [
+                                {
+                                    "number": 43,
+                                    "url": "https://github.com/vally/baton-sandbox/pull/43",
+                                    "state": "OPEN",
+                                    "headRefName": "h/43",
+                                    "headRefOid": sha1,
+                                    "baseRefName": "main",
+                                    "title": "m1 repro",
+                                    "mergeable": "MERGEABLE",
+                                }
+                            ]
+                        ),
+                    )
+                if cmd[:3] == ["gh", "pr", "view"]:
+                    fields = cmd[cmd.index("--json") + 1] if "--json" in cmd else ""
+                    if "statusCheckRollup" in fields:
+                        return FakeResult(
+                            0,
+                            json.dumps(
+                                {
+                                    "headRefOid": sha1,
+                                    "statusCheckRollup": [
+                                        {
+                                            "__typename": "CheckRun",
+                                            "name": "ci-ok",
+                                            "status": state["status"],
+                                            "conclusion": state["conclusion"],
+                                            "detailsUrl": "https://github.com/vally/baton-sandbox/actions/runs/1/job/10",
+                                            "workflowName": "CI",
+                                        }
+                                    ],
+                                }
+                            ),
+                        )
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            {
+                                "number": 43,
+                                "url": "https://github.com/vally/baton-sandbox/pull/43",
+                                "state": "OPEN",
+                                "headRefName": "h/43",
+                                "headRefOid": sha1,
+                                "baseRefName": "main",
+                                "title": "m1 repro",
+                                "mergeable": "MERGEABLE",
+                            }
+                        ),
+                    )
+                if cmd[:3] == ["gh", "api", "--method"]:
+                    if "GET" in cmd:
+                        return FakeResult(0, "[]")
+                    return FakeResult(0, json.dumps({"id": 100}))
+                if cmd[:3] == ["git", "worktree", "list"]:
+                    return FakeResult(0, f"worktree {wt}\n")
+                if cmd[:3] == ["git", "rev-parse", "HEAD"]:
+                    return FakeResult(0, f"{sha1}\n")
+                if cmd[:3] == ["git", "status", "--porcelain"]:
+                    return FakeResult(0, "")
+                if cmd[:2] == ["hc", "ls"]:
+                    return FakeResult(0, json.dumps({"terminals": []}))
+                return FakeResult(1, "", f"unexpected: {cmd}")
+
+            lead = TicketLead(
+                "vally/baton-sandbox#43",
+                repo_path=repo,
+                handoffs_root=root / "handoffs",
+                gh=GitHubClient(runner=runner),
+                git=GitClient(runner=runner),
+                hc=HcClient(runner=runner),
+                status_reporter=lambda s: True,
+                now_fn=lambda: now_val[0],
+            )
+            lead.step()  # RunVerify (empty)
+            lead.step()  # CheckPRChecks -> IN_PROGRESS, sets checks_started_at = 1000.0
+            self.assertEqual(lead._load_runtime("h:verify")["checks_started_at"], 1000.0)
+
+            # Passed right before timeout
+            now_val[0] = 1200.0
+            state["status"] = "COMPLETED"
+            state["conclusion"] = "SUCCESS"
+            act_pass, _, _, _ = lead.step()
+            self.assertEqual(act_pass, CheckPRChecks(head=sha1))
+            self.assertIsNone(lead._load_runtime("h:verify")["checks_started_at"])
+
+            # Clock jumps past 5 minutes before next step -> must NOT overwrite with timeout!
+            now_val[0] = 2000.0
+            act_next, _, _, _ = lead.step()
+            self.assertEqual(act_next, ChangeStage(next_stage="h:review"))
+            c1 = json.loads((lead.handoff_dir / "checks.1.json").read_text(encoding="utf-8"))
+            self.assertTrue(c1["passed"])
+            self.assertFalse(c1["timed_out"])
+
+    def test_verify6_m2_changed_files_no_quote_and_no_renames(self) -> None:
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            remote = root / "remote.git"
+            repo = root / "repo"
+            subprocess.run(["git", "init", "--bare", "-b", "main", str(remote)], check=True, capture_output=True)
+            subprocess.run(["git", "clone", str(remote), str(repo)], check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+
+            (repo / "backend").mkdir()
+            (repo / "backend" / "a.py").write_text("x = 1\n" * 10, encoding="utf-8")
+            (repo / "docs").mkdir()
+            (repo / "docs" / "설명.md").write_text("초기\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "push", "-u", "origin", "main"], cwd=repo, check=True, capture_output=True)
+
+            subprocess.run(["git", "checkout", "-b", "h/44"], cwd=repo, check=True, capture_output=True)
+            (repo / "archive").mkdir()
+            subprocess.run(["git", "mv", "backend/a.py", "archive/a.py"], cwd=repo, check=True)
+            (repo / "docs" / "설명.md").write_text("수정\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-m", "rename and korean"], cwd=repo, check=True, capture_output=True)
+
+            files = GitClient().changed_files_against_base(repo, "main")
+            self.assertIn("backend/a.py", files)
+            self.assertIn("archive/a.py", files)
+            self.assertIn("docs/설명.md", files)
+
+    def test_verify6_m3_checks_latest_by_timestamp_and_collects_latest_failures(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "baton-sandbox"
+            repo.mkdir()
+            (repo / "baton.toml").write_text(
+                '[verify]\nlocal = []\n[checks]\nrequired = ["ci-ok"]\ntimeout_minutes = 30\n[workspace]\nworktrees = "../wt"\n',
+                encoding="utf-8",
+            )
+            wt = root / "wt" / "issue-45"
+            wt.mkdir(parents=True)
+            (wt / ".git").write_text("gitdir: ...", encoding="utf-8")
+
+            sha1 = "4545000000000000000000000000000000000045"
+            fetched_jobs: list[str] = []
+            state: dict[str, object] = {"rollup": []}
+
+            def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd[:3] == ["gh", "repo", "view"]:
+                    if "nameWithOwner" in cmd:
+                        return FakeResult(0, json.dumps({"nameWithOwner": "vally/baton-sandbox"}))
+                    return FakeResult(0, json.dumps({"defaultBranchRef": {"name": "main"}}))
+                if cmd[:3] == ["gh", "issue", "view"]:
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            {
+                                "number": 45,
+                                "title": "m3 test",
+                                "body": VALID_FEATURE,
+                                "author": {"login": "vally"},
+                                "labels": [{"name": "h:verify"}],
+                                "state": "OPEN",
+                                "url": "https://github.com/vally/baton-sandbox/issues/45",
+                            }
+                        ),
+                    )
+                if cmd[:3] == ["gh", "pr", "list"]:
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            [
+                                {
+                                    "number": 45,
+                                    "url": "https://github.com/vally/baton-sandbox/pull/45",
+                                    "state": "OPEN",
+                                    "headRefName": "h/45",
+                                    "headRefOid": sha1,
+                                    "baseRefName": "main",
+                                    "title": "m3 test",
+                                    "mergeable": "MERGEABLE",
+                                }
+                            ]
+                        ),
+                    )
+                if cmd[:3] == ["gh", "pr", "view"]:
+                    fields = cmd[cmd.index("--json") + 1] if "--json" in cmd else ""
+                    if "statusCheckRollup" in fields:
+                        return FakeResult(0, json.dumps({"headRefOid": sha1, "statusCheckRollup": state["rollup"]}))
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            {
+                                "number": 45,
+                                "url": "https://github.com/vally/baton-sandbox/pull/45",
+                                "state": "OPEN",
+                                "headRefName": "h/45",
+                                "headRefOid": sha1,
+                                "baseRefName": "main",
+                                "title": "m3 test",
+                                "mergeable": "MERGEABLE",
+                            }
+                        ),
+                    )
+                if cmd[:4] == ["gh", "run", "view", "--job"]:
+                    fetched_jobs.append(cmd[4])
+                    return FakeResult(0, f"failed log for {cmd[4]}\n")
+                if cmd[:3] == ["gh", "api", "--method"]:
+                    if "GET" in cmd:
+                        return FakeResult(0, "[]")
+                    return FakeResult(0, json.dumps({"id": 100}))
+                if cmd[:3] == ["git", "worktree", "list"]:
+                    return FakeResult(0, f"worktree {wt}\n")
+                if cmd[:3] == ["git", "rev-parse", "HEAD"]:
+                    return FakeResult(0, f"{sha1}\n")
+                if cmd[:3] == ["git", "status", "--porcelain"]:
+                    return FakeResult(0, "")
+                if cmd[:2] == ["hc", "ls"]:
+                    return FakeResult(0, json.dumps({"terminals": []}))
+                return FakeResult(1, "", f"unexpected: {cmd}")
+
+            lead = TicketLead(
+                "vally/baton-sandbox#45",
+                repo_path=repo,
+                handoffs_root=root / "handoffs",
+                gh=GitHubClient(runner=runner),
+                git=GitClient(runner=runner),
+                hc=HcClient(runner=runner),
+                status_reporter=lambda s: True,
+            )
+            lead.step()  # RunVerify (empty)
+
+            # 1) Rerun IN_PROGRESS (newer startedAt, no completedAt) beats older COMPLETED SUCCESS
+            state["rollup"] = [
+                {
+                    "__typename": "CheckRun",
+                    "name": "ci-ok",
+                    "status": "COMPLETED",
+                    "conclusion": "SUCCESS",
+                    "startedAt": "2026-12-13T10:00:00Z",
+                    "completedAt": "2026-12-13T10:02:00Z",
+                    "detailsUrl": "https://github.com/vally/baton-sandbox/actions/runs/1/job/10",
+                },
+                {
+                    "__typename": "CheckRun",
+                    "name": "ci-ok",
+                    "status": "IN_PROGRESS",
+                    "conclusion": "",
+                    "startedAt": "2026-12-13T10:05:00Z",
+                    "completedAt": "",
+                    "detailsUrl": "https://github.com/vally/baton-sandbox/actions/runs/2/job/20",
+                },
+            ]
+            act_wait, _, _, _ = lead.step()
+            self.assertEqual(act_wait, Wait(lead_status="working", reason="GitHub 검사 대기 중"))
+
+            # 2) Failed rollup with duplicate names: only latest per name is used (lint rerun passed -> NOT failed; test latest only)
+            state["rollup"] = [
+                {
+                    "__typename": "CheckRun",
+                    "name": "lint",
+                    "status": "COMPLETED",
+                    "conclusion": "FAILURE",
+                    "startedAt": "2026-12-13T10:00:00Z",
+                    "completedAt": "2026-12-13T10:01:00Z",
+                    "detailsUrl": "https://github.com/vally/baton-sandbox/actions/runs/1/job/101",
+                },
+                {
+                    "__typename": "CheckRun",
+                    "name": "lint",
+                    "status": "COMPLETED",
+                    "conclusion": "SUCCESS",
+                    "startedAt": "2026-12-13T10:03:00Z",
+                    "completedAt": "2026-12-13T10:04:00Z",
+                    "detailsUrl": "https://github.com/vally/baton-sandbox/actions/runs/2/job/102",
+                },
+                {
+                    "__typename": "CheckRun",
+                    "name": "test",
+                    "status": "COMPLETED",
+                    "conclusion": "FAILURE",
+                    "startedAt": "2026-12-13T10:03:00Z",
+                    "completedAt": "2026-12-13T10:05:00Z",
+                    "detailsUrl": "https://github.com/vally/baton-sandbox/actions/runs/2/job/202",
+                },
+                {
+                    "__typename": "CheckRun",
+                    "name": "test",
+                    "status": "COMPLETED",
+                    "conclusion": "FAILURE",
+                    "startedAt": "2026-12-13T10:00:00Z",
+                    "completedAt": "2026-12-13T10:01:00Z",
+                    "detailsUrl": "https://github.com/vally/baton-sandbox/actions/runs/1/job/201",
+                },
+                {
+                    "__typename": "CheckRun",
+                    "name": "ci-ok",
+                    "status": "COMPLETED",
+                    "conclusion": "FAILURE",
+                    "startedAt": "2026-12-13T10:05:00Z",
+                    "completedAt": "2026-12-13T10:06:00Z",
+                    "detailsUrl": "https://github.com/vally/baton-sandbox/actions/runs/2/job/301",
+                },
+            ]
+            act_fail, _, _, _ = lead.step()
+            self.assertEqual(act_fail, CheckPRChecks(head=sha1))
+            c1 = json.loads((lead.handoff_dir / "checks.1.json").read_text(encoding="utf-8"))
+            self.assertEqual(c1["failed"], ["test", "ci-ok"])
+            self.assertEqual(fetched_jobs, ["202", "301"])
+
+            # 3) Newer SUCCESS appears BEFORE older FAILURE in rollup array -> must pass!
+            (lead.handoff_dir / "checks.1.json").unlink()
+            state["rollup"] = [
+                {
+                    "__typename": "CheckRun",
+                    "name": "ci-ok",
+                    "status": "COMPLETED",
+                    "conclusion": "SUCCESS",
+                    "startedAt": "2026-12-13T10:07:00Z",
+                    "completedAt": "2026-12-13T10:08:00Z",
+                    "detailsUrl": "https://github.com/vally/baton-sandbox/actions/runs/3/job/401",
+                },
+                {
+                    "__typename": "CheckRun",
+                    "name": "ci-ok",
+                    "status": "COMPLETED",
+                    "conclusion": "FAILURE",
+                    "startedAt": "2026-12-13T10:00:00Z",
+                    "completedAt": "2026-12-13T10:02:00Z",
+                    "detailsUrl": "https://github.com/vally/baton-sandbox/actions/runs/1/job/10",
+                },
+                {
+                    "__typename": "StatusContext",
+                    "context": "status-ctx",
+                    "state": "SUCCESS",
+                    "targetUrl": "https://ci.example.com/status/1",
+                    "createdAt": "2026-12-13T10:08:00Z",
+                },
+            ]
+            lead.step()  # CheckPRChecks -> passes checks.2.json
+            c2 = json.loads((lead.handoff_dir / "checks.2.json").read_text(encoding="utf-8"))
+            self.assertTrue(c2["passed"])
+            pr_checks = GitHubClient(runner=runner).get_pr_checks("vally/baton-sandbox", 45)
+            assert pr_checks is not None
+            ctx_info = [c for c in pr_checks.checks if c.name == "status-ctx"][0]
+            self.assertEqual(ctx_info.started_at, "2026-12-13T10:08:00Z")
+
+    def test_verify6_m4_startup_failure_and_l2_job_url_and_json_error(self) -> None:
+        # L2: extract_job_id only matches GitHub Actions run/job URLs
+        self.assertEqual(
+            extract_job_id("https://github.com/vally/baton-sandbox/actions/runs/49103984402/job/151048278940"),
+            "151048278940",
+        )
+        self.assertIsNone(extract_job_id("https://ci.example.com/job/99999"))
+
+        # L2: get_pr_checks tolerates corrupt JSON output
+        bad_gh = GitHubClient(runner=lambda cmd, cwd=None: FakeResult(0, "{corrupt json"))
+        self.assertIsNone(bad_gh.get_pr_checks("vally/baton-sandbox", 1))
+
+        # M4: STARTUP_FAILURE immediately fails checks instead of timing out
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "baton-sandbox"
+            repo.mkdir()
+            (repo / "baton.toml").write_text(
+                '[verify]\nlocal = []\n[checks]\nrequired = ["ci-ok"]\ntimeout_minutes = 30\n[workspace]\nworktrees = "../wt"\n',
+                encoding="utf-8",
+            )
+            wt = root / "wt" / "issue-46"
+            wt.mkdir(parents=True)
+            (wt / ".git").write_text("gitdir: ...", encoding="utf-8")
+            sha1 = "4646000000000000000000000000000000000046"
+
+            def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd[:3] == ["gh", "repo", "view"]:
+                    if "nameWithOwner" in cmd:
+                        return FakeResult(0, json.dumps({"nameWithOwner": "vally/baton-sandbox"}))
+                    return FakeResult(0, json.dumps({"defaultBranchRef": {"name": "main"}}))
+                if cmd[:3] == ["gh", "issue", "view"]:
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            {
+                                "number": 46,
+                                "title": "m4 test",
+                                "body": VALID_FEATURE,
+                                "author": {"login": "vally"},
+                                "labels": [{"name": "h:verify"}],
+                                "state": "OPEN",
+                                "url": "https://github.com/vally/baton-sandbox/issues/46",
+                            }
+                        ),
+                    )
+                if cmd[:3] == ["gh", "pr", "list"]:
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            [
+                                {
+                                    "number": 46,
+                                    "url": "https://github.com/vally/baton-sandbox/pull/46",
+                                    "state": "OPEN",
+                                    "headRefName": "h/46",
+                                    "headRefOid": sha1,
+                                    "baseRefName": "main",
+                                    "title": "m4 test",
+                                    "mergeable": "MERGEABLE",
+                                }
+                            ]
+                        ),
+                    )
+                if cmd[:3] == ["gh", "pr", "view"]:
+                    fields = cmd[cmd.index("--json") + 1] if "--json" in cmd else ""
+                    if "statusCheckRollup" in fields:
+                        return FakeResult(
+                            0,
+                            json.dumps(
+                                {
+                                    "headRefOid": sha1,
+                                    "statusCheckRollup": [
+                                        {
+                                            "__typename": "CheckRun",
+                                            "name": "ci-ok",
+                                            "status": "COMPLETED",
+                                            "conclusion": "STARTUP_FAILURE",
+                                            "detailsUrl": "https://github.com/vally/baton-sandbox/actions/runs/49103984402",
+                                            "workflowName": "CI",
+                                            "startedAt": "2026-12-13T10:00:00Z",
+                                            "completedAt": "2026-12-13T10:00:01Z",
+                                        }
+                                    ],
+                                }
+                            ),
+                        )
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            {
+                                "number": 46,
+                                "url": "https://github.com/vally/baton-sandbox/pull/46",
+                                "state": "OPEN",
+                                "headRefName": "h/46",
+                                "headRefOid": sha1,
+                                "baseRefName": "main",
+                                "title": "m4 test",
+                                "mergeable": "MERGEABLE",
+                            }
+                        ),
+                    )
+                if cmd[:3] == ["gh", "api", "--method"]:
+                    if "GET" in cmd:
+                        return FakeResult(0, "[]")
+                    return FakeResult(0, json.dumps({"id": 100}))
+                if cmd[:3] == ["git", "worktree", "list"]:
+                    return FakeResult(0, f"worktree {wt}\n")
+                if cmd[:3] == ["git", "rev-parse", "HEAD"]:
+                    return FakeResult(0, f"{sha1}\n")
+                if cmd[:3] == ["git", "status", "--porcelain"]:
+                    return FakeResult(0, "")
+                if cmd[:2] == ["hc", "ls"]:
+                    return FakeResult(0, json.dumps({"terminals": []}))
+                return FakeResult(1, "", f"unexpected: {cmd}")
+
+            lead = TicketLead(
+                "vally/baton-sandbox#46",
+                repo_path=repo,
+                handoffs_root=root / "handoffs",
+                gh=GitHubClient(runner=runner),
+                git=GitClient(runner=runner),
+                hc=HcClient(runner=runner),
+                status_reporter=lambda s: True,
+            )
+            lead.step()  # RunVerify
+            act, _, _, _ = lead.step()
+            self.assertEqual(act, CheckPRChecks(head=sha1))
+            c1 = json.loads((lead.handoff_dir / "checks.1.json").read_text(encoding="utf-8"))
+            self.assertFalse(c1["passed"])
+            self.assertEqual(c1["failed"], ["ci-ok"])
+
+    def test_verify6_l1_status_hides_checks_for_human_or_dead_lead(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "baton-sandbox"
+            repo.mkdir()
+            (repo / "baton.toml").write_text('[verify]\nlocal = []\n[workspace]\nworktrees = "../wt"\n', encoding="utf-8")
+            projects = root / "projects.toml"
+            projects.write_text(f'[[project]]\npath = "{repo}"\n', encoding="utf-8")
+            handoffs = root / "handoffs"
+            for num in (51, 52):
+                hdir = handoffs / "baton-sandbox" / f"2026-12-13-issue-{num}"
+                hdir.mkdir(parents=True)
+                (hdir / "runtime.json").write_text(
+                    json.dumps({"stage": "h:verify", "stage_started_at": 900.0, "waiting_checks": True}),
+                    encoding="utf-8",
+                )
+
+            issues = [
+                {
+                    "number": 51,
+                    "title": "manual human",
+                    "body": VALID_FEATURE,
+                    "author": {"login": "vally"},
+                    "labels": [{"name": "h:verify"}, {"name": "h:human"}],
+                    "state": "OPEN",
+                    "url": "https://github.com/vally/baton-sandbox/issues/51",
+                },
+                {
+                    "number": 52,
+                    "title": "dead lead",
+                    "body": VALID_FEATURE,
+                    "author": {"login": "vally"},
+                    "labels": [{"name": "h:verify"}],
+                    "state": "OPEN",
+                    "url": "https://github.com/vally/baton-sandbox/issues/52",
+                },
+            ]
+            t51 = {
+                "address": "t51",
+                "name": "baton-sandbox-51",
+                "state": "live",
+                "status": {"app": "baton", "state": "blocked"},
+                "labels": {"harness.ticket": "vally/baton-sandbox#51", "harness.role": "lead"},
+            }
+
+            def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd[:3] == ["gh", "repo", "view"]:
+                    return FakeResult(0, json.dumps({"nameWithOwner": "vally/baton-sandbox"}))
+                if cmd[:3] == ["gh", "issue", "list"]:
+                    lbl = cmd[cmd.index("--label") + 1]
+                    matched = [i for i in issues if any(x["name"] == lbl for x in i["labels"])]
+                    return FakeResult(0, json.dumps(matched))
+                if cmd[:3] == ["gh", "issue", "view"]:
+                    return FakeResult(0, json.dumps(issues[0]))
+                if cmd[:2] == ["hc", "ls"]:
+                    return FakeResult(0, json.dumps({"terminals": [_hc_ls_item(t51)]}))
+                if cmd[:2] == ["hc", "get"]:
+                    if cmd[3] == "t51":
+                        return FakeResult(0, json.dumps(_hc_get_item(t51)))
+                    return FakeResult(3, "", "not_found")
+                if cmd[:3] == ["git", "worktree", "list"]:
+                    return FakeResult(0, f"worktree {repo}\n")
+                if cmd[:3] == ["gh", "pr", "list"]:
+                    return FakeResult(0, "[]")
+                return FakeResult(1, "", f"unexpected: {cmd}")
+
+            rows = collect_status(
+                projects_path=projects,
+                handoffs_root=handoffs,
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=io.StringIO(),
+                now_ts=1000.0,
+            )
+            by_ticket = {r["ticket"]: r for r in rows}
+            self.assertEqual(by_ticket["vally/baton-sandbox#51"]["lead"], "blocked")
+            self.assertEqual(by_ticket["vally/baton-sandbox#52"]["lead"], "-")
+
+            # lead.step() also clears waiting_checks in runtime.json when h:human is present
+            lead = TicketLead(
+                "vally/baton-sandbox#51",
+                repo_path=repo,
+                handoffs_root=handoffs,
+                gh=GitHubClient(runner=runner),
+                git=GitClient(runner=runner),
+                hc=HcClient(runner=runner),
+                status_reporter=lambda s: True,
+            )
+            lead.step()
+            self.assertFalse(lead._load_runtime("h:verify")["waiting_checks"])
 
 
 if __name__ == "__main__":
