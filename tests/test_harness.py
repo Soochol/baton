@@ -11,9 +11,15 @@ from unittest import mock
 from baton.cli import main as cli_main
 from baton.config import load_repo_config
 from baton.flow import ChangeStage, CheckPRChecks, CompleteMerged, EscalateHuman, LaunchWorker, RunVerify, SendToWorker, Wait
-from baton.github import GitClient, GitHubClient, H_LABELS, extract_job_id
+from baton.github import CheckRunInfo, GitClient, GitHubClient, H_LABELS, extract_job_id
 from baton.hc import HcClient, format_lead_tab_name, format_osc7501, report_status, sanitize_terminal_name
-from baton.lead import TicketLead, _parse_impl_artifact, _parse_review_artifact
+from baton.lead import (
+    TicketLead,
+    _clean_gh_job_log,
+    _format_checks_failure_log,
+    _parse_impl_artifact,
+    _parse_review_artifact,
+)
 from baton.statusboard import (
     CONFLICT_COMMENT_MARKER,
     MERGED_COMMENT_MARKER,
@@ -2677,7 +2683,8 @@ worktrees = "../wt"
             self.assertEqual(v1["ran_commands"], ["echo always", "pytest backend"])
             self.assertEqual(v1["skipped_commands"], ["npm test"])
             rt1 = lead._load_runtime("h:verify")
-            self.assertEqual(rt1["history"][-1]["note"], "2개 실행, 1개 건너뜀")
+            self.assertEqual(rt1["history"][-1]["result"], "검증 #1 통과 (2개 실행, 1개 건너뜀)")
+            self.assertEqual(rt1["history"][-1]["note"], "")
 
             # 2) Only selective steps, changed file is docs/note.md -> all skipped -> passes
             (repo / "baton.toml").write_text(
@@ -2697,7 +2704,8 @@ worktrees = "../wt"
             self.assertEqual(v2["ran_commands"], [])
             self.assertEqual(v2["skipped_commands"], ["pytest backend"])
             rt2 = lead._load_runtime("h:verify")
-            self.assertIn("건너뜀", rt2["history"][-1]["note"])
+            self.assertEqual(rt2["history"][-1]["result"], "검증 #2 건너뜀 (돌릴 명령 없음)")
+            self.assertEqual(rt2["history"][-1]["note"], "")
 
     def test_github_checks_wait_fail_log_bounce_pass_and_status(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -2852,8 +2860,10 @@ worktrees = "../wt"
                             }
                         ),
                     )
-                if cmd[:5] == ["gh", "run", "view", "--job", "150959809605"]:
+                if cmd[:5] == ["gh", "run", "view", "--job", "150959809606"]:
                     return FakeResult(0, long_failed_log)
+                if cmd[:5] == ["gh", "run", "view", "--job", "150959809605"]:
+                    raise AssertionError("required aggregator job ci-ok log should not be fetched when lint failed")
                 if cmd[:3] == ["gh", "api", "--method"]:
                     if "GET" in cmd:
                         return FakeResult(0, "[]")
@@ -2935,7 +2945,7 @@ worktrees = "../wt"
             a3, _, _, _ = lead.step()
             self.assertEqual(a3, Wait(lead_status="working", reason="GitHub 검사 대기 중"))
 
-            # 4) ci-ok fails AND lint (no job url) fails -> resolves checks.1.json & checks.1.log (last 150 lines)
+            # 4) ci-ok (required) fails AND lint (non-required) fails -> resolves checks.1.json & fetches only lint log (last 120 lines)
             state["rollup"] = [
                 {
                     "__typename": "CheckRun",
@@ -2950,7 +2960,7 @@ worktrees = "../wt"
                     "name": "lint",
                     "status": "COMPLETED",
                     "conclusion": "FAILURE",
-                    "detailsUrl": "https://ci.example.com/build/99",
+                    "detailsUrl": "https://github.com/vally/baton-sandbox/actions/runs/49075921007/job/150959809606",
                     "workflowName": "Lint",
                 },
             ]
@@ -2959,10 +2969,12 @@ worktrees = "../wt"
             c1 = json.loads((lead.handoff_dir / "checks.1.json").read_text(encoding="utf-8"))
             self.assertEqual(c1, {"head": sha1, "passed": False, "failed": ["ci-ok", "lint"], "timed_out": False})
             log_text = (lead.handoff_dir / "checks.1.log").read_text(encoding="utf-8")
-            self.assertNotIn("line-50\n", log_text)
-            self.assertIn("line-51", log_text)
+            self.assertNotIn("line-80\n", log_text)
+            self.assertIn("line-81", log_text)
             self.assertIn("line-200", log_text)
-            self.assertIn("https://ci.example.com/build/99", log_text)
+            self.assertIn("https://github.com/vally/baton-sandbox/actions/runs/49075921007/job/150959809605", log_text)
+            self.assertIn("# lint", log_text)
+            self.assertNotIn("# ci-ok", log_text)
 
             # 5) Next step bounces to h:impl with checks_failed sharing verify_bounces
             a5, _, _, _ = lead.step()
@@ -2993,8 +3005,8 @@ worktrees = "../wt"
             a8, _, _, _ = lead.step()
             self.assertEqual(a8, ChangeStage(next_stage="h:review"))
             history_results = [row["result"] for row in lead._load_runtime("h:review")["history"]]
-            self.assertIn("GitHub 검사 실패 (ci-ok, lint)", history_results)
-            self.assertIn("GitHub 검사 통과 (ci-ok)", history_results)
+            self.assertIn("GitHub 검사 #1 실패 (ci-ok, lint)", history_results)
+            self.assertIn("GitHub 검사 #2 통과 (ci-ok)", history_results)
 
     def test_github_checks_timeout_escalates_once(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -3883,7 +3895,8 @@ worktrees = "../wt"
             self.assertEqual(act_fail, CheckPRChecks(head=sha1))
             c1 = json.loads((lead.handoff_dir / "checks.1.json").read_text(encoding="utf-8"))
             self.assertEqual(c1["failed"], ["test", "ci-ok"])
-            self.assertEqual(fetched_jobs, ["202", "301"])
+            # ci-ok is required while test is non-required -> only test's latest job (202) is fetched
+            self.assertEqual(fetched_jobs, ["202"])
 
             # 3) Newer SUCCESS appears BEFORE older FAILURE in rollup array -> must pass!
             (lead.handoff_dir / "checks.1.json").unlink()
@@ -4144,6 +4157,520 @@ worktrees = "../wt"
             )
             lead.step()
             self.assertFalse(lead._load_runtime("h:verify")["waiting_checks"])
+
+    def test_fix6_checks_log_cleaning_filtering_limits_and_wording(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "baton-sandbox"
+            repo.mkdir()
+            (repo / "baton.toml").write_text(
+                """
+[verify]
+local = ["pytest -q"]
+
+[checks]
+required = ["ci-ok"]
+timeout_minutes = 5
+
+[workspace]
+worktrees = "../wt"
+""",
+                encoding="utf-8",
+            )
+            wt = root / "wt" / "issue-55"
+            wt.mkdir(parents=True)
+            (wt / ".git").write_text("gitdir: ...", encoding="utf-8")
+
+            sha1 = "5555000000000000000000000000000000000001"
+            now_val = [1000.0]
+            fetched_jobs: list[str] = []
+            posted_boards: list[str] = []
+
+            real_test_log = "\n".join(
+                [
+                    "test\tCheckout\t\ufeff2026-12-13T11:50:50.0000000Z ##[group]Run actions/checkout@v4",
+                    "test\tCheckout\t2026-12-13T11:50:50.1000000Z Syncing repository",
+                    "test\tCheckout\t2026-12-13T11:50:50.2000000Z ##[endgroup]",
+                    "test\tRun python3 tools/ci_gate.py\t\ufeff2026-12-13T11:50:59.3214648Z ##[group]Run python3 tools/ci_gate.py",
+                    "test\tRun python3 tools/ci_gate.py\t2026-12-13T11:50:59.3215984Z \x1b[36;1mpython3 tools/ci_gate.py\x1b[0m",
+                    "test\tRun python3 tools/ci_gate.py\t2026-12-13T11:50:59.3252900Z shell: /usr/bin/bash -e {0}",
+                    "test\tRun python3 tools/ci_gate.py\t2026-12-13T11:50:59.3272987Z ##[endgroup]",
+                    "test\tRun python3 tools/ci_gate.py\t2026-12-13T11:50:59.3683330Z \x1b[1m\x1b[91merror\x1b[0m: ci_gate failed",
+                    "test\tRun python3 tools/ci_gate.py\t2026-12-13T11:50:59.3737354Z ##[error]Process completed with exit code 1.",
+                ]
+            )
+
+            def make_long_job_log(job_tag: str, count: int) -> str:
+                return "\n".join(
+                    [f"{job_tag}\tBuild\t2026-12-13T11:51:00.{i:07d}Z {job_tag}-line-{i}" for i in range(1, count)]
+                    + [f"{job_tag}\tBuild\t2026-12-13T11:52:00.0000000Z ##[error]{job_tag} failed"]
+                )
+
+            job_logs = {
+                "1001": real_test_log,
+                "1002": "ci-ok\tCheck\t2026-12-13T11:51:05.5085244Z ##[error]ci-ok failed\n",
+                "2001": make_long_job_log("unit", 150),
+                "2002": make_long_job_log("lint", 150),
+                "2003": make_long_job_log("e2e", 150),
+            }
+            state: dict[str, object] = {
+                "verify_exit": 1,
+                "rollup": [],
+            }
+
+            def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd[:3] == ["gh", "repo", "view"]:
+                    if "nameWithOwner" in cmd:
+                        return FakeResult(0, json.dumps({"nameWithOwner": "vally/baton-sandbox"}))
+                    return FakeResult(0, json.dumps({"defaultBranchRef": {"name": "main"}}))
+                if cmd[:3] == ["gh", "issue", "view"]:
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            {
+                                "number": 55,
+                                "title": "fix6 test",
+                                "body": VALID_FEATURE,
+                                "author": {"login": "vally"},
+                                "labels": [{"name": "h:verify"}],
+                                "state": "OPEN",
+                                "url": "https://github.com/vally/baton-sandbox/issues/55",
+                            }
+                        ),
+                    )
+                if cmd[:3] == ["gh", "issue", "edit"]:
+                    return FakeResult(0, "")
+                if cmd[:3] == ["gh", "issue", "comment"]:
+                    return FakeResult(0, "")
+                if cmd[:3] == ["gh", "pr", "list"]:
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            [
+                                {
+                                    "number": 55,
+                                    "url": "https://github.com/vally/baton-sandbox/pull/55",
+                                    "state": "OPEN",
+                                    "headRefName": "h/55",
+                                    "headRefOid": sha1,
+                                    "baseRefName": "main",
+                                    "title": "fix6 test",
+                                    "mergeable": "MERGEABLE",
+                                }
+                            ]
+                        ),
+                    )
+                if cmd[:3] == ["gh", "pr", "view"]:
+                    fields = cmd[cmd.index("--json") + 1] if "--json" in cmd else ""
+                    if "statusCheckRollup" in fields:
+                        return FakeResult(0, json.dumps({"headRefOid": sha1, "statusCheckRollup": state["rollup"]}))
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            {
+                                "number": 55,
+                                "url": "https://github.com/vally/baton-sandbox/pull/55",
+                                "state": "OPEN",
+                                "headRefName": "h/55",
+                                "headRefOid": sha1,
+                                "baseRefName": "main",
+                                "title": "fix6 test",
+                                "mergeable": "MERGEABLE",
+                            }
+                        ),
+                    )
+                if cmd[:4] == ["gh", "run", "view", "--job"]:
+                    job_id = cmd[4]
+                    fetched_jobs.append(job_id)
+                    return FakeResult(0, job_logs[job_id])
+                if cmd[:3] == ["gh", "api", "--method"]:
+                    if "GET" in cmd:
+                        return FakeResult(0, "[]")
+                    if "POST" in cmd:
+                        body_arg = next((tok[len("body=") :] for tok in cmd if tok.startswith("body=")), "")
+                        if STATUSBOARD_MARKER in body_arg:
+                            posted_boards.append(body_arg)
+                        return FakeResult(0, json.dumps({"id": 100}))
+                    return FakeResult(0, "{}")
+                if cmd[:3] == ["git", "worktree", "list"]:
+                    return FakeResult(0, f"worktree {wt}\n")
+                if cmd[:3] == ["git", "rev-parse", "HEAD"]:
+                    return FakeResult(0, f"{sha1}\n")
+                if cmd[:3] == ["git", "status", "--porcelain"]:
+                    return FakeResult(0, "")
+                if cmd[:2] == ["hc", "ls"]:
+                    return FakeResult(0, json.dumps({"terminals": []}))
+                if cmd[:2] == ["hc", "get"]:
+                    if cmd[3] == "tv-55":
+                        return FakeResult(
+                            0,
+                            json.dumps(
+                                {
+                                    "address": "tv-55",
+                                    "name": "baton-sandbox-55-verify",
+                                    "state": "stopped",
+                                    "exit_code": state["verify_exit"],
+                                    "labels": {},
+                                }
+                            ),
+                        )
+                    return FakeResult(3, "", "not_found")
+                if cmd[:2] == ["hc", "run"]:
+                    return FakeResult(0, json.dumps({"address": "tv-55"}))
+                if cmd[:2] == ["hc", "wait"]:
+                    return FakeResult(0, json.dumps({"reason": "exited"}))
+                if cmd[:2] == ["hc", "read"]:
+                    return FakeResult(0, "failed\n" if state["verify_exit"] else "ok\n")
+                if cmd[:2] == ["hc", "rm"]:
+                    return FakeResult(0, "{}")
+                return FakeResult(1, "", f"unexpected: {cmd}")
+
+            lead = TicketLead(
+                "vally/baton-sandbox#55",
+                repo_path=repo,
+                handoffs_root=root / "handoffs",
+                gh=GitHubClient(runner=runner),
+                git=GitClient(runner=runner),
+                hc=HcClient(runner=runner),
+                status_reporter=lambda s: True,
+                now_fn=lambda: now_val[0],
+            )
+
+            # 1) Local verify fail -> "검증 #1 실패 (pytest -q)"
+            lead.step()
+            rt = lead._load_runtime("h:verify")
+            self.assertEqual(rt["history"][-1]["result"], "검증 #1 실패 (pytest -q)")
+
+            # 2) Local verify pass -> "검증 #2 통과 (1개 실행, 0개 건너뜀)"
+            (lead.handoff_dir / "verify.1.json").unlink()
+            rt["min_verify_index"] = 2
+            lead._save_runtime(rt)
+            state["verify_exit"] = 0
+            lead.step()
+            rt = lead._load_runtime("h:verify")
+            self.assertEqual(rt["history"][-1]["result"], "검증 #2 통과 (1개 실행, 0개 건너뜀)")
+
+            # 3) Non-required job `test` + required `ci-ok` both fail -> only `test` log fetched & cleaned
+            state["rollup"] = [
+                {
+                    "__typename": "CheckRun",
+                    "name": "test",
+                    "status": "COMPLETED",
+                    "conclusion": "FAILURE",
+                    "detailsUrl": "https://github.com/vally/baton-sandbox/actions/runs/1/job/1001",
+                },
+                {
+                    "__typename": "CheckRun",
+                    "name": "ci-ok",
+                    "status": "COMPLETED",
+                    "conclusion": "FAILURE",
+                    "detailsUrl": "https://github.com/vally/baton-sandbox/actions/runs/1/job/1002",
+                },
+            ]
+            lead.step()
+            self.assertEqual(fetched_jobs, ["1001"])
+            log1 = (lead.handoff_dir / "checks.1.log").read_text(encoding="utf-8")
+            self.assertIn("실패한 검사:\n- test (FAILURE):", log1)
+            self.assertIn("- ci-ok (FAILURE):", log1)
+            self.assertIn("# test\n## Checkout\nSyncing repository\n## Run python3 tools/ci_gate.py\n", log1)
+            self.assertIn("python3 tools/ci_gate.py\n", log1)
+            self.assertIn("error: ci_gate failed\n", log1)
+            self.assertIn("오류: Process completed with exit code 1.\n", log1)
+            self.assertNotIn("\x1b", log1)
+            self.assertNotIn("\ufeff", log1)
+            self.assertNotIn("##[group]", log1)
+            self.assertNotIn("##[endgroup]", log1)
+            self.assertNotIn("##[error]", log1)
+            self.assertNotIn("2026-12-13T11:50:", log1)
+            self.assertNotIn("# ci-ok", log1)
+            self.assertEqual(
+                lead._load_runtime("h:verify")["history"][-1]["result"],
+                "GitHub 검사 #1 실패 (test, ci-ok)",
+            )
+
+            # 4) Only required `ci-ok` fails -> fetches `ci-ok` log
+            fetched_jobs.clear()
+            (lead.handoff_dir / "checks.1.json").unlink()
+            rt = lead._load_runtime("h:verify")
+            rt["min_checks_index"] = 2
+            lead._save_runtime(rt)
+            state["rollup"] = [
+                {
+                    "__typename": "CheckRun",
+                    "name": "ci-ok",
+                    "status": "COMPLETED",
+                    "conclusion": "FAILURE",
+                    "detailsUrl": "https://github.com/vally/baton-sandbox/actions/runs/1/job/1002",
+                }
+            ]
+            lead.step()
+            self.assertEqual(fetched_jobs, ["1002"])
+            log2 = (lead.handoff_dir / "checks.2.log").read_text(encoding="utf-8")
+            self.assertIn("# ci-ok\n## Check\n오류: ci-ok failed\n", log2)
+
+            # 5) 3 long non-required jobs -> each <=120 lines, total <=300 lines, header & tails kept
+            fetched_jobs.clear()
+            (lead.handoff_dir / "checks.2.json").unlink()
+            rt = lead._load_runtime("h:verify")
+            rt["min_checks_index"] = 3
+            lead._save_runtime(rt)
+            state["rollup"] = [
+                {
+                    "__typename": "CheckRun",
+                    "name": "unit",
+                    "status": "COMPLETED",
+                    "conclusion": "FAILURE",
+                    "detailsUrl": "https://github.com/vally/baton-sandbox/actions/runs/1/job/2001",
+                },
+                {
+                    "__typename": "CheckRun",
+                    "name": "lint",
+                    "status": "COMPLETED",
+                    "conclusion": "FAILURE",
+                    "detailsUrl": "https://github.com/vally/baton-sandbox/actions/runs/1/job/2002",
+                },
+                {
+                    "__typename": "CheckRun",
+                    "name": "e2e",
+                    "status": "COMPLETED",
+                    "conclusion": "FAILURE",
+                    "detailsUrl": "https://github.com/vally/baton-sandbox/actions/runs/1/job/2003",
+                },
+                {
+                    "__typename": "CheckRun",
+                    "name": "ci-ok",
+                    "status": "COMPLETED",
+                    "conclusion": "FAILURE",
+                    "detailsUrl": "https://github.com/vally/baton-sandbox/actions/runs/1/job/1002",
+                },
+            ]
+            lead.step()
+            self.assertEqual(fetched_jobs, ["2001", "2002", "2003"])
+            log3 = (lead.handoff_dir / "checks.3.log").read_text(encoding="utf-8")
+            log3_lines = log3.splitlines()
+            self.assertLessEqual(len(log3_lines), 300)
+            self.assertIn("실패한 검사:", log3)
+            self.assertIn("# unit", log3)
+            self.assertIn("# lint", log3)
+            self.assertIn("# e2e", log3)
+            self.assertIn("오류: unit failed", log3)
+            self.assertIn("오류: lint failed", log3)
+            self.assertIn("오류: e2e failed", log3)
+            self.assertNotIn("unit-line-1\n", log3)
+
+            # 6) Timeout -> "GitHub 검사 #4 시간 초과"
+            (lead.handoff_dir / "checks.3.json").unlink()
+            rt = lead._load_runtime("h:verify")
+            rt["min_checks_index"] = 4
+            lead._save_runtime(rt)
+            state["rollup"] = []
+            lead.step()  # starts checks_started_at
+            now_val[0] = 1000.0 + 5 * 60 + 1
+            lead.step()  # timeout
+
+            lead_log_text = lead.log_path.read_text(encoding="utf-8")
+            self.assertIn("검증 #1 실패 (pytest -q)", lead_log_text)
+            self.assertIn("검증 #2 통과 (1개 실행, 0개 건너뜀)", lead_log_text)
+            self.assertIn("GitHub 검사 #1 실패 (test, ci-ok)", lead_log_text)
+            self.assertIn("GitHub 검사 #2 실패 (ci-ok)", lead_log_text)
+            self.assertIn("GitHub 검사 #4 시간 초과", lead_log_text)
+            for line in lead_log_text.splitlines():
+                after_ts = line.split("] ", 1)[1] if "] " in line else line
+                if after_ts.startswith(("검증 #", "GitHub 검사 #")):
+                    self.assertNotIn("[", after_ts)
+                    self.assertNotIn("]", after_ts)
+            self.assertIn("GitHub 검사 #4 시간 초과", lead._load_runtime("h:human")["history"][-2]["result"])
+            self.assertTrue(posted_boards)
+
+    def test_verify7_medium1_step_header_restored_after_tail_slice(self) -> None:
+        # Real Soochol/vallythevally clippy (598 lines) + ci-ok (11 lines) log shape from verify-7.md
+        clippy_lines = [
+            "clippy\tClippy with prebuilt DuckDB\t\ufeff2026-12-13T10:00:00.0000000Z ##[group]Run dev-build",
+            "clippy\tClippy with prebuilt DuckDB\t2026-12-13T10:00:00.1000000Z ##[endgroup]",
+        ]
+        for i in range(1, 585):
+            clippy_lines.append(
+                f"clippy\tClippy with prebuilt DuckDB\t2026-12-13T10:00:{i % 60:02d}.0000000Z   | note line {i}"
+            )
+        clippy_lines.extend(
+            [
+                "clippy\tClippy with prebuilt DuckDB\t2026-12-13T10:05:00.0000000Z     Checking api v0.1.0 (/home/runner/work/vallythevally/vallythevally/crates/api)",
+                "clippy\tClippy with prebuilt DuckDB\t2026-12-13T10:05:00.1000000Z \x1b[1m\x1b[91merror[E0432]\x1b[0m: unresolved import `server::accumulate`",
+                "clippy\tClippy with prebuilt DuckDB\t2026-12-13T10:05:00.2000000Z   --> crates/api/src/accumulate.rs:23:13",
+                "clippy\tClippy with prebuilt DuckDB\t2026-12-13T10:05:00.3000000Z    |",
+                "clippy\tClippy with prebuilt DuckDB\t2026-12-13T10:05:00.4000000Z 23 | use server::accumulate::{Cycle, DayOfMonth, MonthDay, Weekdays, due_on};",
+                "clippy\tClippy with prebuilt DuckDB\t2026-12-13T10:05:00.5000000Z    |             ^^^^^^^^^^ could not find `accumulate` in `server`",
+                "clippy\tClippy with prebuilt DuckDB\t2026-12-13T10:05:00.6000000Z dev-build: 실패: cargo clippy returned non-zero exit status 101.",
+                "clippy\tClippy with prebuilt DuckDB\t2026-12-13T10:05:00.7000000Z ##[error]Process completed with exit code 1.",
+            ]
+        )
+        ci_ok_log = "\n".join(
+            [
+                "ci-ok\tRequire every job to pass\t\ufeff2026-12-13T10:06:00.0000000Z ##[group]Run check",
+                "ci-ok\tRequire every job to pass\t2026-12-13T10:06:00.1000000Z ##[endgroup]",
+                "ci-ok\tRequire every job to pass\t2026-12-13T10:06:00.2000000Z failed: success failure failure failure success",
+                "ci-ok\tRequire every job to pass\t2026-12-13T10:06:00.3000000Z ##[error]Process completed with exit code 1.",
+            ]
+        )
+        failed = [
+            CheckRunInfo(
+                name="clippy",
+                status="COMPLETED",
+                conclusion="FAILURE",
+                details_url="https://github.com/Soochol/vallythevally/actions/runs/1/job/151039886833",
+            ),
+            CheckRunInfo(
+                name="ci-ok",
+                status="COMPLETED",
+                conclusion="FAILURE",
+                details_url="https://github.com/Soochol/vallythevally/actions/runs/1/job/151041723934",
+            ),
+        ]
+        logs = {"151039886833": "\n".join(clippy_lines), "151041723934": ci_ok_log}
+        out = _format_checks_failure_log(failed, ["ci-ok"], lambda jid: logs.get(jid))
+        self.assertIn("# clippy\n## Clippy with prebuilt DuckDB\n  | note line", out)
+        self.assertEqual(out.count("## Clippy with prebuilt DuckDB"), 1)
+        self.assertIn("error[E0432]: unresolved import `server::accumulate`", out)
+        self.assertIn("오류: Process completed with exit code 1.", out)
+        clippy_body = out.split("# clippy\n", 1)[1].splitlines()
+        self.assertEqual(len(clippy_body), 120)
+
+        # Multi-job trimming to 300 lines also keeps `## <step>` at the top of each trimmed job
+        long_unit = "\n".join(
+            [f"unit\tRun unit tests\t2026-12-13T10:00:00.{i:07d}Z unit-{i}" for i in range(150)]
+            + ["unit\tRun unit tests\t2026-12-13T10:01:00.0000000Z ##[error]unit failed"]
+        )
+        long_lint = "\n".join(
+            [f"lint\tRun clippy\t2026-12-13T10:00:00.{i:07d}Z lint-{i}" for i in range(150)]
+            + ["lint\tRun clippy\t2026-12-13T10:01:00.0000000Z ##[error]lint failed"]
+        )
+        long_e2e = "\n".join(
+            [f"e2e\tRun e2e\t2026-12-13T10:00:00.{i:07d}Z e2e-{i}" for i in range(150)]
+            + ["e2e\tRun e2e\t2026-12-13T10:01:00.0000000Z ##[error]e2e failed"]
+        )
+        multi_failed = [
+            CheckRunInfo("unit", "COMPLETED", "FAILURE", "https://github.com/o/r/actions/runs/1/job/1"),
+            CheckRunInfo("lint", "COMPLETED", "FAILURE", "https://github.com/o/r/actions/runs/1/job/2"),
+            CheckRunInfo("e2e", "COMPLETED", "FAILURE", "https://github.com/o/r/actions/runs/1/job/3"),
+        ]
+        multi_out = _format_checks_failure_log(
+            multi_failed, [], lambda jid: {"1": long_unit, "2": long_lint, "3": long_e2e}.get(jid)
+        )
+        self.assertLessEqual(len(multi_out.splitlines()), 300)
+        self.assertIn("# unit\n## Run unit tests\n", multi_out)
+        self.assertIn("# lint\n## Run clippy\n", multi_out)
+        self.assertIn("# e2e\n## Run e2e\n", multi_out)
+        self.assertIn("오류: unit failed", multi_out)
+        self.assertIn("오류: lint failed", multi_out)
+        self.assertIn("오류: e2e failed", multi_out)
+
+        # Slice landing 1 line before step B drops orphan step A line and does not duplicate ## Step B
+        boundary_lines = (
+            [f"j\tCheckout\t2026-12-13T10:00:00.{i:07d}Z checkout-{i}" for i in range(10)]
+            + [f"j\tRun tests\t2026-12-13T10:01:00.{i:07d}Z test-{i}" for i in range(118)]
+        )
+        boundary_out = _format_checks_failure_log(
+            [CheckRunInfo("j", "COMPLETED", "FAILURE", "https://github.com/o/r/actions/runs/1/job/9")],
+            [],
+            lambda _: "\n".join(boundary_lines),
+        )
+        self.assertIn("# j\n## Run tests\ntest-0\n", boundary_out)
+        self.assertEqual(boundary_out.count("## Run tests"), 1)
+        self.assertNotIn("checkout-", boundary_out)
+
+    def test_verify7_medium2_statusboard_sanitizes_all_history_cells(self) -> None:
+        body = render_statusboard(
+            "h:verify",
+            history=[
+                {
+                    "at": "2026-12-13\n21:00 | KST",
+                    "stage": "h:verify|check",
+                    "result": "검증 #1 실패 (pytest -q || true\nand more)",
+                    "note": "verify.1.log | line2\ngh_secret=ghp_1234567890abcdef",
+                },
+                {
+                    "at": "2026-12-13 21:05",
+                    "stage": "h:verify",
+                    "result": "GitHub 검사 #1 실패 (lint | test, ci-ok)",
+                    "note": "checks.1.log",
+                },
+            ],
+        )
+        table_rows = [
+            line
+            for line in body.splitlines()
+            if line.startswith("| 2026-")
+        ]
+        self.assertEqual(len(table_rows), 2)
+        for row in table_rows:
+            self.assertEqual(row.count("|"), 5, f"broken table row: {row}")
+        self.assertIn("| 2026-12-13 21:00 / KST | `h:verify/check` | 검증 #1 실패 (pytest -q // true and more) | verify.1.log / line2 gh_secret=[REDACTED] |", table_rows[0])
+        self.assertIn("| 2026-12-13 21:05 | `h:verify` | GitHub 검사 #1 실패 (lint / test, ci-ok) | checks.1.log |", table_rows[1])
+
+    def test_verify7_low1_many_jobs_preserve_error_lines_and_name_only_prefix(self) -> None:
+        # 80 failed jobs: header (81) + 21 name-only (42) + 59 with error line (177) = 300 lines
+        items_80 = [
+            CheckRunInfo(
+                name=f"matrix-{i}",
+                status="COMPLETED",
+                conclusion="FAILURE",
+                details_url=f"https://github.com/o/r/actions/runs/1/job/{1000 + i}",
+            )
+            for i in range(1, 81)
+        ]
+
+        def fetch_matrix(job_id: str) -> str:
+            idx = int(job_id) - 1000
+            lines = [f"matrix-{idx}\tTest\t2026-12-13T10:00:00.{j:07d}Z line-{j}" for j in range(1, 96)]
+            lines.append(f"matrix-{idx}\tTest\t2026-12-13T10:01:00.0000000Z ##[error]ROOT_CAUSE_{1000 + idx}")
+            return "\n".join(lines)
+
+        out_80 = _format_checks_failure_log(items_80, [], fetch_matrix)
+        out_80_lines = out_80.splitlines()
+        self.assertLessEqual(len(out_80_lines), 300)
+        for i in range(1, 22):
+            self.assertIn(f"\n# matrix-{i}\n", out_80)
+            self.assertNotIn(f"ROOT_CAUSE_{1000 + i}", out_80)
+        for i in range(22, 81):
+            self.assertIn(f"# matrix-{i}\n오류: ROOT_CAUSE_{1000 + i}", out_80)
+        self.assertNotIn("line-90", out_80)
+
+        # >100 failed jobs (budget < 0): all listed in header, trailing jobs still keep `# <name>` + error line
+        items_120 = [
+            CheckRunInfo(
+                name=f"matrix-{i}",
+                status="COMPLETED",
+                conclusion="FAILURE",
+                details_url=f"https://github.com/o/r/actions/runs/1/job/{1000 + i}",
+            )
+            for i in range(1, 121)
+        ]
+        out_120 = _format_checks_failure_log(items_120, [], fetch_matrix)
+        self.assertLessEqual(len(out_120.splitlines()), 300)
+        self.assertIn("- matrix-1 (FAILURE):", out_120)
+        self.assertIn("- matrix-120 (FAILURE):", out_120)
+        self.assertIn("# matrix-120\n오류: ROOT_CAUSE_1120", out_120)
+
+    def test_verify7_low2_cr_progress_collapse_and_colon_ansi_sgr(self) -> None:
+        raw_log = (
+            "test\tBuild\t\ufeff2026-12-13T10:00:00.0000000Z \x1b[36;1mCompiling\x1b[0m\r\n"
+            "test\tBuild\t2026-12-13T10:00:01.0000000Z Progress 10%\rProgress 50%\r\x1b[KProgress 100%\r\x1b[0m\n"
+            + "".join(
+                f"test\tBuild\t2026-12-13T10:00:02.{i:07d}Z step {i}\rstep {i} done\n"
+                for i in range(1, 10)
+            )
+            + "test\tBuild\t2026-12-13T10:00:10.0000000Z \x1b[38:2::255:0:0m##[error]colon sgr failed\x1b[0m\n"
+        )
+        cleaned = _clean_gh_job_log(raw_log)
+        self.assertEqual(cleaned[0], "## Build")
+        self.assertEqual(cleaned[1], "Compiling")
+        self.assertEqual(cleaned[2], "Progress 100%")
+        self.assertNotIn("Progress 10%", "\n".join(cleaned))
+        self.assertNotIn("Progress 50%", "\n".join(cleaned))
+        self.assertNotIn("step 1\n", "\n".join(cleaned))
+        self.assertIn("step 9 done", cleaned)
+        self.assertEqual(cleaned[-1], "오류: colon sgr failed")
+        self.assertEqual(len(cleaned), 13)
 
 
 if __name__ == "__main__":

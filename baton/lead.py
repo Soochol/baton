@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import time
 from dataclasses import replace
@@ -73,6 +74,139 @@ WAIT_POLL_SECONDS = 30
 HUMAN_WAIT_SECONDS = 60
 _CHECK_PASS_CONCLUSIONS = {"SUCCESS", "NEUTRAL", "SKIPPED"}
 _CHECK_FAIL_CONCLUSIONS = {"FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"}
+_MAX_JOB_LOG_LINES = 120
+_MAX_TOTAL_CHECKS_LOG_LINES = 300
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;:?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+_GH_LOG_HEADER_RE = re.compile(
+    r"^[^\t]+\t([^\t]+)\t\ufeff?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?(?: (.*)|$)"
+)
+_GH_ERROR_RE = re.compile(r"##\[error\]\s*")
+
+
+def _clean_gh_job_log_entries(raw_log: str) -> list[tuple[str | None, bool, str]]:
+    """Parse raw GitHub Actions job log into (step_name, is_step_header, cleaned_line) entries."""
+    if not raw_log:
+        return []
+    raw_lines = raw_log.split("\n")
+    if raw_lines and raw_lines[-1] == "":
+        raw_lines.pop()
+
+    entries: list[tuple[str | None, bool, str]] = []
+    current_step: str | None = None
+    for raw_line in raw_lines:
+        raw_line = raw_line.rstrip("\r")
+        match = _GH_LOG_HEADER_RE.match(raw_line)
+        if match:
+            step_name: str | None = match.group(1)
+            content = match.group(2) if match.group(2) is not None else ""
+        else:
+            step_name = None
+            content = raw_line
+        content = _ANSI_ESCAPE_RE.sub("", content).rstrip("\r")
+        if "\r" in content:
+            content = content.rsplit("\r", 1)[-1]
+        content = content.lstrip("\ufeff")
+        stripped = content.lstrip()
+        if stripped.startswith("##[group]") or stripped.startswith("##[endgroup]"):
+            continue
+        if "##[error]" in content:
+            content = _GH_ERROR_RE.sub("오류: ", content).rstrip()
+        if step_name is not None and step_name != current_step:
+            entries.append((step_name, True, f"## {step_name}"))
+            current_step = step_name
+        entries.append((step_name, False, content))
+    return entries
+
+
+def _clean_gh_job_log(raw_log: str) -> list[str]:
+    """Strip GitHub Actions job/step/timestamp prefixes, ANSI codes, and group markers."""
+    return [line for _, _, line in _clean_gh_job_log_entries(raw_log)]
+
+
+def _tail_cleaned_log(entries: Sequence[tuple[str | None, bool, str]], limit: int) -> list[str]:
+    """Return the last `limit` lines, restoring `## <step>` at the top if the slice cut it off."""
+    if limit <= 0 or not entries:
+        return []
+    if len(entries) <= limit:
+        return [line for _, _, line in entries]
+    tail = entries[-limit:]
+    first_step, is_header, _ = tail[0]
+    if first_step is not None and not is_header and limit >= 2:
+        tail = entries[-(limit - 1) :]
+        next_step, next_is_header, _ = tail[0]
+        if next_step is not None and not next_is_header:
+            return [f"## {next_step}"] + [line for _, _, line in tail]
+    return [line for _, _, line in tail]
+
+
+def _format_checks_failure_log(
+    failed_items: Sequence[CheckRunInfo],
+    required: Sequence[str],
+    fetch_log: Callable[[str], str | None],
+) -> str:
+    """Format failed GitHub check logs with summary header, filtered job logs, and line limits."""
+    required_set = set(required)
+    non_required = [item for item in failed_items if item.name not in required_set]
+    log_targets = non_required if non_required else list(failed_items)
+
+    header_lines = ["실패한 검사:"]
+    for item in failed_items:
+        url_str = item.details_url or "(URL 없음)"
+        header_lines.append(f"- {item.name} ({item.conclusion}): {url_str}")
+
+    job_entries: list[tuple[str, list[tuple[str | None, bool, str]]]] = []
+    for item in log_targets:
+        job_id = extract_job_id(item.details_url)
+        raw_log = fetch_log(job_id) if job_id else None
+        url_str = item.details_url or "(URL 없음)"
+        if not job_id:
+            entries: list[tuple[str | None, bool, str]] = [(None, False, f"(job ID 없음: {url_str})")]
+        elif raw_log is None:
+            entries = [(None, False, f"(로그 조회 실패: {url_str})")]
+        else:
+            parsed = _clean_gh_job_log_entries(raw_log)
+            if not parsed or not any(line.strip() for _, _, line in parsed):
+                entries = [(None, False, f"(로그 없음: {url_str})")]
+            else:
+                entries = parsed
+        job_entries.append((item.name, entries))
+
+    allocs = [min(len(entries), _MAX_JOB_LOG_LINES) for _, entries in job_entries]
+    remaining = _MAX_TOTAL_CHECKS_LOG_LINES - len(header_lines)
+    if job_entries and remaining > 0:
+        budget = remaining - 2 * len(job_entries)
+        if budget >= len(job_entries):
+            while sum(allocs) > budget:
+                max_val = max(allocs)
+                if max_val == 0:
+                    break
+                for i, val in enumerate(allocs):
+                    if val == max_val and sum(allocs) > budget:
+                        allocs[i] -= 1
+        elif budget >= 0:
+            allocs = [min(alloc, 1) for alloc in allocs]
+            for i in range(len(allocs)):
+                if sum(allocs) <= budget:
+                    break
+                if allocs[i] > 0:
+                    allocs[i] = 0
+        else:
+            keep_count = remaining // 3
+            drop_count = len(job_entries) - keep_count
+            job_entries = job_entries[drop_count:]
+            allocs = [min(alloc, 1) for alloc in allocs[drop_count:]]
+    elif remaining <= 0:
+        job_entries = []
+        allocs = []
+
+    lines = list(header_lines)
+    for (name, entries), alloc in zip(job_entries, allocs):
+        lines.append("")
+        lines.append(f"# {name}")
+        lines.extend(_tail_cleaned_log(entries, alloc))
+    if len(lines) > _MAX_TOTAL_CHECKS_LOG_LINES:
+        lines = lines[:_MAX_TOTAL_CHECKS_LOG_LINES]
+    return "\n".join(lines) + "\n"
 
 
 def parse_ticket_ref(ticket_ref: str) -> tuple[str, int]:
@@ -723,9 +857,9 @@ class TicketLead:
                 "skipped_commands": skipped_commands,
             }
             json_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            note = f"0개 실행, {len(skipped_commands)}개 건너뜀 (건너뜀)" if skipped_commands else "명령 없음"
-            self._record_history(runtime, "h:verify", "검증 통과", note)
-            self._log(f"검증 #{idx} 통과 ({note})")
+            msg = f"검증 #{idx} 건너뜀 (돌릴 명령 없음)"
+            self._record_history(runtime, "h:verify", msg, "")
+            self._log(msg)
             return
 
         logs: list[str] = []
@@ -793,13 +927,17 @@ class TicketLead:
         }
         json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         summary_counts = f"{len(ran_commands)}개 실행, {len(skipped_commands)}개 건너뜀"
-        self._record_history(
-            runtime,
-            "h:verify",
-            "검증 통과" if passed else ("검증 시간 초과" if timed_out else "검증 실패"),
-            summary_counts if passed else f"{failed_command} ({summary_counts})",
-        )
-        self._log(f"검증 #{idx} {'통과' if passed else f'실패 ({failed_command})'} [{summary_counts}]")
+        if passed:
+            result_msg = f"검증 #{idx} 통과 ({summary_counts})"
+            history_note = ""
+        elif timed_out:
+            result_msg = f"검증 #{idx} 시간 초과 ({failed_command})"
+            history_note = log_path.name
+        else:
+            result_msg = f"검증 #{idx} 실패 ({failed_command})"
+            history_note = log_path.name
+        self._record_history(runtime, "h:verify", result_msg, history_note)
+        self._log(result_msg)
 
     def _write_checks_timeout_artifact(self, head: str, runtime: dict[str, Any]) -> None:
         idx, json_path, _ = _next_artifact_paths(
@@ -811,7 +949,9 @@ class TicketLead:
         json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         runtime["waiting_checks"] = False
         runtime["checks_started_at"] = None
-        self._log(f"GitHub 검사 #{idx} 시간 초과")
+        msg = f"GitHub 검사 #{idx} 시간 초과"
+        self._record_history(runtime, "h:verify", msg, "")
+        self._log(msg)
 
     def _check_pr_checks(self, head: str, pr: PullRequest | None, runtime: dict[str, Any]) -> bool:
         pr_ref: str | int | None = pr.number if pr is not None else runtime.get("pr_number")
@@ -852,17 +992,12 @@ class TicketLead:
                 "checks",
                 min_index=int(runtime.get("min_checks_index", 1)),
             )
-            log_sections: list[str] = []
-            for item in failed_items:
-                job_id = extract_job_id(item.details_url)
-                raw_log = self.gh.get_job_failed_log(self.repo_slug, job_id) if job_id else None
-                header = f"=== {item.name} ({item.conclusion}) ===\n{item.details_url or '(URL 없음)'}\n"
-                if raw_log is not None and raw_log.strip():
-                    tail = "\n".join(raw_log.splitlines()[-150:])
-                    log_sections.append(f"{header}{tail}\n")
-                else:
-                    log_sections.append(header)
-            log_path.write_text("\n".join(log_sections), encoding="utf-8")
+            log_text = _format_checks_failure_log(
+                failed_items,
+                required,
+                lambda job_id: self.gh.get_job_failed_log(self.repo_slug, job_id),
+            )
+            log_path.write_text(log_text, encoding="utf-8")
 
             failed_names = list(dict.fromkeys(c.name for c in failed_items))
             payload = {"head": head, "passed": False, "failed": failed_names, "timed_out": False}
@@ -870,8 +1005,9 @@ class TicketLead:
             runtime["waiting_checks"] = False
             runtime["checks_started_at"] = None
             names_str = ", ".join(failed_names)
-            self._record_history(runtime, "h:verify", f"GitHub 검사 실패 ({names_str})", log_path.name)
-            self._log(f"GitHub 검사 #{idx} 실패 ({names_str})")
+            msg = f"GitHub 검사 #{idx} 실패 ({names_str})"
+            self._record_history(runtime, "h:verify", msg, log_path.name)
+            self._log(msg)
             return True
 
         all_passed = all(
@@ -891,8 +1027,9 @@ class TicketLead:
             runtime["waiting_checks"] = False
             runtime["checks_started_at"] = None
             names_str = ", ".join(required)
-            self._record_history(runtime, "h:verify", f"GitHub 검사 통과 ({names_str})", "")
-            self._log(f"GitHub 검사 #{idx} 통과 ({names_str})")
+            msg = f"GitHub 검사 #{idx} 통과 ({names_str})"
+            self._record_history(runtime, "h:verify", msg, "")
+            self._log(msg)
             return True
 
         runtime["waiting_checks"] = True

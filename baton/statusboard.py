@@ -40,6 +40,11 @@ def redact_secrets(text: str) -> str:
     return redacted
 
 
+def _sanitize_table_cell(value: Any) -> str:
+    text = redact_secrets(str(value))
+    return text.replace("\r\n", " ").replace("\n", " ").replace("\r", " ").replace("|", "/")
+
+
 def has_comment_marker(comments: Sequence[Any], marker: str) -> bool:
     for comment in comments:
         body = getattr(comment, "body", "") or ""
@@ -103,10 +108,10 @@ def render_statusboard(
         ]
     )
     for row in history:
-        at = row.get("at", "-")
-        row_stage = row.get("stage", "-")
-        result = redact_secrets(row.get("result", "-"))
-        note = redact_secrets(row.get("note", "")).replace("\n", " ").replace("|", "/")
+        at = _sanitize_table_cell(row.get("at", "-"))
+        row_stage = _sanitize_table_cell(row.get("stage", "-"))
+        result = _sanitize_table_cell(row.get("result", "-"))
+        note = _sanitize_table_cell(row.get("note", ""))
         lines.append(f"| {at} | `{row_stage}` | {result} | {note} |")
 
     return "\n".join(lines) + "\n"
