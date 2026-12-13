@@ -24,7 +24,6 @@ from baton.config import (
 )
 from baton.flow import (
     STAGE_LABELS,
-    STAGE_TIMEOUTS_SECONDS,
     Action,
     ChangeStage,
     CheckPRChecks,
@@ -867,8 +866,9 @@ class TicketLead:
         failed_command: str | None = None
         timed_out = False
         verify_name = self._worker_name("verify")
+        verify_timeout_seconds = max(1, int(self.repo_cfg.verify_timeout_minutes)) * 60
         stage_elapsed = max(0.0, self._now() - float(runtime.get("stage_started_at") or self._now()))
-        deadline = self._now() + max(1.0, STAGE_TIMEOUTS_SECONDS["h:verify"] - stage_elapsed)
+        deadline = self._now() + max(1.0, verify_timeout_seconds - stage_elapsed)
 
         for cmd_str in commands:
             remaining = int(deadline - self._now())
@@ -1259,6 +1259,7 @@ class TicketLead:
         has_live_children = any(info is not None and info.is_live for info in (impl_info, verify_info, review_info))
 
         elapsed = max(0.0, self._now() - float(runtime.get("stage_started_at") or self._now()))
+        verify_timeout_seconds = max(1, int(self.repo_cfg.verify_timeout_minutes)) * 60
         checks_timeout_seconds = max(1, int(self.repo_cfg.checks.timeout_minutes)) * 60
         checks_elapsed = 0.0
         if (
@@ -1318,6 +1319,7 @@ class TicketLead:
             in_update_base=bool(runtime.get("in_update_base", False)),
             skip_review_after_verify=skip_review_after_verify,
             checks_required=checks_required,
+            verify_timeout_seconds=verify_timeout_seconds,
             checks_timeout_seconds=checks_timeout_seconds,
             checks_elapsed_seconds=checks_elapsed,
             stage_elapsed_seconds=elapsed,

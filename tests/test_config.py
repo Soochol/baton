@@ -105,6 +105,7 @@ timeout_minutes = 45
             )
             cfg = load_repo_config(repo)
             self.assertEqual(cfg.verify_local, ["echo always"])
+            self.assertEqual(cfg.verify_timeout_minutes, 30)
             self.assertEqual(len(cfg.verify_steps), 3)
             self.assertEqual(cfg.verify_steps[0].run, "echo always")
             self.assertEqual(cfg.verify_steps[0].when, [])
@@ -114,6 +115,14 @@ timeout_minutes = 45
             self.assertEqual(cfg.verify_steps[2].when, [])
             self.assertEqual(cfg.checks.required, ["ci-ok", "lint"])
             self.assertEqual(cfg.checks.timeout_minutes, 45)
+
+            (repo / "baton.toml").write_text("[verify]\ntimeout_minutes = 75\n", encoding="utf-8")
+            self.assertEqual(load_repo_config(repo).verify_timeout_minutes, 75)
+
+            for bad in ("0", "-5", "true", '"30"'):
+                (repo / "baton.toml").write_text(f"[verify]\ntimeout_minutes = {bad}\n", encoding="utf-8")
+                with self.assertRaises(ConfigError):
+                    load_repo_config(repo)
 
             (repo / "baton.toml").write_text("[checks]\ntimeout_minutes = 0\n", encoding="utf-8")
             with self.assertRaises(ConfigError):

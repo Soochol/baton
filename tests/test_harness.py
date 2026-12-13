@@ -4672,6 +4672,199 @@ worktrees = "../wt"
         self.assertEqual(cleaned[-1], "오류: colon sgr failed")
         self.assertEqual(len(cleaned), 13)
 
+    def test_verify_and_checks_timeouts_are_independent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "baton-sandbox"
+            repo.mkdir()
+            (repo / "baton.toml").write_text(
+                '[verify]\nlocal = ["cargo test --workspace"]\ntimeout_minutes = 60\n'
+                '[checks]\nrequired = ["ci-ok"]\ntimeout_minutes = 45\n'
+                '[workspace]\nworktrees = "../wt"\n',
+                encoding="utf-8",
+            )
+            wt = root / "wt" / "issue-60"
+            wt.mkdir(parents=True)
+            (wt / ".git").write_text("gitdir: ...", encoding="utf-8")
+
+            sha = "6060000000000000000000000000000000000060"
+            clock = [1000.0]
+            wait_timeouts: list[int] = []
+            state: dict[str, object] = {
+                "labels": ["h:verify"],
+                "check_status": "IN_PROGRESS",
+                "check_conclusion": "",
+                "comments": [],
+            }
+
+            def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd[:3] == ["gh", "repo", "view"]:
+                    if "nameWithOwner" in cmd:
+                        return FakeResult(0, json.dumps({"nameWithOwner": "vally/baton-sandbox"}))
+                    return FakeResult(0, json.dumps({"defaultBranchRef": {"name": "main"}}))
+                if cmd[:3] == ["gh", "issue", "view"]:
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            {
+                                "number": 60,
+                                "title": "independent timeouts",
+                                "body": VALID_FEATURE,
+                                "author": {"login": "vally"},
+                                "labels": [{"name": n} for n in state["labels"]],  # type: ignore[attr-defined]
+                                "state": "OPEN",
+                                "url": "https://github.com/vally/baton-sandbox/issues/60",
+                            }
+                        ),
+                    )
+                if cmd[:3] == ["gh", "issue", "edit"]:
+                    cur = list(state["labels"])  # type: ignore[arg-type]
+                    for i, tok in enumerate(cmd):
+                        if tok == "--add-label" and cmd[i + 1] not in cur:
+                            cur.append(cmd[i + 1])
+                        if tok == "--remove-label" and cmd[i + 1] in cur:
+                            cur.remove(cmd[i + 1])
+                    state["labels"] = cur
+                    return FakeResult(0, "")
+                if cmd[:3] == ["gh", "pr", "list"]:
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            [
+                                {
+                                    "number": 60,
+                                    "url": "https://github.com/vally/baton-sandbox/pull/60",
+                                    "state": "OPEN",
+                                    "headRefName": "h/60",
+                                    "headRefOid": sha,
+                                    "baseRefName": "main",
+                                    "title": "independent timeouts",
+                                    "mergeable": "MERGEABLE",
+                                }
+                            ]
+                        ),
+                    )
+                if cmd[:3] == ["gh", "pr", "view"]:
+                    fields = cmd[cmd.index("--json") + 1] if "--json" in cmd else ""
+                    if "statusCheckRollup" in fields:
+                        return FakeResult(
+                            0,
+                            json.dumps(
+                                {
+                                    "headRefOid": sha,
+                                    "statusCheckRollup": [
+                                        {
+                                            "__typename": "CheckRun",
+                                            "name": "ci-ok",
+                                            "status": state["check_status"],
+                                            "conclusion": state["check_conclusion"],
+                                        }
+                                    ],
+                                }
+                            ),
+                        )
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            {
+                                "number": 60,
+                                "url": "https://github.com/vally/baton-sandbox/pull/60",
+                                "state": "OPEN",
+                                "headRefName": "h/60",
+                                "headRefOid": sha,
+                                "baseRefName": "main",
+                                "title": "independent timeouts",
+                                "mergeable": "MERGEABLE",
+                            }
+                        ),
+                    )
+                if cmd[:4] == ["gh", "api", "--method", "GET"]:
+                    return FakeResult(0, json.dumps(state["comments"]))
+                if cmd[:4] == ["gh", "api", "--method", "POST"]:
+                    body = cmd[6].removeprefix("body=")
+                    cid = len(state["comments"]) + 1  # type: ignore[arg-type]
+                    state["comments"].append({"id": cid, "body": body})  # type: ignore[attr-defined]
+                    return FakeResult(0, json.dumps({"id": cid}))
+                if cmd[:4] == ["gh", "api", "--method", "PATCH"]:
+                    return FakeResult(0, "{}")
+                if cmd[:3] == ["git", "worktree", "list"]:
+                    return FakeResult(0, f"worktree {wt}\n")
+                if cmd[:2] == ["git", "status"]:
+                    return FakeResult(0, "")
+                if cmd[:2] == ["git", "rev-parse"]:
+                    return FakeResult(0, f"{sha}\n")
+                if cmd[:2] == ["hc", "ls"]:
+                    return FakeResult(0, json.dumps({"terminals": []}))
+                if cmd[:2] == ["hc", "get"]:
+                    target = cmd[3]
+                    if target in ("baton-sandbox-60-verify", "t-ver"):
+                        return FakeResult(
+                            0,
+                            json.dumps(
+                                {
+                                    "address": "t-ver",
+                                    "name": target,
+                                    "state": "finished",
+                                    "exit_code": 0,
+                                    "labels": {"harness.ticket": "vally/baton-sandbox#60", "harness.role": "verify"},
+                                }
+                            ),
+                        )
+                    return FakeResult(3, "", "not_found")
+                if cmd[:2] == ["hc", "run"]:
+                    return FakeResult(0, json.dumps({"address": "t-ver"}))
+                if cmd[:2] == ["hc", "wait"]:
+                    wait_timeouts.append(int(cmd[cmd.index("--timeout") + 1]))
+                    clock[0] += 45 * 60  # 45 minutes compile (> default 30m, < configured 60m)
+                    return FakeResult(0, json.dumps({"ended": True, "reason": "exited"}))
+                if cmd[:2] == ["hc", "read"]:
+                    return FakeResult(0, "test result: ok\n")
+                if cmd[:2] in (["hc", "kill"], ["hc", "rm"]):
+                    return FakeResult(0, "")
+                return FakeResult(1, "", f"unexpected: {cmd}")
+
+            lead = TicketLead(
+                "vally/baton-sandbox#60",
+                repo_path=repo,
+                handoffs_root=root / "handoffs",
+                gh=GitHubClient(runner=runner),
+                git=GitClient(runner=runner),
+                hc=HcClient(runner=runner),
+                now_fn=lambda: clock[0],
+                sleep_fn=lambda _: None,
+                status_reporter=lambda _: True,
+            )
+            rt_dir = lead.handoff_dir
+            lead.runtime_path.write_text(
+                json.dumps({"stage": "h:verify", "stage_started_at": 1000.0}),
+                encoding="utf-8",
+            )
+
+            # 1) Local verify gets full 60m (3600s) budget and passes after 45m
+            act1, _, _, _ = lead.step()
+            self.assertIsInstance(act1, RunVerify)
+            self.assertEqual(wait_timeouts, [3600])
+            verify_art = json.loads((rt_dir / "verify.1.json").read_text(encoding="utf-8"))
+            self.assertTrue(verify_art["passed"])
+            self.assertFalse(verify_art["timed_out"])
+
+            # 2) GitHub checks start at 45m into stage; waiting 40m (total 85m > 60m) stays waiting
+            act2, _, _, _ = lead.step()
+            self.assertEqual(act2, Wait(lead_status="working", reason="GitHub 검사 대기 중"))
+            clock[0] += 40 * 60
+            act3, _, _, _ = lead.step()
+            self.assertEqual(act3, Wait(lead_status="working", reason="GitHub 검사 대기 중"))
+            self.assertNotIn("h:human", state["labels"])  # type: ignore[operator]
+
+            # 3) Checks pass at 41m (< 45m checks timeout) -> transitions to h:review
+            clock[0] += 60
+            state["check_status"] = "COMPLETED"
+            state["check_conclusion"] = "SUCCESS"
+            act4, _, _, _ = lead.step()
+            self.assertIsInstance(act4, CheckPRChecks)
+            act5, _, _, _ = lead.step()
+            self.assertEqual(act5, ChangeStage(next_stage="h:review"))
+
 
 if __name__ == "__main__":
     unittest.main()

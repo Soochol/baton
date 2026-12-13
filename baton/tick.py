@@ -6,12 +6,14 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, TextIO
+from typing import Callable, Mapping, Sequence, TextIO
 
 from baton.config import (
     BATON_ROOT,
     DEFAULT_HANDOFFS_DIR,
     ConfigError,
+    ProjectEntry,
+    RepoConfig,
     load_projects,
     load_repo_config,
 )
@@ -81,6 +83,8 @@ def run_tick(
     *,
     dry_run: bool = False,
     projects_path: Path | None = None,
+    projects_override: Sequence[ProjectEntry] | None = None,
+    repo_configs_override: Mapping[Path, RepoConfig] | None = None,
     gh: GitHubClient | None = None,
     hc: HcClient | None = None,
     out: TextIO = sys.stdout,
@@ -89,7 +93,7 @@ def run_tick(
 ) -> list[TickDecision]:
     gh = gh or GitHubClient()
     hc = hc or HcClient()
-    projects = load_projects(projects_path)
+    projects = list(projects_override) if projects_override is not None else load_projects(projects_path)
     if not projects:
         out.write("등록된 저장소가 없습니다.\n")
         return []
@@ -110,7 +114,10 @@ def run_tick(
             continue
 
         try:
-            repo_cfg = load_repo_config(repo_path)
+            if repo_configs_override and repo_path in repo_configs_override:
+                repo_cfg = repo_configs_override[repo_path]
+            else:
+                repo_cfg = load_repo_config(repo_path)
         except ConfigError as exc:
             err.write(f"경고: {exc}\n")
             continue

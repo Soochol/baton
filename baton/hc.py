@@ -264,16 +264,19 @@ class HcClient:
             return
         raise ExternalCommandError(cmd, res.returncode, res.stderr)
 
-    def find_herdr_space_id(self, space_name: str) -> str | None:
+    def list_herdr_spaces(self) -> tuple[bool, list[dict[str, Any]], str]:
         cmd = ["herdr-app", "ls"]
         try:
             res = self._runner(cmd, None)
-        except OSError:
-            return None
-        if res.returncode != 0 or not res.stdout.strip():
-            return None
-
+        except OSError as exc:
+            return False, [], str(exc)
+        if res.returncode != 0:
+            err_msg = (res.stderr or res.stdout or "").strip() or f"종료 코드 {res.returncode}"
+            return False, [], err_msg
         text = res.stdout.strip()
+        if not text:
+            return True, [], ""
+
         if text.startswith("[") or text.startswith("{"):
             try:
                 data = json.loads(text)
@@ -281,18 +284,60 @@ class HcClient:
                 data = None
             items = data.get("spaces", []) if isinstance(data, dict) else data
             if isinstance(items, list):
+                spaces: list[dict[str, Any]] = []
                 for item in items:
-                    if isinstance(item, dict) and str(item.get("name", "")) == space_name:
-                        sid = item.get("id")
-                        if sid:
-                            return str(sid)
-                return None
+                    if not isinstance(item, dict):
+                        continue
+                    raw_tabs = item.get("tabs")
+                    tabs = [t for t in raw_tabs if isinstance(t, dict)] if isinstance(raw_tabs, list) else []
+                    spaces.append(
+                        {
+                            "id": str(item.get("id") or ""),
+                            "name": str(item.get("name") or ""),
+                            "folder": str(item.get("folder") or ""),
+                            "tabs": tabs,
+                        }
+                    )
+                return True, spaces, ""
 
+        spaces = []
         for line in text.splitlines():
             parts = line.strip().split()
-            if len(parts) >= 2 and space_name in parts[1:]:
-                return parts[0]
+            if len(parts) >= 2:
+                spaces.append({"id": parts[0], "name": parts[1], "folder": "", "tabs": []})
+        return True, spaces, ""
+
+    def find_herdr_space_id(self, space_name: str) -> str | None:
+        ok, spaces, _ = self.list_herdr_spaces()
+        if not ok:
+            return None
+        for space in spaces:
+            if space.get("name") == space_name and space.get("id"):
+                return space["id"]
         return None
+
+    def create_herdr_space(self, name: str, folder: Path, *, focus: bool = False) -> tuple[bool, str | None, str]:
+        payload = json.dumps({"name": name, "folder": str(folder), "focus": focus}, ensure_ascii=False)
+        try:
+            res = self._runner(["herdr-app", "do", "space.new", payload], None)
+        except OSError as exc:
+            return False, None, str(exc)
+        if res.returncode != 0:
+            err_msg = (res.stderr or res.stdout or "").strip() or f"종료 코드 {res.returncode}"
+            return False, None, err_msg
+        space_id: str | None = None
+        if res.stdout.strip():
+            try:
+                data = json.loads(res.stdout)
+            except json.JSONDecodeError:
+                data = None
+            if isinstance(data, dict):
+                if data.get("ok") is False:
+                    return False, None, str(data.get("error") or "space.new 실패")
+                raw_id = data.get("id") or (data.get("space") or {}).get("id") if isinstance(data.get("space"), dict) else data.get("id")
+                if raw_id:
+                    space_id = str(raw_id)
+        return True, space_id, ""
 
     def find_herdr_tab_id(
         self,

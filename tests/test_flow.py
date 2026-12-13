@@ -369,6 +369,45 @@ class FlowTest(unittest.TestCase):
             next_action(TicketView(1, ["h:verify"]), RunState(worktree_exists=True, stage_elapsed_seconds=30 * 60 + 1)),
             EscalateHuman,
         )
+        # Custom verify_timeout_seconds extends local verify budget
+        self.assertEqual(
+            next_action(
+                TicketView(1, ["h:verify"]),
+                RunState(
+                    worktree_exists=True,
+                    worktree_head="aaa1111",
+                    verify_timeout_seconds=60 * 60,
+                    stage_elapsed_seconds=45 * 60,
+                ),
+            ),
+            RunVerify(head="aaa1111"),
+        )
+        esc_60 = next_action(
+            TicketView(1, ["h:verify"]),
+            RunState(
+                worktree_exists=True,
+                worktree_head="aaa1111",
+                verify_timeout_seconds=60 * 60,
+                stage_elapsed_seconds=60 * 60 + 1,
+            ),
+        )
+        self.assertIsInstance(esc_60, EscalateHuman)
+        assert isinstance(esc_60, EscalateHuman)
+        self.assertIn("60분", esc_60.reason)
+        # checks_elapsed_seconds is excluded from h:verify local verify timeout calculation
+        self.assertEqual(
+            next_action(
+                TicketView(1, ["h:verify"]),
+                RunState(
+                    worktree_exists=True,
+                    worktree_head="aaa1111",
+                    verify_timeout_seconds=30 * 60,
+                    checks_elapsed_seconds=40 * 60,
+                    stage_elapsed_seconds=65 * 60,
+                ),
+            ),
+            RunVerify(head="aaa1111"),
+        )
         self.assertIsInstance(
             next_action(TicketView(1, ["h:review"]), RunState(worktree_exists=True, stage_elapsed_seconds=20 * 60 + 1)),
             EscalateHuman,

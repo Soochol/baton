@@ -6,6 +6,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
+from urllib.parse import quote
 
 
 class CommandResult(Protocol):
@@ -75,6 +76,20 @@ class Comment:
 
 
 @dataclass(frozen=True)
+class RepoInfo:
+    name_with_owner: str
+    default_branch: str
+    visibility: str
+
+
+@dataclass(frozen=True)
+class RequiredChecksResult:
+    checks: list[str]
+    reason: str
+    protection_forbidden: bool = False
+
+
+@dataclass(frozen=True)
 class PullRequest:
     number: int
     url: str
@@ -136,6 +151,138 @@ class GitHubClient:
         if not isinstance(data, dict) or not data.get("nameWithOwner"):
             raise ExternalCommandError(["gh", "repo", "view"], 1, f"저장소 이름을 찾을 수 없습니다: {repo_path}")
         return str(data["nameWithOwner"])
+
+    def check_auth(self) -> tuple[bool, str]:
+        res = self._runner(["gh", "auth", "status"], None)
+        if res.returncode == 0:
+            return True, ""
+        msg = (res.stderr or res.stdout or "").strip()
+        return False, msg or f"종료 코드 {res.returncode}"
+
+    def get_repo_info(self, repo_path: Path) -> RepoInfo:
+        data = self._run_json(["repo", "view", "--json", "nameWithOwner,defaultBranchRef,visibility"], cwd=repo_path)
+        if not isinstance(data, dict) or not data.get("nameWithOwner"):
+            raise ExternalCommandError(["gh", "repo", "view"], 1, f"저장소 정보를 읽을 수 없습니다: {repo_path}")
+        ref = data.get("defaultBranchRef")
+        default_branch = str(ref["name"]) if isinstance(ref, dict) and ref.get("name") else "main"
+        visibility = str(data.get("visibility") or "").upper()
+        return RepoInfo(
+            name_with_owner=str(data["nameWithOwner"]),
+            default_branch=default_branch,
+            visibility=visibility,
+        )
+
+    @staticmethod
+    def _extract_protection_checks(data: Any) -> list[str]:
+        if not isinstance(data, dict):
+            return []
+        rsc = data.get("required_status_checks")
+        if not isinstance(rsc, dict):
+            return []
+        out: list[str] = []
+        seen: set[str] = set()
+        contexts = rsc.get("contexts")
+        if isinstance(contexts, list):
+            for item in contexts:
+                if isinstance(item, str) and item.strip() and item not in seen:
+                    seen.add(item)
+                    out.append(item)
+        checks = rsc.get("checks")
+        if isinstance(checks, list):
+            for item in checks:
+                if isinstance(item, dict):
+                    ctx = item.get("context")
+                    if isinstance(ctx, str) and ctx.strip() and ctx not in seen:
+                        seen.add(ctx)
+                        out.append(ctx)
+        return out
+
+    @staticmethod
+    def _extract_rules_checks(data: Any) -> list[str]:
+        if not isinstance(data, list):
+            return []
+        out: list[str] = []
+        seen: set[str] = set()
+        for rule in data:
+            if not isinstance(rule, dict) or rule.get("type") != "required_status_checks":
+                continue
+            params = rule.get("parameters")
+            if not isinstance(params, dict):
+                continue
+            raw_checks = params.get("required_status_checks")
+            if isinstance(raw_checks, list):
+                for item in raw_checks:
+                    if isinstance(item, dict):
+                        ctx = item.get("context")
+                        if isinstance(ctx, str) and ctx.strip() and ctx not in seen:
+                            seen.add(ctx)
+                            out.append(ctx)
+            raw_contexts = params.get("contexts")
+            if isinstance(raw_contexts, list):
+                for ctx in raw_contexts:
+                    if isinstance(ctx, str) and ctx.strip() and ctx not in seen:
+                        seen.add(ctx)
+                        out.append(ctx)
+        return out
+
+    @staticmethod
+    def _is_forbidden_response(res: CommandResult) -> bool:
+        if res.returncode == 0:
+            return False
+        text = f"{res.stdout or ''}\n{res.stderr or ''}".strip()
+        lower = text.lower()
+        return (
+            "403" in text
+            or "upgrade to github pro" in lower
+            or "forbidden" in lower
+            or "must have admin rights" in lower
+        )
+
+    @staticmethod
+    def _summarize_api_failure(res: CommandResult) -> str:
+        text = f"{res.stdout or ''}\n{res.stderr or ''}".strip()
+        lower = text.lower()
+        if "403" in text or "upgrade to github pro" in lower or "forbidden" in lower or "must have admin rights" in lower:
+            return "GitHub API 권한 제한(403: 비공개 무료 플랜 등)"
+        if "404" in text or "not found" in lower or "branch not protected" in lower:
+            return "브랜치 보호 규칙 없음(404)"
+        return text.splitlines()[0].strip() if text else f"API 오류({res.returncode})"
+
+    def inspect_required_status_checks(self, repo: str, branch: str) -> RequiredChecksResult:
+        encoded_branch = quote(branch, safe="")
+        prot_res = self._runner(["gh", "api", f"repos/{repo}/branches/{encoded_branch}/protection"], None)
+        prot_forbidden = self._is_forbidden_response(prot_res)
+        if prot_res.returncode == 0 and prot_res.stdout.strip():
+            try:
+                prot_data = json.loads(prot_res.stdout)
+            except json.JSONDecodeError:
+                prot_data = None
+            checks = self._extract_protection_checks(prot_data)
+            if checks:
+                return RequiredChecksResult(checks, "protection", False)
+
+        rules_res = self._runner(["gh", "api", f"repos/{repo}/rules/branches/{encoded_branch}"], None)
+        if rules_res.returncode == 0 and rules_res.stdout.strip():
+            try:
+                rules_data = json.loads(rules_res.stdout)
+            except json.JSONDecodeError:
+                rules_data = None
+            checks = self._extract_rules_checks(rules_data)
+            if checks:
+                return RequiredChecksResult(checks, "rules", prot_forbidden)
+            if prot_forbidden:
+                return RequiredChecksResult([], self._summarize_api_failure(prot_res), True)
+            return RequiredChecksResult([], f"기본 브랜치 '{branch}'에 필수 상태 검사가 설정되어 있지 않음", False)
+
+        if prot_res.returncode == 0:
+            return RequiredChecksResult([], f"기본 브랜치 '{branch}'에 필수 상태 검사가 설정되어 있지 않음", False)
+        if prot_forbidden:
+            return RequiredChecksResult([], self._summarize_api_failure(prot_res), True)
+        return RequiredChecksResult([], self._summarize_api_failure(rules_res), False)
+
+    def get_required_status_checks(self, repo: str, branch: str) -> tuple[list[str], str]:
+        result = self.inspect_required_status_checks(repo, branch)
+        return result.checks, result.reason
 
     def get_repo_owner(self, repo: str) -> str:
         data = self._run_json(["repo", "view", repo, "--json", "owner"])
@@ -469,6 +616,48 @@ class GitClient:
     def fetch(self, repo_path: Path, remote: str = "origin") -> None:
         self._run(["fetch", remote], cwd=repo_path)
 
+    def fetch_branch(self, repo_path: Path, branch: str, remote: str = "origin") -> None:
+        refspec = f"refs/heads/{branch}:refs/remotes/{remote}/{branch}"
+        self._run(["fetch", remote, refspec], cwd=repo_path)
+
+    def is_git_repo(self, repo_path: Path) -> Path | None:
+        res = self._runner(["git", "rev-parse", "--show-toplevel"], repo_path)
+        if res.returncode != 0 or not res.stdout.strip():
+            return None
+        return Path(res.stdout.strip()).resolve()
+
+    def get_remote_url(self, repo_path: Path, remote: str = "origin") -> str | None:
+        res = self._runner(["git", "remote", "get-url", remote], repo_path)
+        if res.returncode != 0 or not res.stdout.strip():
+            return None
+        return res.stdout.strip()
+
+    def local_branch_exists(self, repo_path: Path, branch: str) -> bool:
+        ref = self._branch_ref(branch)
+        cmd = ["git", "show-ref", "--verify", "--quiet", ref]
+        res = self._runner(cmd, repo_path)
+        if res.returncode == 0:
+            return True
+        if res.returncode == 1:
+            return False
+        raise ExternalCommandError(cmd, res.returncode, res.stderr)
+
+    def remote_file_exists(self, repo_path: Path, ref: str, file_path: str) -> bool:
+        res = self._runner(["git", "cat-file", "-e", f"{ref}:{file_path}"], repo_path)
+        return res.returncode == 0
+
+    def create_temp_worktree(self, repo_path: Path, worktree_path: Path, base: str) -> None:
+        self._runner(["git", "worktree", "prune"], repo_path)
+        worktree_path.parent.mkdir(parents=True, exist_ok=True)
+        self._run(["worktree", "add", "--detach", str(worktree_path), base], cwd=repo_path)
+
+    def prune_worktrees(self, repo_path: Path) -> None:
+        self._runner(["git", "worktree", "prune"], repo_path)
+
+    def commit_files(self, worktree_path: Path, files: Sequence[str], message: str) -> None:
+        self._run(["add", "--", *files], cwd=worktree_path)
+        self._run(["commit", "-m", message], cwd=worktree_path)
+
     def worktree_exists(self, repo_path: Path, worktree_path: Path) -> bool:
         if not worktree_path.exists():
             return False
@@ -531,10 +720,22 @@ class GitClient:
     def _branch_ref(branch: str) -> str:
         return branch if branch.startswith("refs/heads/") else f"refs/heads/{branch}"
 
-    def remote_branch_exists(self, repo_path: Path, branch: str, remote: str = "origin") -> bool:
+    def remote_branch_exists(
+        self,
+        repo_path: Path,
+        branch: str,
+        remote: str = "origin",
+        *,
+        raise_on_error: bool = False,
+    ) -> bool:
         ref = self._branch_ref(branch)
-        res = self._runner(["git", "ls-remote", "--heads", remote, ref], repo_path)
-        return res.returncode == 0 and bool(res.stdout.strip())
+        cmd = ["git", "ls-remote", "--heads", remote, ref]
+        res = self._runner(cmd, repo_path)
+        if res.returncode != 0:
+            if raise_on_error:
+                raise ExternalCommandError(cmd, res.returncode, res.stderr)
+            return False
+        return bool(res.stdout.strip())
 
     def delete_remote_branch(self, repo_path: Path, branch: str, remote: str = "origin") -> None:
         ref = self._branch_ref(branch)
@@ -549,6 +750,9 @@ class GitClient:
 
     def push_branch(self, worktree_path: Path, branch: str, remote: str = "origin") -> None:
         self._run(["push", "-u", remote, branch], cwd=worktree_path)
+
+    def push_ref(self, worktree_path: Path, local_ref: str, remote_ref: str, remote: str = "origin") -> None:
+        self._run(["push", remote, f"{local_ref}:{remote_ref}"], cwd=worktree_path)
 
     def head_sha(self, worktree_path: Path) -> str:
         return self._run(["rev-parse", "HEAD"], cwd=worktree_path).strip()

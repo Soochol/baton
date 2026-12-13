@@ -7,6 +7,7 @@ from typing import Sequence
 
 from baton.config import ConfigError, load_models_config, load_repo_config, resolve_models
 from baton.github import ExternalCommandError, GitHubClient
+from baton.init import run_init
 from baton.issue import create_issue_from_file, lint_issue, resolve_repo_target
 from baton.lead import TicketLead
 from baton.tick import collect_status, run_tick
@@ -92,6 +93,10 @@ def _cmd_models(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_init(args: argparse.Namespace) -> int:
+    return run_init(args.repo_path, dry_run=args.dry_run, pr=args.pr)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="baton", description="에이전트 하네스 CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -134,6 +139,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_models = sub.add_parser("models", help="역할별 에이전트와 모델 확인")
     p_models.add_argument("--repo", help="저장소 경로(선택)")
     p_models.set_defaults(func=_cmd_models)
+
+    p_init = sub.add_parser("init", help="저장소에 baton 설정 초기화")
+    p_init.add_argument("repo_path", help="대상 git 저장소 경로")
+    p_init.add_argument("--dry-run", action="store_true", help="변경 없이 실행 계획과 초안만 출력")
+    p_init.add_argument("--pr", action="store_true", help="임시 worktree에서 baton/setup 브랜치로 커밋·push 후 PR 생성")
+    p_init.set_defaults(func=_cmd_init)
 
     return parser
 

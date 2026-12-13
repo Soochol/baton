@@ -57,6 +57,7 @@ class RepoConfig:
     root: Path
     verify_local: list[str] = field(default_factory=list)
     verify_steps: list[VerifyStep] = field(default_factory=list)
+    verify_timeout_minutes: int = 30
     checks: ChecksConfig = field(default_factory=ChecksConfig)
     worktrees: Path = Path()
     herdr_space: str | None = None
@@ -131,10 +132,15 @@ def _resolve_path(raw: str, base_dir: Path) -> Path:
     return p.resolve()
 
 
+def resolve_projects_path(path: Path | None = None) -> Path:
+    if path is not None:
+        return path
+    env_path = os.environ.get("BATON_PROJECTS_FILE")
+    return Path(env_path).expanduser() if env_path else DEFAULT_PROJECTS_PATH
+
+
 def load_projects(path: Path | None = None) -> list[ProjectEntry]:
-    if path is None:
-        env_path = os.environ.get("BATON_PROJECTS_FILE")
-        path = Path(env_path).expanduser() if env_path else DEFAULT_PROJECTS_PATH
+    path = resolve_projects_path(path)
     if not path.exists():
         return []
 
@@ -149,6 +155,39 @@ def load_projects(path: Path | None = None) -> list[ProjectEntry]:
             raise ConfigError(f"project[{idx}]에 유효한 'path' 문자열이 없습니다: {path}")
         entries.append(ProjectEntry(path=_resolve_path(item["path"], path.parent)))
     return entries
+
+
+def add_project_entry(repo_path: Path, path: Path | None = None) -> bool:
+    projects_path = resolve_projects_path(path)
+    resolved_repo = repo_path.expanduser().resolve()
+    existing = load_projects(projects_path)
+    if any(entry.path.resolve() == resolved_repo for entry in existing):
+        return False
+
+    projects_path.parent.mkdir(parents=True, exist_ok=True)
+    existing_text = projects_path.read_text(encoding="utf-8") if projects_path.exists() else ""
+    quoted_path = repr_toml_string(str(resolved_repo))
+    block = f"[[project]]\npath = {quoted_path}\n"
+    if existing_text:
+        sep = "\n" if existing_text.endswith("\n") else "\n\n"
+        new_text = f"{existing_text}{sep}{block}"
+    else:
+        new_text = block
+    projects_path.write_text(new_text, encoding="utf-8")
+    return True
+
+
+def repr_toml_string(value: str) -> str:
+    escaped = (
+        value.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\b", "\\b")
+        .replace("\t", "\\t")
+        .replace("\n", "\\n")
+        .replace("\f", "\\f")
+        .replace("\r", "\\r")
+    )
+    return f'"{escaped}"'
 
 
 def load_models_config(path: Path | None = None) -> ModelsConfig:
@@ -188,6 +227,17 @@ def load_models_config(path: Path | None = None) -> ModelsConfig:
     return ModelsConfig(agents=agents, roles=roles)
 
 
+def parse_repo_config_text(repo_path: Path, text: str, source: str = "<memory>") -> RepoConfig:
+    repo_root = repo_path.expanduser().resolve()
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"TOML 형식이 올바르지 않습니다: {source}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ConfigError(f"설정 파일 루트가 테이블이 아닙니다: {source}")
+    return _parse_repo_config_dict(repo_root, data, Path(source))
+
+
 def load_repo_config(repo_path: Path) -> RepoConfig:
     repo_root = repo_path.expanduser().resolve()
     cfg_path = repo_root / "baton.toml"
@@ -195,6 +245,10 @@ def load_repo_config(repo_path: Path) -> RepoConfig:
         raise ConfigError(f"저장소 계약 파일이 없습니다: {cfg_path}")
 
     data = _read_toml(cfg_path)
+    return _parse_repo_config_dict(repo_root, data, cfg_path)
+
+
+def _parse_repo_config_dict(repo_root: Path, data: dict[str, object], cfg_path: Path) -> RepoConfig:
 
     verify_tbl = data.get("verify", {})
     if not isinstance(verify_tbl, dict):
@@ -202,6 +256,13 @@ def load_repo_config(repo_path: Path) -> RepoConfig:
     verify_local = verify_tbl.get("local", [])
     if not isinstance(verify_local, list) or not all(isinstance(x, str) for x in verify_local):
         raise ConfigError(f"verify.local은 문자열 리스트여야 합니다: {cfg_path}")
+    verify_timeout_minutes = verify_tbl.get("timeout_minutes", 30)
+    if (
+        isinstance(verify_timeout_minutes, bool)
+        or not isinstance(verify_timeout_minutes, int)
+        or verify_timeout_minutes <= 0
+    ):
+        raise ConfigError(f"verify.timeout_minutes는 양의 정수여야 합니다: {cfg_path}")
 
     verify_steps: list[VerifyStep] = [VerifyStep(run=cmd, when=[]) for cmd in verify_local]
     raw_steps = verify_tbl.get("step", [])
@@ -276,6 +337,7 @@ def load_repo_config(repo_path: Path) -> RepoConfig:
         root=repo_root,
         verify_local=list(verify_local),
         verify_steps=verify_steps,
+        verify_timeout_minutes=verify_timeout_minutes,
         checks=checks_cfg,
         worktrees=worktrees,
         herdr_space=herdr_space,

@@ -109,6 +109,7 @@ class RunState:
     in_update_base: bool = False
     skip_review_after_verify: bool = False
     checks_required: bool = False
+    verify_timeout_seconds: int = STAGE_TIMEOUTS_SECONDS["h:verify"]
     checks_timeout_seconds: int = 30 * 60
     checks_elapsed_seconds: float = 0.0
     stage_elapsed_seconds: float = 0.0
@@ -289,10 +290,12 @@ def next_action(ticket: TicketView, state: RunState) -> Action:
         return EscalateHuman(reason="구현자가 impl.json 없이 멈춤 (재촉 1회 후 재발)")
 
     if stage == "h:verify":
-        limit = STAGE_TIMEOUTS_SECONDS["h:verify"]
+        limit = state.verify_timeout_seconds
+        verify_elapsed = max(0.0, state.stage_elapsed_seconds - state.checks_elapsed_seconds)
+        verify_timeout_minutes = max(1, limit // 60)
         if _blocked_or_error(state.verify_worker):
-            if state.stage_elapsed_seconds > limit:
-                return EscalateHuman(reason="검증 시간 상한(30분) 초과")
+            if verify_elapsed > limit:
+                return EscalateHuman(reason=f"검증 시간 상한({verify_timeout_minutes}분) 초과")
             return Wait(lead_status="blocked", reason=f"검증 상태: {state.verify_worker.status}")
 
         if state.verify_artifact is not None and sha_matches(state.verify_artifact.head, state.worktree_head):
@@ -333,8 +336,8 @@ def next_action(ticket: TicketView, state: RunState) -> Action:
                         reason=f"GitHub 검사 시간 상한({max(1, state.checks_timeout_seconds // 60)}분) 초과"
                     )
                 return CheckPRChecks(head=state.worktree_head or "")
-            if state.verify_artifact.timed_out or state.stage_elapsed_seconds > limit:
-                return EscalateHuman(reason="검증 시간 상한(30분) 초과")
+            if state.verify_artifact.timed_out or verify_elapsed > limit:
+                return EscalateHuman(reason=f"검증 시간 상한({verify_timeout_minutes}분) 초과")
             cmd = state.verify_artifact.failed_command or "verify"
             if state.in_update_base:
                 if state.base_updates < 1:
@@ -354,8 +357,8 @@ def next_action(ticket: TicketView, state: RunState) -> Action:
                 )
             return EscalateHuman(reason=f"검증 실패 2회 반송 후 재실패 ({cmd})")
 
-        if state.stage_elapsed_seconds > limit:
-            return EscalateHuman(reason="검증 시간 상한(30분) 초과")
+        if verify_elapsed > limit:
+            return EscalateHuman(reason=f"검증 시간 상한({verify_timeout_minutes}분) 초과")
 
         if state.verify_worker.live:
             return Wait(lead_status="working", reason="검증 실행 중")
