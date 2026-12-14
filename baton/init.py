@@ -770,12 +770,12 @@ def run_init(
                 pending_herdr_space = True
                 out.write(f"만듦: [dry-run] Herdr space '{space_name}' 생성 예정 (folder: {repo_root})\n")
             else:
-                created_ok, new_sid, create_err = hc.create_herdr_space(space_name, repo_root, focus=False)
-                if created_ok:
-                    sid_note = f" (id: {new_sid})" if new_sid else ""
+                created = hc.create_herdr_space(space_name, repo_root, focus=False)
+                if created.ok:
+                    sid_note = f" (id: {created.id})" if created.id else ""
                     out.write(f"만듦: Herdr space '{space_name}' 생성{sid_note}\n")
                 else:
-                    out.write(f"주의: Herdr space '{space_name}' 생성 실패 ({create_err})\n")
+                    out.write(f"주의: Herdr space '{space_name}' 생성 실패 ({created.error})\n")
 
     # 9. 에이전트 신뢰
     if no_trust:

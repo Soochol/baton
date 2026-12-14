@@ -63,6 +63,14 @@ def format_lead_tab_name(issue_number: int, title: str) -> str:
 
 
 @dataclass(frozen=True)
+class SpaceCreation:
+    ok: bool
+    id: str | None = None
+    first_tab: str | None = None
+    error: str = ""
+
+
+@dataclass(frozen=True)
 class TerminalInfo:
     id: str
     name: str
@@ -316,28 +324,47 @@ class HcClient:
                 return space["id"]
         return None
 
-    def create_herdr_space(self, name: str, folder: Path, *, focus: bool = False) -> tuple[bool, str | None, str]:
+    def create_herdr_space(self, name: str, folder: Path, *, focus: bool = False) -> SpaceCreation:
         payload = json.dumps({"name": name, "folder": str(folder), "focus": focus}, ensure_ascii=False)
         try:
             res = self._runner(["herdr-app", "do", "space.new", payload], None)
         except OSError as exc:
-            return False, None, str(exc)
+            return SpaceCreation(ok=False, error=str(exc))
         if res.returncode != 0:
             err_msg = (res.stderr or res.stdout or "").strip() or f"종료 코드 {res.returncode}"
-            return False, None, err_msg
-        space_id: str | None = None
-        if res.stdout.strip():
-            try:
-                data = json.loads(res.stdout)
-            except json.JSONDecodeError:
-                data = None
-            if isinstance(data, dict):
-                if data.get("ok") is False:
-                    return False, None, str(data.get("error") or "space.new 실패")
-                raw_id = data.get("id") or (data.get("space") or {}).get("id") if isinstance(data.get("space"), dict) else data.get("id")
-                if raw_id:
-                    space_id = str(raw_id)
-        return True, space_id, ""
+            return SpaceCreation(ok=False, error=err_msg)
+        if not res.stdout.strip():
+            return SpaceCreation(ok=True)
+        try:
+            data = json.loads(res.stdout)
+        except json.JSONDecodeError:
+            return SpaceCreation(ok=True)
+        if not isinstance(data, dict):
+            return SpaceCreation(ok=True)
+        if data.get("ok") is False:
+            return SpaceCreation(ok=False, error=str(data.get("error") or "space.new 실패"))
+        raw_space = data.get("space")
+        raw_id = raw_space.get("id") if isinstance(raw_space, dict) else raw_space or data.get("id")
+        raw_tab = data.get("tab")
+        return SpaceCreation(
+            ok=True,
+            id=str(raw_id) if raw_id else None,
+            first_tab=str(raw_tab) if isinstance(raw_tab, str) and raw_tab else None,
+        )
+
+    def close_herdr_tab(self, tab_id: str) -> bool:
+        payload = json.dumps({"id": tab_id, "confirmed": True})
+        try:
+            res = self._runner(["herdr-app", "do", "tab.close", payload], None)
+        except OSError:
+            return False
+        if res.returncode != 0:
+            return False
+        try:
+            data = json.loads(res.stdout) if res.stdout.strip() else {}
+        except json.JSONDecodeError:
+            return True
+        return not (isinstance(data, dict) and data.get("ok") is False)
 
     def find_herdr_tab_id(
         self,
@@ -428,23 +455,3 @@ class HcClient:
         if not tab_id:
             return False
         return self.rename_herdr_tab(tab_id, tab_name)
-
-    def rename_lead_tab(
-        self,
-        terminal_address: str,
-        issue_number: int,
-        title: str,
-        *,
-        space_id: str | None = None,
-        attempts: int = 5,
-        delay: float = 1.0,
-        sleep_fn: Callable[[float], None] | None = None,
-    ) -> bool:
-        return self.rename_terminal_tab(
-            terminal_address,
-            format_lead_tab_name(issue_number, title),
-            space_id=space_id,
-            attempts=attempts,
-            delay=delay,
-            sleep_fn=sleep_fn,
-        )

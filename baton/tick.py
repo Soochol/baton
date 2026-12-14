@@ -32,12 +32,14 @@ from baton.config import (
 )
 from baton.flow import ACTIVE_STAGES, STAGE_LABELS, current_stage
 from baton.github import ExternalCommandError, GitHubClient, Issue, parse_iso_utc
-from baton.hc import HcClient, TerminalInfo, sanitize_terminal_name
+from baton.hc import HcClient, TerminalInfo, format_lead_tab_name, sanitize_terminal_name
 from baton.issue import lint_issue, plain_kind_error
 from baton.lead import _load_json, cleanup_ticket_terminals, find_or_create_handoff_dir
 from baton.statusboard import redact_secrets
 
 MAX_CONCURRENT_LEADS = 20
+TICKET_SPACE_TITLE_LIMIT = 20
+LEAD_TAB_IN_TICKET_SPACE = "리드"
 TICK_STAGES = ("h:ready", *ACTIVE_STAGES, "h:ship-wait")
 POTETO_TICK_STAGES = ("h:ready", "h:impl")
 POTETO_RULES_PATH = BATON_ROOT / "roles" / "poteto-rules.md"
@@ -365,6 +367,99 @@ def build_poteto_command(
     ]
 
 
+@dataclass(frozen=True)
+class LeadSpace:
+    id: str
+    per_ticket: bool = False
+    placeholder_tab: str | None = None
+
+
+def _short_title(title: str, limit: int = TICKET_SPACE_TITLE_LIMIT) -> str:
+    clean = " ".join(title.split())
+    if len(clean) <= limit:
+        return clean
+    cut = clean[:limit]
+    if clean[limit] != " " and " " in cut:
+        word_cut = cut[: cut.rindex(" ")]
+        if len(word_cut) >= limit // 2:
+            cut = word_cut
+    return cut.rstrip() + "…"
+
+
+def ticket_space_name(template: str, issue_number: int, title: str) -> str:
+    return " ".join(template.format(number=issue_number, title=_short_title(title)).split())
+
+
+def _ticket_space_prefix(template: str, issue_number: int) -> str:
+    head = template.split("{title}", 1)[0]
+    return " ".join(head.format(number=issue_number).split())
+
+
+def _resolve_lead_space(
+    hc: HcClient,
+    repo_cfg: RepoConfig,
+    repo_path: Path,
+    issue: Issue,
+    shared_space_id: str | None,
+    err: TextIO,
+) -> LeadSpace | None:
+    shared = LeadSpace(shared_space_id) if shared_space_id else None
+    template = repo_cfg.ticket_space
+    if template is None:
+        return shared
+    prefix = _ticket_space_prefix(template, issue.number)
+    ok, spaces, ls_err = hc.list_herdr_spaces()
+    if not ok:
+        err.write(f"경고: Herdr space 목록을 읽지 못해 #{issue.number} 티켓 스페이스를 정하지 못했습니다 ({ls_err}).\n")
+        return shared
+    for existing in spaces:
+        name = str(existing.get("name") or "")
+        if existing.get("id") and (name == prefix or name.startswith(prefix + " ")):
+            return LeadSpace(str(existing["id"]), per_ticket=True)
+    name = ticket_space_name(template, issue.number, issue.title)
+    created = hc.create_herdr_space(name, repo_path, focus=False)
+    if not created.ok or not created.id:
+        reason = created.error or "id 없음"
+        err.write(f"경고: 티켓 스페이스 '{name}'를 만들지 못했습니다 ({reason}).\n")
+        return shared
+    return LeadSpace(created.id, per_ticket=True, placeholder_tab=created.first_tab)
+
+
+def _start_lead_terminal(
+    hc: HcClient,
+    cmd: Sequence[str],
+    *,
+    name: str,
+    cwd: Path,
+    labels: Mapping[str, str],
+    issue: Issue,
+    space: LeadSpace | None,
+    ticket_id: str,
+    err: TextIO,
+    sleep_fn: Callable[[float], None] | None,
+) -> str:
+    run_labels = {**labels, "herdr.space": space.id} if space else dict(labels)
+    run_res = hc.run(
+        cmd,
+        name=name,
+        cwd=cwd,
+        labels=run_labels,
+        bg=True,
+        no_parent=True,
+        no_notify=True,
+    )
+    lead_addr = str(run_res.get("address") or run_res.get("id") or "")
+    if space is None:
+        return lead_addr
+    tab_name = LEAD_TAB_IN_TICKET_SPACE if space.per_ticket else format_lead_tab_name(issue.number, issue.title)
+    renamed = bool(lead_addr) and hc.rename_terminal_tab(lead_addr, tab_name, space_id=space.id, sleep_fn=sleep_fn)
+    if not renamed:
+        err.write(f"경고: {ticket_id} 리드 탭 이름을 바꾸지 못했습니다.\n")
+    elif space.placeholder_tab and not hc.close_herdr_tab(space.placeholder_tab):
+        err.write(f"경고: {ticket_id} 티켓 스페이스의 빈 탭을 닫지 못했습니다.\n")
+    return lead_addr
+
+
 def _launch_poteto_session(
     *,
     repo_path: Path,
@@ -372,7 +467,7 @@ def _launch_poteto_session(
     lead: LeadConfig,
     repo_slug: str,
     issue: Issue,
-    space_id: str | None,
+    space: LeadSpace | None,
     hc: HcClient,
     err: TextIO,
     handoffs_root: Path | None = None,
@@ -392,33 +487,23 @@ def _launch_poteto_session(
         "harness.mode": "poteto",
         "harness.flow": lead.mode,
     }
-    if space_id:
-        labels["herdr.space"] = space_id
-
     cmd = build_poteto_command(
         lead.agent,
         lead.model,
         prompt_path,
     )
-    run_res = hc.run(
+    lead_addr = _start_lead_terminal(
+        hc,
         cmd,
         name=term_name,
         cwd=repo_path,
         labels=labels,
-        bg=True,
-        no_parent=True,
-        no_notify=True,
+        issue=issue,
+        space=space,
+        ticket_id=ticket_id,
+        err=err,
+        sleep_fn=tab_rename_sleep_fn,
     )
-    lead_addr = str(run_res.get("address") or run_res.get("id") or "")
-    if space_id:
-        if not lead_addr or not hc.rename_lead_tab(
-            lead_addr,
-            issue.number,
-            issue.title,
-            space_id=space_id,
-            sleep_fn=tab_rename_sleep_fn,
-        ):
-            err.write(f"경고: {ticket_id} 리드 탭 이름을 바꾸지 못했습니다.\n")
     return lead_addr or term_name
 
 
@@ -709,13 +794,14 @@ def _run_tick_locked(
                                 old_target = old_term.id or old_term.name
                                 if old_target:
                                     hc.rm(old_target)
+                            lead_space = _resolve_lead_space(hc, repo_cfg, repo_path, issue, space_id, err)
                             _launch_poteto_session(
                                 repo_path=repo_path,
                                 repo_cfg=repo_cfg,
                                 lead=lead,
                                 repo_slug=repo_slug,
                                 issue=issue,
-                                space_id=space_id,
+                                space=lead_space,
                                 hc=hc,
                                 err=err,
                                 handoffs_root=handoffs_root,
@@ -738,7 +824,7 @@ def _run_tick_locked(
                                     repo_path,
                                     issue.number,
                                     stage,
-                                    space_id,
+                                    lead_space.id if lead_space else None,
                                 )
                             )
 
@@ -831,13 +917,14 @@ def _run_tick_locked(
                         )
                     )
                 else:
+                    lead_space = _resolve_lead_space(hc, repo_cfg, repo_path, issue, space_id, err)
                     term_target = _launch_poteto_session(
                         repo_path=repo_path,
                         repo_cfg=repo_cfg,
                         lead=lead,
                         repo_slug=repo_slug,
                         issue=issue,
-                        space_id=space_id,
+                        space=lead_space,
                         hc=hc,
                         err=err,
                         handoffs_root=handoffs_root,
@@ -876,7 +963,7 @@ def _run_tick_locked(
                             repo_path,
                             issue.number,
                             stage,
-                            space_id,
+                            lead_space.id if lead_space else None,
                         )
                     )
 
@@ -961,35 +1048,29 @@ def _run_tick_locked(
             reason = "h:ready 접수" if stage == "h:ready" else f"{stage} 리드 복구"
             term_name = sanitize_terminal_name(repo_path.name, f"-{issue.number}")
             labels = {"harness.ticket": ticket_id, "harness.role": "lead"}
-            if space_id:
-                labels["herdr.space"] = space_id
 
             if dry_run:
                 decisions.append(
                     TickDecision(ticket_id, "would_launch", reason, repo_path, issue.number, stage, space_id)
                 )
             else:
-                run_res = hc.run(
+                lead_space = _resolve_lead_space(hc, repo_cfg, repo_path, issue, space_id, err)
+                _start_lead_terminal(
+                    hc,
                     [baton_bin, "lead", ticket_id],
                     name=term_name,
                     cwd=repo_path,
                     labels=labels,
-                    bg=True,
-                    no_parent=True,
-                    no_notify=True,
+                    issue=issue,
+                    space=lead_space,
+                    ticket_id=ticket_id,
+                    err=err,
+                    sleep_fn=tab_rename_sleep_fn,
                 )
-                if space_id:
-                    lead_addr = str(run_res.get("address") or run_res.get("id") or "")
-                    if not lead_addr or not hc.rename_lead_tab(
-                        lead_addr,
-                        issue.number,
-                        issue.title,
-                        space_id=space_id,
-                        sleep_fn=tab_rename_sleep_fn,
-                    ):
-                        err.write(f"경고: {ticket_id} 리드 탭 이름을 바꾸지 못했습니다.\n")
                 decisions.append(
-                    TickDecision(ticket_id, "launch", reason, repo_path, issue.number, stage, space_id)
+                    TickDecision(
+                        ticket_id, "launch", reason, repo_path, issue.number, stage, lead_space.id if lead_space else None
+                    )
                 )
 
             live_tickets.add(ticket_id)

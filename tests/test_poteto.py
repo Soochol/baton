@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import baton.config as baton_config
@@ -2264,3 +2265,147 @@ class PlaybookRulesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TicketSpaceTest(IsolatedTickTestCase):
+    def _run_ticket_space_tick(
+        self, existing_spaces: list[dict[str, object]]
+    ) -> tuple[list[list[str]], list[dict[str, object]], list[dict[str, object]], list[dict[str, object]], Path]:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        repo = root / "baton-sandbox"
+        repo.mkdir()
+        (repo / "baton.toml").write_text(
+            '[lead]\nmode = "poteto"\nmodel = "claude-opus-5-5"\n'
+            '[workspace]\nworktrees = "../wt"\nticket_space = "vally #{number} {title}"\n',
+            encoding="utf-8",
+        )
+        projects = root / "projects.toml"
+        projects.write_text(f'[[project]]\npath = "{repo}"\n', encoding="utf-8")
+        issues = [_make_issue(7, title="e2e: win-ranking 폭 시험들이 열 배치가 폭에 맞춰지기 전에", labels=["h:ready"])]
+        spaces = [dict(s) for s in existing_spaces]
+        hc_runs: list[list[str]] = []
+        space_news: list[dict[str, object]] = []
+        tab_renames: list[dict[str, object]] = []
+        tab_closes: list[dict[str, object]] = []
+
+        def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+            if cmd[:2] == ["hc", "ls"]:
+                return FakeResult(0, json.dumps({"terminals": []}))
+            if cmd[:2] == ["hc", "get"]:
+                return FakeResult(3, "", "not_found")
+            if cmd[:2] == ["hc", "run"]:
+                hc_runs.append(cmd)
+                space_label = next(v for v in _extract_flag_values(cmd, "--label") if v.startswith("herdr.space="))
+                target = space_label.split("=", 1)[1]
+                for space in spaces:
+                    if space["id"] == target:
+                        space["tabs"] = [*space["tabs"], {"id": "tb-lead", "terminals": [{"terminal": "t-lead"}]}]  # type: ignore[misc]
+                return FakeResult(0, json.dumps({"address": "t-lead"}))
+            if cmd[:2] == ["herdr-app", "ls"]:
+                return FakeResult(0, json.dumps({"spaces": spaces}))
+            if cmd[:3] == ["herdr-app", "do", "space.new"]:
+                payload = json.loads(cmd[3])
+                space_news.append(payload)
+                spaces.append(
+                    {
+                        "id": "sp-new",
+                        "name": payload["name"],
+                        "tabs": [{"id": "tb-placeholder", "name": "1", "terminals": [{"terminal": "t-shell"}]}],
+                    }
+                )
+                return FakeResult(0, json.dumps({"space": "sp-new", "tab": "tb-placeholder", "terminal": "t-shell"}))
+            if cmd[:3] == ["herdr-app", "do", "tab.rename"]:
+                tab_renames.append(json.loads(cmd[3]))
+                return FakeResult(0, json.dumps({"ok": True}))
+            if cmd[:3] == ["herdr-app", "do", "tab.close"]:
+                tab_closes.append(json.loads(cmd[3]))
+                return FakeResult(0, json.dumps({"ok": True}))
+            if cmd[:3] == ["gh", "repo", "view"]:
+                if "nameWithOwner" in cmd:
+                    return FakeResult(0, json.dumps({"nameWithOwner": "vally/baton-sandbox"}))
+                return FakeResult(0, json.dumps({"owner": {"login": "vally"}}))
+            if cmd[:3] == ["gh", "issue", "list"]:
+                state = cmd[cmd.index("--state") + 1]
+                lbl = cmd[cmd.index("--label") + 1]
+                matched = [
+                    i
+                    for i in issues
+                    if str(i["state"]).lower() == state and any(x["name"] == lbl for x in i["labels"])  # type: ignore[attr-defined]
+                ]
+                return FakeResult(0, json.dumps(matched))
+            if cmd[:3] == ["gh", "issue", "edit"]:
+                return FakeResult(0, "")
+            if cmd[:2] == ["gh", "api"] and any("/timeline" in tok for tok in cmd):
+                return FakeResult(0, "[]")
+            return FakeResult(1, "", f"unexpected: {cmd}")
+
+        decisions = run_tick(
+            dry_run=False,
+            projects_path=projects,
+            handoffs_root=root / "handoffs",
+            gh=GitHubClient(runner=runner),
+            hc=HcClient(runner=runner),
+            out=io.StringIO(),
+            err=io.StringIO(),
+            tab_rename_sleep_fn=lambda _: None,
+        )
+        self.assertEqual([(d.issue_number, d.action) for d in decisions], [(7, "launch")])
+        return hc_runs, space_news, tab_renames, tab_closes, repo
+
+    def test_tick_makes_a_space_per_ticket_and_closes_its_empty_first_tab(self) -> None:
+        hc_runs, space_news, tab_renames, tab_closes, repo = self._run_ticket_space_tick([])
+        self.assertEqual(
+            space_news,
+            [{"name": "vally #7 e2e: win-ranking 폭…", "folder": str(repo), "focus": False}],
+        )
+        self.assertIn("herdr.space=sp-new", _extract_flag_values(hc_runs[0], "--label"))
+        self.assertEqual(tab_renames, [{"id": "tb-lead", "name": "리드"}])
+        self.assertEqual(tab_closes, [{"id": "tb-placeholder", "confirmed": True}])
+
+    def test_tick_reuses_the_ticket_space_found_by_number_even_after_a_title_change(self) -> None:
+        hc_runs, space_news, tab_renames, tab_closes, _ = self._run_ticket_space_tick(
+            [
+                {"id": "sp-70", "name": "vally #70 다른 티켓", "tabs": []},
+                {"id": "sp-7", "name": "vally #7 옛 제목", "tabs": []},
+            ]
+        )
+        self.assertEqual(space_news, [])
+        self.assertIn("herdr.space=sp-7", _extract_flag_values(hc_runs[0], "--label"))
+        self.assertEqual(tab_renames, [{"id": "tb-lead", "name": "리드"}])
+        self.assertEqual(tab_closes, [])
+
+    def test_ticket_space_name_cuts_long_titles_at_a_word(self) -> None:
+        name = baton_tick.ticket_space_name
+        self.assertEqual(name("vally #{number} {title}", 1820, "dev.py가 띄운 sccache 데몬이 TMPDIR을 붙잡는다"), "vally #1820 dev.py가 띄운 sccache…")
+        self.assertEqual(name("#{number} {title}", 5, "짧은 제목"), "#5 짧은 제목")
+        self.assertEqual(name("vally #{number}", 5, "제목은 안 씀"), "vally #5")
+        self.assertEqual(name("{number} {title}", 9, "가" * 30), f"9 {'가' * 20}…")
+
+    def test_worker_tabs_drop_the_issue_number_inside_a_ticket_space(self) -> None:
+        def tab_names(ticket_space: str | None) -> list[str | None]:
+            lead = SimpleNamespace(issue_number=9, repo_cfg=RepoConfig(root=Path("/r"), ticket_space=ticket_space))
+            return [
+                baton_lead.TicketLead._worker_tab_name(lead, "implementer"),  # type: ignore[arg-type]
+                baton_lead.TicketLead._worker_tab_name(lead, "reviewer"),  # type: ignore[arg-type]
+                baton_lead.TicketLead._worker_tab_name(lead, "implementer", action_kind="update_base"),  # type: ignore[arg-type]
+                baton_lead.TicketLead._worker_tab_name(lead, "verify"),  # type: ignore[arg-type]
+            ]
+
+        self.assertEqual(tab_names("vally #{number} {title}"), ["구현", "리뷰", "고치기", None])
+        self.assertEqual(tab_names(None), ["#9 구현", "#9 리뷰", "#9 고치기", None])
+
+    def test_ticket_space_template_is_validated(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            for bad in ("vally {title}", "{title} #{number}", "#{number} {foo}", "#{number} {"):
+                (repo / "baton.toml").write_text(
+                    f'[workspace]\nworktrees = "../wt"\nticket_space = "{bad}"\n', encoding="utf-8"
+                )
+                with self.subTest(template=bad), self.assertRaises(ConfigError):
+                    baton_config.load_repo_config(repo)
+            (repo / "baton.toml").write_text(
+                '[workspace]\nworktrees = "../wt"\nticket_space = "vally #{number} {title}"\n', encoding="utf-8"
+            )
+            self.assertEqual(baton_config.load_repo_config(repo).ticket_space, "vally #{number} {title}")

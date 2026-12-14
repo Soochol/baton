@@ -802,12 +802,14 @@ class TicketLead:
 
     def _worker_tab_name(self, role: str, *, action_kind: str = "") -> str | None:
         if action_kind == "update_base" or role == "fixer":
-            return f"#{self.issue_number} 고치기"
-        if role == "implementer":
-            return f"#{self.issue_number} 구현"
-        if role == "reviewer":
-            return f"#{self.issue_number} 리뷰"
-        return None
+            work = "고치기"
+        elif role == "implementer":
+            work = "구현"
+        elif role == "reviewer":
+            work = "리뷰"
+        else:
+            return None
+        return work if self.repo_cfg.ticket_space else f"#{self.issue_number} {work}"
 
     def _launch_worker(
         self,

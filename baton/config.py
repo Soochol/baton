@@ -124,10 +124,26 @@ class RepoConfig:
     checks: ChecksConfig = field(default_factory=ChecksConfig)
     worktrees: Path = Path()
     herdr_space: str | None = None
+    ticket_space: str | None = None
     models: dict[str, dict[str, str]] = field(default_factory=dict)
     issue_risks: list[str] | None = None
     lead: LeadConfig = field(default_factory=LeadConfig)
     merge: MergeConfig = field(default_factory=MergeConfig)
+
+
+def _parse_ticket_space(raw: object, cfg_path: Path) -> str | None:
+    if raw is None:
+        return None
+    rule = "workspace.ticket_space는 {number}가 들어가고 {title}이 있으면 그보다 앞에 오는 문자열이어야 합니다"
+    if not isinstance(raw, str) or "{number}" not in raw:
+        raise ConfigError(f"{rule}: {cfg_path}")
+    if "{title}" in raw and raw.index("{title}") < raw.index("{number}"):
+        raise ConfigError(f"{rule}: {cfg_path}")
+    try:
+        raw.format(number=1, title="t")
+    except (KeyError, IndexError, ValueError) as exc:
+        raise ConfigError(f"workspace.ticket_space에는 {{number}}와 {{title}}만 쓸 수 있습니다 ({exc}): {cfg_path}") from exc
+    return raw
 
 
 @lru_cache(maxsize=256)
@@ -370,6 +386,7 @@ def _parse_repo_config_dict(repo_root: Path, data: dict[str, object], cfg_path: 
     herdr_space = ws_tbl.get("herdr_space")
     if herdr_space is not None and (not isinstance(herdr_space, str) or not herdr_space.strip()):
         raise ConfigError(f"workspace.herdr_space는 비어 있지 않은 문자열이어야 합니다: {cfg_path}")
+    ticket_space = _parse_ticket_space(ws_tbl.get("ticket_space"), cfg_path)
 
     raw_models = data.get("models", {})
     if not isinstance(raw_models, dict):
@@ -441,6 +458,7 @@ def _parse_repo_config_dict(repo_root: Path, data: dict[str, object], cfg_path: 
         checks=checks_cfg,
         worktrees=worktrees,
         herdr_space=herdr_space,
+        ticket_space=ticket_space,
         models=models_override,
         issue_risks=issue_risks,
         lead=lead_cfg,
