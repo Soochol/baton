@@ -2053,8 +2053,10 @@ class LeadLabelTest(IsolatedTickTestCase):
         self.assertIn("exec claude --model", runs[0][2])
         self.assertTrue(prompts[0].startswith("Matt Pocock 스킬(mattpocock-skills)로"))
         self.assertNotIn("/poteto-mode", prompts[0])
+        self.assertIn("ask-matt", prompts[0])
         self.assertIn("diagnosing-bugs", prompts[0])
         self.assertIn("code-review", prompts[0])
+        self.assertIn("wayfinder", prompts[0])
         self.assertIn("gh issue comment", prompts[0])
 
     def test_matt_and_agy_labels_combine(self) -> None:
