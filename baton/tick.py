@@ -19,6 +19,8 @@ from baton.config import (
     BATON_ROOT,
     DEFAULT_HANDOFFS_DIR,
     ConfigError,
+    MATT_MODE,
+    SESSION_LEAD_MODES,
     LeadConfig,
     MergeConfig,
     ProjectEntry,
@@ -38,6 +40,8 @@ MAX_CONCURRENT_LEADS = 2
 TICK_STAGES = ("h:ready", *ACTIVE_STAGES, "h:ship-wait")
 POTETO_TICK_STAGES = ("h:ready", "h:impl")
 POTETO_RULES_PATH = BATON_ROOT / "roles" / "poteto-rules.md"
+MATT_FLOW_PATH = BATON_ROOT / "roles" / "matt-flow.md"
+MATT_HEADER = "Matt Pocock 스킬(mattpocock-skills)로 이 이슈를 끝까지 처리한다."
 POTETO_HUMAN_ANSWERED_MESSAGE = "사람이 답했다. 이슈 댓글을 읽고 이어서 진행하라"
 POTETO_RESUME_NOTE = "이어서 진행, 이슈 댓글과 PR 상태부터 확인"
 _POTETO_PLACEHOLDER_RE = re.compile(r"\{(issue|repo|merge_rule)\}")
@@ -181,6 +185,7 @@ def build_poteto_prompt(
     repo_cfg: RepoConfig | None = None,
     rules_path: Path | None = None,
     resume: bool = False,
+    mode: str = "poteto",
 ) -> str:
     safe_title = redact_secrets(issue.title)
     safe_body = redact_secrets(issue.body).strip()
@@ -192,14 +197,16 @@ def build_poteto_prompt(
         repo_slug=repo_slug,
         merge_rule=merge_rule,
     )
+    flow = [MATT_FLOW_PATH.read_text(encoding="utf-8").strip(), ""] if mode == MATT_MODE else []
     lines = [
-        "/poteto-mode",
+        MATT_HEADER if mode == MATT_MODE else "/poteto-mode",
         "",
         f"저장소: {repo_slug}",
         f"이슈: #{issue.number} {safe_title}",
         "",
         safe_body or "(본문 없음)",
         "",
+        *flow,
         rendered_rules,
     ]
     if resume:
@@ -360,7 +367,7 @@ def _launch_poteto_session(
 ) -> str:
     ticket_id = f"{repo_slug}#{issue.number}"
     handoff_dir = find_or_create_handoff_dir(repo_path.name, issue.number, handoffs_root=handoffs_root)
-    prompt_text = build_poteto_prompt(repo_slug=repo_slug, issue=issue, repo_cfg=repo_cfg, resume=resume)
+    prompt_text = build_poteto_prompt(repo_slug=repo_slug, issue=issue, repo_cfg=repo_cfg, resume=resume, mode=lead.mode)
     prompt_path = handoff_dir / "poteto-prompt.md"
     prompt_path.write_text(prompt_text, encoding="utf-8")
 
@@ -369,6 +376,7 @@ def _launch_poteto_session(
         "harness.ticket": ticket_id,
         "harness.role": "lead",
         "harness.mode": "poteto",
+        "harness.flow": lead.mode,
     }
     if space_id:
         labels["herdr.space"] = space_id
@@ -516,7 +524,7 @@ def _run_tick_locked(
 
         repo_slug = gh.resolve_repo_slug(repo_path)
         repo_owner = gh.get_repo_owner(repo_slug)
-        is_poteto = repo_cfg.lead.mode == "poteto"
+        is_poteto = repo_cfg.lead.mode in SESSION_LEAD_MODES
         issues = _list_issues_by_labels(gh, repo_slug, POTETO_TICK_STAGES if is_poteto else TICK_STAGES)
         closed_targets = (
             _collect_poteto_closed_targets(gh, repo_slug, issues, poteto_lead_details) if is_poteto else []
@@ -543,7 +551,7 @@ def _run_tick_locked(
     live_active_leads = len(live_tickets & active_impl_tickets)
 
     for repo_path, repo_cfg, repo_slug, repo_owner, issues, closed_targets, space_id in repo_bundles:
-        if repo_cfg.lead.mode == "poteto":
+        if repo_cfg.lead.mode in SESSION_LEAD_MODES:
             for issue_num, has_impl_label in closed_targets:
                 ticket_id = f"{repo_slug}#{issue_num}"
                 if dry_run:
@@ -1054,7 +1062,7 @@ def collect_status(
             raw_lead_status = (term_info.status or term_info.state) if term_info is not None else "-"
             is_poteto = (
                 (term_info is not None and term_info.labels.get("harness.mode") == "poteto")
-                or (repo_cfg is not None and repo_cfg.lead.mode == "poteto")
+                or (repo_cfg is not None and repo_cfg.lead.mode in SESSION_LEAD_MODES)
             )
             waiting_checks = (
                 not is_poteto
@@ -1068,7 +1076,7 @@ def collect_status(
                 if repo_cfg is not None:
                     try:
                         lead = lead_for_labels(repo_cfg.lead, issue.labels)
-                        lead_status = f"poteto ({lead.agent}/{lead.model}: {raw_lead_status})"
+                        lead_status = f"{lead.mode} ({lead.agent}/{lead.model}: {raw_lead_status})"
                     except ConfigError as exc:
                         lead_status = f"poteto ({exc}: {raw_lead_status})"
                 else:

@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 from typing import Sequence
 
-from baton.config import VALID_LEAD_AGENTS, ConfigError, load_models_config, load_repo_config, resolve_models
+from baton.config import LEAD_LABEL_CHOICES, SESSION_LEAD_MODES, ConfigError, load_models_config, load_repo_config, resolve_models
 from baton.github import ExternalCommandError, GitHubClient
 from baton.init import run_init
 from baton.issue import create_issue_from_file, lint_issue, resolve_repo_target
@@ -44,7 +44,7 @@ def _cmd_issue_create(args: argparse.Namespace) -> int:
         return 1
 
     gh = GitHubClient()
-    ref, result = create_issue_from_file(gh, args.repo, path, title=args.title, lead=args.lead)
+    ref, result = create_issue_from_file(gh, args.repo, path, title=args.title, lead=args.lead or ())
     if not result.ok:
         for err in result.errors:
             sys.stderr.write(f"오류: {err}\n")
@@ -87,8 +87,8 @@ def _cmd_models(args: argparse.Namespace) -> int:
     models_cfg = load_models_config()
     repo_cfg = load_repo_config(Path(args.repo)) if args.repo else None
     resolved, warnings = resolve_models(models_cfg, repo_cfg)
-    if repo_cfg is not None and repo_cfg.lead.mode == "poteto":
-        sys.stdout.write(f"lead (poteto): {repo_cfg.lead.agent} / {repo_cfg.lead.model}\n")
+    if repo_cfg is not None and repo_cfg.lead.mode in SESSION_LEAD_MODES:
+        sys.stdout.write(f"lead ({repo_cfg.lead.mode}): {repo_cfg.lead.agent} / {repo_cfg.lead.model}\n")
     for role, rm in resolved.items():
         sys.stdout.write(f"{role}: {rm.agent} / {rm.model}\n")
     for w in warnings:
@@ -160,7 +160,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_create.add_argument("--repo", required=True, help="저장소 경로 또는 owner/name")
     p_create.add_argument("--file", required=True, help="이슈 초안 마크다운 파일")
     p_create.add_argument("--title", help="이슈 제목(파일 첫 줄 '# 제목' 대신 지정)")
-    p_create.add_argument("--lead", choices=VALID_LEAD_AGENTS, help="poteto 리드 에이전트 라벨(lead:<에이전트>)을 함께 붙인다")
+    p_create.add_argument("--lead", choices=LEAD_LABEL_CHOICES, action="append", help="세션 리드 라벨(lead:<값>)을 함께 붙인다. 에이전트(claude, agy) 하나와 matt를 함께 줄 수 있다")
     p_create.set_defaults(func=_cmd_issue_create)
 
     p_labels = sub.add_parser("labels", help="저장소 baton 라벨 관리")

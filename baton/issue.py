@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
 
-from baton.config import ConfigError, lead_label, load_repo_config
+from baton.config import ConfigError, LeadConfig, lead_for_labels, lead_label, load_repo_config
 from baton.github import GitHubClient, IssueRef
 
 VALID_KINDS = ("bug", "feature", "chore")
@@ -180,7 +180,7 @@ def create_issue_from_file(
     file_path: Path,
     *,
     title: str | None = None,
-    lead: str | None = None,
+    lead: Sequence[str] = (),
 ) -> tuple[IssueRef, LintResult]:
     text = file_path.read_text(encoding="utf-8")
     repo_slug, allowed_risks = resolve_repo_target(gh, repo_arg)
@@ -195,6 +195,10 @@ def create_issue_from_file(
             LintResult(ok=False, errors=["이슈 제목이 없습니다. 파일 첫 줄 '# 제목' 또는 --title을 지정하세요."]),
         )
 
-    labels = ["h:ready", *([lead_label(lead)] if lead else [])]
+    labels = ["h:ready", *(lead_label(value) for value in lead)]
+    try:
+        lead_for_labels(LeadConfig(), labels)
+    except ConfigError as exc:
+        return IssueRef(number=0, url=""), LintResult(ok=False, errors=[str(exc)])
     ref = gh.create_issue(repo_slug, effective_title, result.issue.body, labels=labels)
     return ref, result

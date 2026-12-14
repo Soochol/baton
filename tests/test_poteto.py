@@ -308,6 +308,7 @@ class PotetoModeTest(IsolatedTickTestCase):
                     "harness.ticket=vally/baton-sandbox#1",
                     "harness.role=lead",
                     "harness.mode=poteto",
+                    "harness.flow=poteto",
                     "herdr.space=sp1",
                 },
             )
@@ -1945,6 +1946,12 @@ class PotetoModeTest(IsolatedTickTestCase):
 
 class LeadLabelTest(IsolatedTickTestCase):
     def _launch_with_labels(self, baton_toml: str, labels: list[str]) -> tuple[list[object], list[list[str]]]:
+        decisions, runs, _ = self._launch_with_prompts(baton_toml, labels)
+        return decisions, runs
+
+    def _launch_with_prompts(
+        self, baton_toml: str, labels: list[str]
+    ) -> tuple[list[object], list[list[str]], list[str]]:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             repo = root / "lead-repo"
@@ -1984,7 +1991,9 @@ class LeadLabelTest(IsolatedTickTestCase):
                 out=io.StringIO(),
                 err=io.StringIO(),
             )
-            return list(decisions), [cmd[cmd.index("--") + 1 :] for cmd in hc_runs]
+            runs = [cmd[cmd.index("--") + 1 :] for cmd in hc_runs]
+            prompts = [Path(run[5]).read_text(encoding="utf-8") for run in runs]
+            return list(decisions), runs, prompts
 
     def test_agy_label_overrides_claude_default_with_agy_default_model(self) -> None:
         decisions, runs = self._launch_with_labels('[lead]\nmode = "poteto"\n', ["h:ready", "lead:agy"])
@@ -2030,12 +2039,60 @@ class LeadLabelTest(IsolatedTickTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             draft = Path(tmp) / "issue.md"
             draft.write_text(VALID_FEATURE, encoding="utf-8")
-            ref, result = create_issue_from_file(GitHubClient(runner=runner), "o/r", draft, lead="agy")
+            ref, result = create_issue_from_file(GitHubClient(runner=runner), "o/r", draft, lead=["agy"])
             ref_plain, _ = create_issue_from_file(GitHubClient(runner=runner), "o/r", draft)
         self.assertTrue(result.ok)
         self.assertEqual(ref.number, 7)
         self.assertEqual(_extract_flag_values(created[0], "--label"), ["h:ready", "lead:agy"])
         self.assertEqual(_extract_flag_values(created[1], "--label"), ["h:ready"])
+
+
+    def test_matt_label_launches_matt_flow_prompt_on_repo_agent(self) -> None:
+        decisions, runs, prompts = self._launch_with_prompts('[lead]\nmode = "poteto"\n', ["h:ready", "lead:matt"])
+        self.assertEqual([d.action for d in decisions], ["launch"])
+        self.assertIn("exec claude --model", runs[0][2])
+        self.assertTrue(prompts[0].startswith("Matt Pocock 스킬(mattpocock-skills)로"))
+        self.assertNotIn("/poteto-mode", prompts[0])
+        self.assertIn("diagnosing-bugs", prompts[0])
+        self.assertIn("code-review", prompts[0])
+        self.assertIn("gh issue comment", prompts[0])
+
+    def test_matt_and_agy_labels_combine(self) -> None:
+        decisions, runs, prompts = self._launch_with_prompts('[lead]\nmode = "poteto"\n', ["h:ready", "lead:matt", "lead:agy"])
+        self.assertEqual([d.action for d in decisions], ["launch"])
+        self.assertIn("exec agy --model", runs[0][2])
+        self.assertEqual(runs[0][4], "gemini-4-neon-high")
+        self.assertTrue(prompts[0].startswith("Matt Pocock 스킬"))
+
+    def test_repo_matt_mode_runs_session_without_label(self) -> None:
+        decisions, runs, prompts = self._launch_with_prompts('[lead]\nmode = "matt"\n', ["h:ready"])
+        self.assertEqual([d.action for d in decisions], ["launch"])
+        self.assertTrue(prompts[0].startswith("Matt Pocock 스킬"))
+
+    def test_poteto_prompt_unchanged_without_matt_label(self) -> None:
+        _, _, prompts = self._launch_with_prompts('[lead]\nmode = "poteto"\n', ["h:ready"])
+        self.assertTrue(prompts[0].startswith("/poteto-mode\n"))
+        self.assertNotIn("diagnosing-bugs", prompts[0])
+
+    def test_issue_create_combines_matt_and_agent_and_rejects_two_agents(self) -> None:
+        created: list[list[str]] = []
+
+        def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+            if cmd[:3] == ["gh", "issue", "create"]:
+                created.append(cmd)
+                return FakeResult(0, "https://github.com/o/r/issues/8\n")
+            return FakeResult(1, "", f"unexpected: {cmd}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            draft = Path(tmp) / "issue.md"
+            draft.write_text(VALID_FEATURE, encoding="utf-8")
+            _, ok = create_issue_from_file(GitHubClient(runner=runner), "o/r", draft, lead=["matt", "agy"])
+            _, bad = create_issue_from_file(GitHubClient(runner=runner), "o/r", draft, lead=["claude", "agy"])
+        self.assertTrue(ok.ok)
+        self.assertEqual(_extract_flag_values(created[0], "--label"), ["h:ready", "lead:matt", "lead:agy"])
+        self.assertFalse(bad.ok)
+        self.assertIn("리드 라벨이 둘 이상", bad.errors[0])
+        self.assertEqual(len(created), 1)
 
 
 if __name__ == "__main__":

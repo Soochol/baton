@@ -55,7 +55,8 @@ class VerifyStep:
 
 DEFAULT_LEAD_MODE = "script"
 DEFAULT_LEAD_AGENT = "claude"
-VALID_LEAD_MODES = ("script", "poteto")
+VALID_LEAD_MODES = ("script", "poteto", "matt")
+SESSION_LEAD_MODES = ("poteto", "matt")
 VALID_LEAD_AGENTS = ("claude", "agy")
 
 DEFAULT_MERGE_METHOD = "queue"
@@ -88,13 +89,18 @@ def lead_label(agent: str) -> str:
     return f"{LEAD_LABEL_PREFIX}{agent}"
 
 
+MATT_MODE = "matt"
+LEAD_LABEL_CHOICES = (*VALID_LEAD_AGENTS, MATT_MODE)
+
+
 def lead_for_labels(lead: LeadConfig, labels: Sequence[str]) -> LeadConfig:
-    chosen = [agent for agent in VALID_LEAD_AGENTS if lead_label(agent) in labels]
-    if len(chosen) > 1:
-        raise ConfigError(f"리드 라벨이 둘 이상입니다: {', '.join(lead_label(agent) for agent in chosen)}")
-    if not chosen or chosen[0] == lead.agent:
-        return lead
-    return replace(lead, agent=chosen[0], model=DEFAULT_POTETO_MODELS[chosen[0]])
+    agents = [agent for agent in VALID_LEAD_AGENTS if lead_label(agent) in labels]
+    if len(agents) > 1:
+        raise ConfigError(f"리드 라벨이 둘 이상입니다: {', '.join(lead_label(agent) for agent in agents)}")
+    mode = MATT_MODE if lead_label(MATT_MODE) in labels else lead.mode
+    agent = agents[0] if agents else lead.agent
+    model = lead.model if agent == lead.agent else DEFAULT_POTETO_MODELS[agent]
+    return replace(lead, mode=mode, agent=agent, model=model)
 
 
 @dataclass(frozen=True)

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
 from urllib.parse import quote
 
-from baton.config import lead_label
+from baton.config import MATT_MODE, lead_label
 
 
 class CommandResult(Protocol):
@@ -54,6 +54,7 @@ H_LABELS: list[tuple[str, str, str]] = [
 LEAD_LABELS: list[tuple[str, str, str]] = [
     (lead_label("claude"), "D4C5F9", "baton: poteto 리드를 claude로"),
     (lead_label("agy"), "BFD4F2", "baton: poteto 리드를 agy로"),
+    (lead_label(MATT_MODE), "C2E0C6", "baton: Matt Pocock 스킬 세션으로"),
 ]
 
 BATON_LABELS: list[tuple[str, str, str]] = [*H_LABELS, *LEAD_LABELS]
