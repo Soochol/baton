@@ -55,8 +55,8 @@ class VerifyStep:
 
 DEFAULT_LEAD_MODE = "script"
 DEFAULT_LEAD_AGENT = "claude"
-VALID_LEAD_MODES = ("script", "poteto", "matt")
-SESSION_LEAD_MODES = ("poteto", "matt")
+VALID_LEAD_MODES = ("script", "poteto", "matt", "plain")
+SESSION_LEAD_MODES = ("poteto", "matt", "plain")
 VALID_LEAD_AGENTS = ("claude", "agy")
 
 DEFAULT_MERGE_METHOD = "queue"
@@ -90,14 +90,19 @@ def lead_label(agent: str) -> str:
 
 
 MATT_MODE = "matt"
-LEAD_LABEL_CHOICES = (*VALID_LEAD_AGENTS, MATT_MODE)
+PLAIN_MODE = "plain"
+FLOW_LABEL_MODES = (MATT_MODE, PLAIN_MODE)
+LEAD_LABEL_CHOICES = (*VALID_LEAD_AGENTS, *FLOW_LABEL_MODES)
 
 
 def lead_for_labels(lead: LeadConfig, labels: Sequence[str]) -> LeadConfig:
     agents = [agent for agent in VALID_LEAD_AGENTS if lead_label(agent) in labels]
     if len(agents) > 1:
         raise ConfigError(f"리드 라벨이 둘 이상입니다: {', '.join(lead_label(agent) for agent in agents)}")
-    mode = MATT_MODE if lead_label(MATT_MODE) in labels else lead.mode
+    flows = [flow for flow in FLOW_LABEL_MODES if lead_label(flow) in labels]
+    if len(flows) > 1:
+        raise ConfigError(f"흐름 라벨이 둘 이상입니다: {', '.join(lead_label(flow) for flow in flows)}")
+    mode = flows[0] if flows else lead.mode
     agent = agents[0] if agents else lead.agent
     model = lead.model if agent == lead.agent else DEFAULT_POTETO_MODELS[agent]
     return replace(lead, mode=mode, agent=agent, model=model)
@@ -403,7 +408,7 @@ def _parse_repo_config_dict(repo_root: Path, data: dict[str, object], cfg_path: 
         )
     lead_mode = lead_tbl.get("mode", DEFAULT_LEAD_MODE)
     if not isinstance(lead_mode, str) or lead_mode not in VALID_LEAD_MODES:
-        raise ConfigError(f"lead.mode는 'script' 또는 'poteto'여야 합니다 (현재: {lead_mode!r}): {cfg_path}")
+        raise ConfigError(f"lead.mode는 {', '.join(VALID_LEAD_MODES)} 중 하나여야 합니다 (현재: {lead_mode!r}): {cfg_path}")
     lead_agent = lead_tbl.get("agent", DEFAULT_LEAD_AGENT)
     if not isinstance(lead_agent, str) or lead_agent not in VALID_LEAD_AGENTS:
         raise ConfigError(f"lead.agent는 'claude' 또는 'agy'여야 합니다 (현재: {lead_agent!r}): {cfg_path}")

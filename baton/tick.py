@@ -20,6 +20,7 @@ from baton.config import (
     DEFAULT_HANDOFFS_DIR,
     ConfigError,
     MATT_MODE,
+    PLAIN_MODE,
     SESSION_LEAD_MODES,
     LeadConfig,
     MergeConfig,
@@ -32,7 +33,7 @@ from baton.config import (
 from baton.flow import ACTIVE_STAGES, STAGE_LABELS, current_stage
 from baton.github import ExternalCommandError, GitHubClient, Issue, parse_iso_utc
 from baton.hc import HcClient, TerminalInfo, sanitize_terminal_name
-from baton.issue import lint_issue
+from baton.issue import lint_issue, plain_kind_error
 from baton.lead import _load_json, cleanup_ticket_terminals, find_or_create_handoff_dir
 from baton.statusboard import redact_secrets
 
@@ -42,6 +43,8 @@ POTETO_TICK_STAGES = ("h:ready", "h:impl")
 POTETO_RULES_PATH = BATON_ROOT / "roles" / "poteto-rules.md"
 MATT_FLOW_PATH = BATON_ROOT / "roles" / "matt-flow.md"
 MATT_HEADER = "Matt Pocock 스킬(mattpocock-skills)로 이 이슈를 끝까지 처리한다."
+PLAIN_HEADER = "이 이슈를 끝까지 처리한다. 방법론 스킬 없이 이슈 본문과 아래 규칙을 따른다."
+SESSION_HEADERS = {"poteto": "/poteto-mode", MATT_MODE: MATT_HEADER, PLAIN_MODE: PLAIN_HEADER}
 POTETO_HUMAN_ANSWERED_MESSAGE = "사람이 답했다. 이슈 댓글을 읽고 이어서 진행하라"
 POTETO_RESUME_NOTE = "이어서 진행, 이슈 댓글과 PR 상태부터 확인"
 _POTETO_PLACEHOLDER_RE = re.compile(r"\{(issue|repo|merge_rule|baton)\}")
@@ -146,18 +149,23 @@ def load_poteto_rules_template(rules_path: Path | None = None) -> str:
     return path.read_text(encoding="utf-8").strip()
 
 
-def build_poteto_merge_rule(repo_cfg: RepoConfig | None = None) -> str:
+def build_poteto_merge_rule(repo_cfg: RepoConfig | None = None, *, mode: str = "poteto") -> str:
     merge_cfg = repo_cfg.merge if repo_cfg is not None else MergeConfig()
     required_checks = repo_cfg.checks.required if repo_cfg is not None else []
+    ready = (
+        "필수 검사가 통과하고 수락 기준의 증거를 확인하면"
+        if mode == PLAIN_MODE
+        else "필수 검사가 통과하고 독립 검증·리뷰가 끝나면"
+    )
     if merge_cfg.method == "queue":
         label_arg = shlex.quote(merge_cfg.label)
         rule = (
-            f"필수 검사가 통과하고 독립 검증·리뷰가 끝나면 gh pr edit <PR> --add-label {label_arg}로 머지 큐에 올린다. "
+            f"{ready} gh pr edit <PR> --add-label {label_arg}로 머지 큐에 올린다. "
             "gh pr merge는 쓰지 않는다. 큐가 라벨을 떼면(충돌·CI 실패) 원인을 고쳐 다시 올린다. 머지될 때까지 지켜본다."
         )
     elif merge_cfg.method == "direct":
         rule = (
-            "필수 검사가 통과하고 독립 검증·리뷰가 끝나면 "
+            f"{ready} "
             "gh pr merge <PR> --squash --match-head-commit <검증한 HEAD>로 머지한다."
         )
     else:
@@ -191,7 +199,7 @@ def build_poteto_prompt(
     safe_title = redact_secrets(issue.title)
     safe_body = redact_secrets(issue.body).strip()
     rules_template = load_poteto_rules_template(rules_path)
-    merge_rule = build_poteto_merge_rule(repo_cfg)
+    merge_rule = build_poteto_merge_rule(repo_cfg, mode=mode)
     rendered_rules = _render_poteto_rules(
         rules_template,
         issue_number=issue.number,
@@ -200,7 +208,7 @@ def build_poteto_prompt(
     )
     flow = [MATT_FLOW_PATH.read_text(encoding="utf-8").strip(), ""] if mode == MATT_MODE else []
     lines = [
-        MATT_HEADER if mode == MATT_MODE else "/poteto-mode",
+        SESSION_HEADERS.get(mode, "/poteto-mode"),
         "",
         f"저장소: {repo_slug}",
         f"이슈: #{issue.number} {safe_title}",
@@ -795,6 +803,13 @@ def _run_tick_locked(
                 except ConfigError as exc:
                     decisions.append(
                         TickDecision(ticket_id, "skip", str(exc), repo_path, issue.number, stage)
+                    )
+                    continue
+
+                kind_error = plain_kind_error(lead.mode, lint.issue.kind if lint.issue is not None else "")
+                if kind_error:
+                    decisions.append(
+                        TickDecision(ticket_id, "skip", kind_error, repo_path, issue.number, stage)
                     )
                     continue
 

@@ -170,7 +170,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_create.add_argument("--repo", required=True, help="저장소 경로 또는 owner/name")
     p_create.add_argument("--file", required=True, help="이슈 초안 마크다운 파일")
     p_create.add_argument("--title", help="이슈 제목(파일 첫 줄 '# 제목' 대신 지정)")
-    p_create.add_argument("--lead", choices=LEAD_LABEL_CHOICES, action="append", help="세션 리드 라벨(lead:<값>)을 함께 붙인다. 에이전트(claude, agy) 하나와 matt를 함께 줄 수 있다")
+    p_create.add_argument("--lead", choices=LEAD_LABEL_CHOICES, action="append", help="세션 리드 라벨(lead:<값>)을 함께 붙인다. 에이전트(claude, agy) 하나와 흐름(matt, plain) 하나를 함께 줄 수 있다")
     p_create.add_argument("--hold", action="store_true", help="h:ready 대신 h:followup을 붙여 사람이 h:ready를 붙일 때까지 baton이 받지 않게 한다")
     p_create.set_defaults(func=_cmd_issue_create)
 

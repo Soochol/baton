@@ -16,22 +16,23 @@ baton은 `/home/dev/code/baton/bin/baton`에 있는 CLI다. Hermes cron이 1분�
 | `h:human`, `h:needs-you` | 세션이 질문을 남기고 멈춤. 사람이 답한 뒤 `h:human`을 떼면 이어간다 |
 | `h:followup` | 세션이 남긴 후속 이슈. 사람이 `h:ready`를 붙이기 전에는 실행되지 않는다 |
 | `lead:claude`, `lead:agy` | 세션 에이전트. 없으면 저장소 `[lead] agent` |
-| `lead:matt` | 흐름을 Matt Pocock 스킬 세션으로. 없으면 저장소 `[lead] mode` |
+| `lead:matt`, `lead:plain` | 흐름. matt는 Matt Pocock 스킬 세션, plain은 방법론 없는 세션(종류 chore만). 없으면 저장소 `[lead] mode` |
 
 ## 리드 정하기
 
 대상 저장소 `baton.toml`의 `[lead] mode`가 `poteto`나 `matt`일 때만 정한다. `script`면 건너뛰고 `--lead`를 쓰지 않는다.
 
-고르는 것은 둘이다. 흐름: `poteto`(pstack 한 세션) 또는 `matt`(Matt Pocock 스킬 한 세션). 에이전트: `claude` 또는 `agy`.
+고르는 것은 둘이다. 흐름: `poteto`(pstack 한 세션), `plain`(방법론 스킬 없이 이슈와 규칙만 주는 세션, 독립 리뷰 없이 필수 검사와 수락 기준 증거로 머지), `matt`(Matt Pocock 스킬 한 세션). 에이전트: `claude` 또는 `agy`.
 
 리드 하나를 이유와 함께 제안하고, 사용자가 고른 값을 쓴다. 사용자가 고르지 않으면 등록하지 않는다.
 
 | 티켓 | 제안 | 이유 |
 |---|---|---|
-| 종류 chore이고 크기 S | poteto · `agy` | 판단이 적은 일이라 Claude 사용량을 아낀다 |
-| 종류 bug, 또는 수락 기준이 명령 출력으로 판정되는 크기 M 이하 | matt · `claude` | `diagnosing-bugs`의 재현 루프와 `tdd`가 수락 기준을 그대로 시험으로 만든다 |
+| 종류 chore | plain · `claude` | 판단이 적은 일이라 방법론 없이 바로 처리한다. baton은 chore가 아닌 이슈를 plain으로 받지 않는다 |
+| 종류 bug, 또는 수락 기준이 명령 출력으로 판정되는 크기 M 이하 | poteto · `claude` | pstack의 재현·검증·독립 리뷰를 거친다 |
 | 원인·범위가 넓은 일, 크기 L | poteto · `claude` | pstack의 조사·병렬 서브에이전트가 필요하다 |
-| 그 밖 | 저장소 `[lead]` | 저장소 기본값 |
+
+matt 흐름은 제안하지 않는다. 사용자가 직접 고를 때만 쓴다.
 
 ## 등록
 
@@ -39,7 +40,7 @@ baton은 `/home/dev/code/baton/bin/baton`에 있는 CLI다. Hermes cron이 1분�
 
 1. `baton issue lint <issue.md>`를 통과할 때까지 고친다. bug는 `## 재현` 절이 필수다. 절차를 모르면 "재현 전: 근거와 의심 조건", 필요 없으면 "재현 불필요: 이유"를 적는다. 재현 절차를 지어내지 않는다.
 2. 초안 전문과 제안 리드를 보여주고 등록 승인과 리드 선택을 받는다. 등록하면 `h:ready`가 붙어 baton이 바로 구현을 시작한다는 것, 대상 저장소가 `~/.config/baton/projects.toml`에 없으면 아무도 집어 가지 않는다는 것을 함께 알린다.
-3. 승인받으면 `baton issue create --repo <저장소 경로> --file <issue.md> --lead <claude|agy>`로 올린다. matt 흐름이면 `--lead matt`를 하나 더 붙인다. 저장소 기본값과 같은 값은 빼도 된다.
+3. 승인받으면 `baton issue create --repo <저장소 경로> --file <issue.md> --lead <claude|agy>`로 올린다. plain이나 matt 흐름이면 `--lead plain` 또는 `--lead matt`를 하나 더 붙인다. 저장소 기본값과 같은 값은 빼도 된다.
 4. 바로 실행하지 않고 사람이 나중에 정할 일이면 `--hold`를 붙인다. `h:ready` 대신 `h:followup`이 붙는다.
 5. 이슈 URL과 고른 흐름·에이전트를 보고한다.
 
@@ -53,8 +54,10 @@ baton은 `/home/dev/code/baton/bin/baton`에 있는 CLI다. Hermes cron이 1분�
 - 형식 검사 실패: `gh issue view <n> --json body --jq .body`를 파일로 받아 `baton issue lint`로 오류를 본다. 고친 본문은 `gh issue edit <n> --body-file <파일>`로 넣는다.
 - 저장소가 `~/.config/baton/projects.toml`에 없다.
 - 이슈 작성자가 저장소 주인이 아니다.
-- 동시 실행 상한(2)이 찼다.
+- 동시 실행 상한(20)이 찼다.
 - 에이전트 라벨이 둘이다(`lead:claude`와 `lead:agy`).
+- 흐름 라벨이 둘이다(`lead:matt`와 `lead:plain`).
+- `lead:plain`인데 종류가 chore가 아니다.
 
 ## 후속 이슈 실행
 

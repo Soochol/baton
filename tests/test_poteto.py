@@ -34,6 +34,8 @@ from tests.base import IsolatedTickTestCase
 from tests.test_harness import FakeResult, _hc_get_item, _hc_ls_item
 from tests.test_issue import VALID_FEATURE
 
+VALID_CHORE = VALID_FEATURE.replace("## 종류\nfeature", "## 종류\nchore")
+
 
 def _make_issue(
     number: int,
@@ -1953,7 +1955,7 @@ class LeadLabelTest(IsolatedTickTestCase):
         return decisions, runs
 
     def _launch_with_prompts(
-        self, baton_toml: str, labels: list[str]
+        self, baton_toml: str, labels: list[str], body: str = VALID_FEATURE
     ) -> tuple[list[object], list[list[str]], list[str]]:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1978,7 +1980,7 @@ class LeadLabelTest(IsolatedTickTestCase):
                     state = cmd[cmd.index("--state") + 1]
                     lbl = cmd[cmd.index("--label") + 1]
                     if state == "open" and lbl == "h:ready":
-                        return FakeResult(0, json.dumps([_make_issue(1, labels=labels)]))
+                        return FakeResult(0, json.dumps([_make_issue(1, labels=labels, body=body)]))
                     return FakeResult(0, "[]")
                 if cmd[:3] == ["gh", "issue", "edit"]:
                     return FakeResult(0, "")
@@ -2097,6 +2099,55 @@ class LeadLabelTest(IsolatedTickTestCase):
         self.assertEqual(_extract_flag_values(created[0], "--label"), ["h:ready", "lead:matt", "lead:agy"])
         self.assertFalse(bad.ok)
         self.assertIn("리드 라벨이 둘 이상", bad.errors[0])
+        self.assertEqual(len(created), 1)
+
+    def test_plain_label_launches_plain_prompt_for_chore(self) -> None:
+        decisions, runs, prompts = self._launch_with_prompts(
+            '[lead]\nmode = "poteto"\n', ["h:ready", "lead:plain"], body=VALID_CHORE
+        )
+        self.assertEqual([d.action for d in decisions], ["launch"])
+        self.assertIn("exec claude --model", runs[0][2])
+        self.assertTrue(prompts[0].startswith("이 이슈를 끝까지 처리한다."))
+        self.assertNotIn("/poteto-mode", prompts[0])
+        self.assertNotIn("Matt Pocock", prompts[0])
+        self.assertIn("필수 검사가 통과하고 수락 기준의 증거를 확인하면", prompts[0])
+        self.assertNotIn("독립 검증·리뷰", prompts[0])
+        self.assertIn("gh issue comment", prompts[0])
+
+    def test_plain_label_skips_non_chore_without_launching(self) -> None:
+        decisions, runs = self._launch_with_labels('[lead]\nmode = "poteto"\n', ["h:ready", "lead:plain"])
+        self.assertEqual([d.action for d in decisions], ["skip"])
+        self.assertIn("plain 흐름은 종류 chore만", decisions[0].reason)
+        self.assertEqual(runs, [])
+
+    def test_matt_and_plain_labels_skip_without_launching(self) -> None:
+        decisions, runs, _ = self._launch_with_prompts(
+            '[lead]\nmode = "poteto"\n', ["h:ready", "lead:matt", "lead:plain"], body=VALID_CHORE
+        )
+        self.assertEqual([d.action for d in decisions], ["skip"])
+        self.assertIn("흐름 라벨이 둘 이상", decisions[0].reason)
+        self.assertEqual(runs, [])
+
+    def test_issue_create_plain_accepts_chore_and_rejects_other_kinds(self) -> None:
+        created: list[list[str]] = []
+
+        def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+            if cmd[:3] == ["gh", "issue", "create"]:
+                created.append(cmd)
+                return FakeResult(0, "https://github.com/o/r/issues/10\n")
+            return FakeResult(1, "", f"unexpected: {cmd}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            chore = Path(tmp) / "chore.md"
+            chore.write_text(VALID_CHORE, encoding="utf-8")
+            feature = Path(tmp) / "feature.md"
+            feature.write_text(VALID_FEATURE, encoding="utf-8")
+            _, ok = create_issue_from_file(GitHubClient(runner=runner), "o/r", chore, lead=["plain", "claude"])
+            _, bad = create_issue_from_file(GitHubClient(runner=runner), "o/r", feature, lead=["plain"])
+        self.assertTrue(ok.ok)
+        self.assertEqual(_extract_flag_values(created[0], "--label"), ["h:ready", "lead:plain", "lead:claude"])
+        self.assertFalse(bad.ok)
+        self.assertIn("plain 흐름은 종류 chore만", bad.errors[0])
         self.assertEqual(len(created), 1)
 
     def test_issue_create_hold_uses_followup_instead_of_ready(self) -> None:
