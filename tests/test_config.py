@@ -155,32 +155,28 @@ timeout_minutes = 45
             self.assertEqual(default_cfg.lead.mode, "script")
             self.assertEqual(default_cfg.lead.agent, "claude")
             self.assertEqual(default_cfg.lead.model, "claude-opus-5-5")
-            self.assertEqual(default_cfg.lead.permission_mode, "acceptEdits")
 
             (repo / "baton.toml").write_text(
-                '[lead]\nmode = "poteto"\nmodel = "any-custom-model"\npermission_mode = "bypassPermissions"\n',
+                '[lead]\nmode = "poteto"\nmodel = "any-custom-model"\n',
                 encoding="utf-8",
             )
             poteto_cfg = load_repo_config(repo)
             self.assertEqual(poteto_cfg.lead.mode, "poteto")
             self.assertEqual(poteto_cfg.lead.agent, "claude")
             self.assertEqual(poteto_cfg.lead.model, "any-custom-model")
-            self.assertEqual(poteto_cfg.lead.permission_mode, "bypassPermissions")
 
             (repo / "baton.toml").write_text('[lead]\nmode = "poteto"\nagent = "agy"\n', encoding="utf-8")
             agy_default_cfg = load_repo_config(repo)
             self.assertEqual(agy_default_cfg.lead.agent, "agy")
             self.assertEqual(agy_default_cfg.lead.model, "gemini-4-neon-high")
-            self.assertEqual(agy_default_cfg.lead.permission_mode, "accept-edits")
 
-            for perm in ("accept-edits", "auto", "plan"):
-                (repo / "baton.toml").write_text(
-                    f'[lead]\nmode = "poteto"\nagent = "agy"\nmodel = "gemini-4-custom"\npermission_mode = "{perm}"\n',
-                    encoding="utf-8",
-                )
-                cfg = load_repo_config(repo)
-                self.assertEqual(cfg.lead.permission_mode, perm)
-                self.assertEqual(cfg.lead.model, "gemini-4-custom")
+            (repo / "baton.toml").write_text(
+                '[lead]\nmode = "poteto"\nagent = "agy"\nmodel = "gemini-4-custom"\n',
+                encoding="utf-8",
+            )
+            agy_custom_cfg = load_repo_config(repo)
+            self.assertEqual(agy_custom_cfg.lead.agent, "agy")
+            self.assertEqual(agy_custom_cfg.lead.model, "gemini-4-custom")
 
             (repo / "baton.toml").write_text('[lead]\nmode = "script"\n', encoding="utf-8")
             script_cfg = load_repo_config(repo)
@@ -195,38 +191,34 @@ timeout_minutes = 45
                 '[lead]\nagent = ""\n',
                 '[lead]\nagent = 123\n',
                 '[lead]\nmodel = ""\n',
-                '[lead]\npermission_mode = "  "\n',
-                '[lead]\nagent = "claude"\npermission_mode = "accept-edits"\n',
-                '[lead]\nagent = "claude"\npermission_mode = "invalid"\n',
-                '[lead]\nagent = "agy"\npermission_mode = "acceptEdits"\n',
-                '[lead]\nagent = "agy"\npermission_mode = "bypassPermissions"\n',
-                '[lead]\nagent = "agy"\npermission_mode = "invalid"\n',
             ):
                 (repo / "baton.toml").write_text(bad_toml, encoding="utf-8")
                 with self.assertRaises(ConfigError):
                     load_repo_config(repo)
 
-    def test_claude_permission_modes_match_cli(self) -> None:
+    def test_lead_deprecated_permission_mode_and_allow_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "sandbox"
             repo.mkdir()
 
-            for perm in ("acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"):
-                (repo / "baton.toml").write_text(
-                    f'[lead]\nmode = "poteto"\npermission_mode = "{perm}"\n',
-                    encoding="utf-8",
-                )
-                cfg = load_repo_config(repo)
-                self.assertEqual(cfg.lead.agent, "claude")
-                self.assertEqual(cfg.lead.permission_mode, perm)
-
-            for bad_toml in (
-                '[lead]\nmode = "poteto"\npermission_mode = "default"\n',
-                '[lead]\nmode = "poteto"\nagent = "claude"\npermission_mode = "default"\n',
-            ):
-                (repo / "baton.toml").write_text(bad_toml, encoding="utf-8")
-                with self.assertRaises(ConfigError):
+            cases = [
+                ('[lead]\nmode = "poteto"\npermission_mode = "acceptEdits"\n', "lead.permission_mode"),
+                ('[lead]\nmode = "script"\npermission_mode = "skip"\n', "lead.permission_mode"),
+                ('[lead]\nmode = "poteto"\nallow = ["gh", "git"]\n', "lead.allow"),
+                ('[lead]\nmode = "poteto"\nallow = []\n', "lead.allow"),
+                (
+                    '[lead]\nmode = "poteto"\nagent = "agy"\npermission_mode = "skip"\nallow = ["gh"]\n',
+                    "lead.permission_mode, lead.allow",
+                ),
+            ]
+            for toml_text, expected_key in cases:
+                (repo / "baton.toml").write_text(toml_text, encoding="utf-8")
+                with self.assertRaises(ConfigError) as ctx:
                     load_repo_config(repo)
+                msg = str(ctx.exception)
+                self.assertIn("더는 쓰지 않는 설정", msg)
+                self.assertIn(expected_key, msg)
+                self.assertIn("지워", msg)
 
     def test_merge_config_defaults_and_validation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

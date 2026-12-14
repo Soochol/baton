@@ -88,10 +88,7 @@ def _cmd_models(args: argparse.Namespace) -> int:
     repo_cfg = load_repo_config(Path(args.repo)) if args.repo else None
     resolved, warnings = resolve_models(models_cfg, repo_cfg)
     if repo_cfg is not None and repo_cfg.lead.mode == "poteto":
-        sys.stdout.write(
-            f"lead (poteto): {repo_cfg.lead.agent} / {repo_cfg.lead.model} "
-            f"(permission_mode={repo_cfg.lead.permission_mode})\n"
-        )
+        sys.stdout.write(f"lead (poteto): {repo_cfg.lead.agent} / {repo_cfg.lead.model}\n")
     for role, rm in resolved.items():
         sys.stdout.write(f"{role}: {rm.agent} / {rm.model}\n")
     for w in warnings:
@@ -100,7 +97,7 @@ def _cmd_models(args: argparse.Namespace) -> int:
 
 
 def _cmd_init(args: argparse.Namespace) -> int:
-    return run_init(args.repo_path, dry_run=args.dry_run, pr=args.pr)
+    return run_init(args.repo_path, dry_run=args.dry_run, pr=args.pr, no_trust=args.no_trust)
 
 
 def _build_step_lead(args: argparse.Namespace) -> TicketLead:
@@ -194,6 +191,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("repo_path", help="대상 git 저장소 경로")
     p_init.add_argument("--dry-run", action="store_true", help="변경 없이 실행 계획과 초안만 출력")
     p_init.add_argument("--pr", action="store_true", help="임시 worktree에서 baton/setup 브랜치로 커밋·push 후 PR 생성")
+    p_init.add_argument("--no-trust", action="store_true", help="Claude·agy 신뢰 폴더 등록 건너뛰기")
     p_init.set_defaults(func=_cmd_init)
 
     p_step = sub.add_parser("step", help="판단 모드로 티켓 진행·판단·조회")

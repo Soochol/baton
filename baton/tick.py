@@ -13,7 +13,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Iterator, Mapping, Sequence, TextIO
+from typing import Any, Callable, Iterator, Mapping, Sequence, TextIO
 
 from baton.config import (
     BATON_ROOT,
@@ -317,23 +317,27 @@ def _record_poteto_human_resumed(
 
 
 _POTETO_EXEC_SH: dict[str, str] = {
-    "claude": 'exec claude --model "$1" --permission-mode "$2" "$(cat "$3")"',
-    "agy": 'exec agy --model "$1" --mode "$2" -i "$(cat "$3")"',
+    "claude": 'm=$1; p=$(cat "$2"); exec claude --model "$m" --dangerously-skip-permissions "$p"',
+    "agy": 'm=$1; p=$(cat "$2"); exec agy --model "$m" --mode auto --dangerously-skip-permissions -i "$p"',
 }
 
 
-def build_poteto_command(agent: str, model: str, permission_mode: str, prompt_path: Path) -> list[str]:
+def build_poteto_command(
+    agent: str,
+    model: str,
+    prompt_path: Path,
+) -> list[str]:
     """Run claude or agy with prompt loaded from file via positional args to avoid shell quoting issues."""
     exec_script = _POTETO_EXEC_SH.get(agent)
     if exec_script is None:
         raise ConfigError(f"지원하지 않는 lead.agent입니다: {agent!r}")
+
     return [
         "sh",
         "-c",
         exec_script,
         "sh",
         model,
-        permission_mode,
         str(prompt_path),
     ]
 
@@ -348,7 +352,7 @@ def _launch_poteto_session(
     hc: HcClient,
     err: TextIO,
     handoffs_root: Path | None = None,
-    tab_rename_sleep_fn: Callable[[float], None] = time.sleep,
+    tab_rename_sleep_fn: Callable[[float], None] | None = None,
     resume: bool = False,
 ) -> str:
     ticket_id = f"{repo_slug}#{issue.number}"
@@ -366,7 +370,11 @@ def _launch_poteto_session(
     if space_id:
         labels["herdr.space"] = space_id
 
-    cmd = build_poteto_command(repo_cfg.lead.agent, repo_cfg.lead.model, repo_cfg.lead.permission_mode, prompt_path)
+    cmd = build_poteto_command(
+        repo_cfg.lead.agent,
+        repo_cfg.lead.model,
+        prompt_path,
+    )
     run_res = hc.run(
         cmd,
         name=term_name,
@@ -429,7 +437,7 @@ def run_tick(
     hc: HcClient | None = None,
     out: TextIO | None = None,
     err: TextIO | None = None,
-    tab_rename_sleep_fn: Callable[[float], None] = time.sleep,
+    tab_rename_sleep_fn: Callable[[float], None] | None = None,
 ) -> list[TickDecision]:
     out_stream = sys.stdout if out is None else out
     err_stream = sys.stderr if err is None else err
@@ -462,7 +470,7 @@ def _run_tick_locked(
     hc: HcClient | None = None,
     out: TextIO | None = None,
     err: TextIO | None = None,
-    tab_rename_sleep_fn: Callable[[float], None] = time.sleep,
+    tab_rename_sleep_fn: Callable[[float], None] | None = None,
 ) -> list[TickDecision]:
     out = sys.stdout if out is None else out
     err = sys.stderr if err is None else err

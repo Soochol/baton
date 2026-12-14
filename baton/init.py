@@ -18,6 +18,7 @@ from baton.config import (
     RepoConfig,
     VerifyStep,
     add_project_entry,
+    default_agy_settings_path,
     load_models_config,
     load_projects,
     load_repo_config,
@@ -265,37 +266,175 @@ def render_baton_toml(
     return "\n".join(lines)
 
 
-def default_agy_settings_path() -> Path:
-    cli_home = os.environ.get("ANTIGRAVITY_CLI_HOME", "").strip()
-    base = Path(cli_home).expanduser() if cli_home else (Path.home() / ".gemini" / "antigravity-cli")
-    return base / "settings.json"
+def default_claude_config_path() -> Path:
+    return Path.home() / ".claude.json"
 
 
-def check_agy_trust(repo_root: Path, settings_path: Path | None = None) -> tuple[str, str]:
-    path = settings_path or default_agy_settings_path()
+def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
+    """Write JSON to a same-directory temp file and atomically replace target."""
+    target_path = path.resolve()
+    payload = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    mode = target_path.stat().st_mode & 0o777
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target_path.name}.tmp.", dir=str(target_path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fp:
+            fp.write(payload)
+            fp.flush()
+            os.fsync(fp.fileno())
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, target_path)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _read_json_dict(path: Path) -> tuple[dict[str, Any] | None, str | None]:
     if not path.is_file():
-        return "주의", f"agy 신뢰 폴더 목록을 찾지 못했습니다 ({path})"
+        return None, "missing"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        return "주의", f"agy 설정 파일을 읽지 못했습니다 ({path}: {exc})"
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return None, str(exc)
+    if not isinstance(data, dict):
+        return None, "not_dict"
+    return data, None
 
-    if not isinstance(data, dict) or not isinstance(data.get("trustedWorkspaces"), list):
-        return "주의", f"agy 신뢰 폴더 목록(trustedWorkspaces)을 찾지 못했습니다 ({path})"
 
-    target = repo_root.resolve()
-    trusted = data["trustedWorkspaces"]
+def _find_claude_project_key(projects: dict[str, Any], target: Path) -> str | None:
+    target_str = str(target)
+    if target_str in projects:
+        return target_str
+    for key in projects:
+        if not isinstance(key, str) or not key.strip():
+            continue
+        try:
+            if Path(key).expanduser().resolve() == target:
+                return key
+        except OSError:
+            continue
+    return None
+
+
+def _is_agy_workspace_trusted(trusted: Sequence[Any], target: Path) -> bool:
     for item in trusted:
         if not isinstance(item, str) or not item.strip():
             continue
         try:
             if Path(item).expanduser().resolve() == target:
-                return "확인", f"agy 신뢰 폴더에 등록되어 있습니다 ({target})"
+                return True
         except OSError:
             if item.strip() == str(target):
-                return "확인", f"agy 신뢰 폴더에 등록되어 있습니다 ({target})"
+                return True
+    return False
 
-    return "주의", "처음 한 번 agy를 이 폴더에서 띄워 신뢰를 눌러야 한다"
+
+def ensure_claude_trust(
+    repo_root: Path,
+    config_path: Path | None = None,
+    *,
+    dry_run: bool = False,
+) -> tuple[str, str]:
+    """Ensure repo_root is trusted in Claude ~/.claude.json without clobbering other keys."""
+    path = config_path or default_claude_config_path()
+    guide = "탭에서 한 번 승인하세요"
+    data, err = _read_json_dict(path)
+    if err == "missing":
+        return "주의", f"Claude 설정 파일을 찾지 못했습니다 ({path}) — {guide}"
+    if err == "not_dict":
+        return "주의", f"Claude 설정 파일 형식이 예상과 다릅니다 ({path}) — {guide}"
+    if err is not None:
+        return "주의", f"Claude 설정 파일을 읽지 못했습니다 ({path}: {err}) — {guide}"
+
+    assert data is not None
+    projects = data.get("projects")
+    if not isinstance(projects, dict):
+        return "주의", f"Claude 설정 파일 형식이 예상과 다릅니다 ({path}) — {guide}"
+
+    target = repo_root.resolve()
+    matched_key = _find_claude_project_key(projects, target)
+    if matched_key is not None:
+        entry = projects[matched_key]
+        if not isinstance(entry, dict):
+            return "주의", f"Claude 설정 파일 형식이 예상과 다릅니다 ({path}) — {guide}"
+        if entry.get("hasTrustDialogAccepted") is True:
+            return "확인", f"Claude 이미 신뢰됨 ({target})"
+        entry_key = matched_key
+        updated_entry = dict(entry)
+        updated_entry["hasTrustDialogAccepted"] = True
+    else:
+        entry_key = str(target)
+        updated_entry = {"hasTrustDialogAccepted": True}
+
+    if dry_run:
+        return "만듦", f"[dry-run] Claude 신뢰 폴더 등록 예정 ({target} -> {path})"
+
+    updated_projects = dict(projects)
+    updated_projects[entry_key] = updated_entry
+    updated_data = dict(data)
+    updated_data["projects"] = updated_projects
+
+    try:
+        _atomic_write_json(path, updated_data)
+        verified, verify_err = _read_json_dict(path)
+        if verify_err is not None or verified is None:
+            raise ValueError(verify_err or "재확인 실패")
+        verified_projects = verified.get("projects")
+        verified_entry = verified_projects.get(entry_key) if isinstance(verified_projects, dict) else None
+        if not isinstance(verified_entry, dict) or verified_entry.get("hasTrustDialogAccepted") is not True:
+            raise ValueError("hasTrustDialogAccepted=true 확인 실패")
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        return "주의", f"Claude 신뢰 폴더 등록 실패 ({path}: {exc}) — {guide}"
+
+    return "만듦", f"Claude 신뢰 폴더 등록 ({target})"
+
+
+def ensure_agy_trust(
+    repo_root: Path,
+    settings_path: Path | None = None,
+    *,
+    dry_run: bool = False,
+) -> tuple[str, str]:
+    """Ensure repo_root is listed in agy settings.json trustedWorkspaces."""
+    path = settings_path or default_agy_settings_path()
+    data, err = _read_json_dict(path)
+    if err == "missing":
+        return "주의", f"agy 신뢰 폴더 목록을 찾지 못했습니다 ({path})"
+    if err == "not_dict":
+        return "주의", f"agy 신뢰 폴더 목록(trustedWorkspaces)을 찾지 못했습니다 ({path})"
+    if err is not None:
+        return "주의", f"agy 설정 파일을 읽지 못했습니다 ({path}: {err})"
+
+    assert data is not None
+    trusted = data.get("trustedWorkspaces")
+    if not isinstance(trusted, list):
+        return "주의", f"agy 신뢰 폴더 목록(trustedWorkspaces)을 찾지 못했습니다 ({path})"
+
+    target = repo_root.resolve()
+    if _is_agy_workspace_trusted(trusted, target):
+        return "확인", f"agy 이미 신뢰됨 ({target})"
+
+    if dry_run:
+        return "만듦", f"[dry-run] agy 신뢰 폴더 등록 예정 ({target} -> {path})"
+
+    updated_data = dict(data)
+    updated_data["trustedWorkspaces"] = [*trusted, str(target)]
+
+    try:
+        _atomic_write_json(path, updated_data)
+        verified, verify_err = _read_json_dict(path)
+        if verify_err is not None or verified is None:
+            raise ValueError(verify_err or "재확인 실패")
+        verified_trusted = verified.get("trustedWorkspaces")
+        if not isinstance(verified_trusted, list) or not _is_agy_workspace_trusted(verified_trusted, target):
+            raise ValueError("trustedWorkspaces 등록 확인 실패")
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        return "주의", f"agy 신뢰 폴더 등록 실패 ({path}: {exc})"
+
+    return "만듦", f"agy 신뢰 폴더 등록 ({target})"
 
 
 def _build_setup_pr_body(
@@ -414,8 +553,10 @@ def run_init(
     *,
     dry_run: bool = False,
     pr: bool = False,
+    no_trust: bool = False,
     models_path: Path | None = None,
     projects_path: Path | None = None,
+    claude_config_path: Path | None = None,
     agy_settings_path: Path | None = None,
     gh: GitHubClient | None = None,
     git: GitClient | None = None,
@@ -637,8 +778,13 @@ def run_init(
                     out.write(f"주의: Herdr space '{space_name}' 생성 실패 ({create_err})\n")
 
     # 9. 에이전트 신뢰
-    trust_status, trust_msg = check_agy_trust(repo_root, agy_settings_path)
-    out.write(f"{trust_status}: {trust_msg}\n")
+    if no_trust:
+        out.write("건너뜀: Claude·agy 신뢰 폴더 등록 생략 (--no-trust)\n")
+    else:
+        claude_status, claude_msg = ensure_claude_trust(repo_root, claude_config_path, dry_run=dry_run)
+        out.write(f"{claude_status}: {claude_msg}\n")
+        agy_status, agy_msg = ensure_agy_trust(repo_root, agy_settings_path, dry_run=dry_run)
+        out.write(f"{agy_status}: {agy_msg}\n")
 
     # 10. 미리보기
     preview_cfg = replace(effective_cfg, herdr_space=None) if pending_herdr_space else effective_cfg
