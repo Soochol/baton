@@ -27,6 +27,9 @@ bin/baton issue create --repo <경로> --file <파일>
 bin/baton labels ensure --repo <경로>
 bin/baton tick [--dry-run]
 bin/baton lead <owner/name>#<번호>
+bin/baton step run <owner/name>#<번호> [--max-minutes N]
+bin/baton step decide <owner/name>#<번호> <선택> [--note TEXT | --note-file PATH]
+bin/baton step status <owner/name>#<번호>
 bin/baton status
 bin/baton models [--repo <경로>]
 ```
@@ -48,6 +51,14 @@ bin/baton models [--repo <경로>]
 
 - `--dry-run`: 1~3, 9는 그대로 확인하고 4~8은 변경 없이 예정 작업과 초안 전체만 출력합니다.
 - `--pr`: `baton.toml`을 새로 쓸 때 기본 브랜치 기반 임시 worktree에서 `baton/setup` 브랜치로 커밋·push 후 PR을 엽니다(기존 checkout은 건드리지 않습니다).
+
+### `baton step`
+
+티켓을 판단 모드로 진행하고 멈춘 지점의 판단을 기록·조회합니다.
+
+- `baton step run <owner/name>#<번호> [--max-minutes N]`: `h:ship-wait`에 들어가거나 판단이 필요할 때까지 진행합니다. 판단이 필요하면 `h:human` 대신 handoff 폴더에 `decision-<n>.json`을 남기고 멈춥니다(종료 코드: `0` ship-wait, `10` 판단 필요, `11` 시간 초과, `2` 오류).
+- `baton step decide <owner/name>#<번호> <선택> [--note TEXT | --note-file PATH]`: 열린 판단 요청에 대해 `send-back`, `retry-checks`, `dismiss-review`, `restart-worker`, `ask-human` 중 하나를 실행하고 `decision-<n>.json`과 이력에 기록합니다(티켓당 판단 상한 3회, 초과 시 `h:human` 전환).
+- `baton step status <owner/name>#<번호>`: 현재 단계·라벨, PR 번호·HEAD 앞 8자, 최근 이력 2개, 열린 판단 요청, 판단 수/상한을 5줄 이내로 출력합니다.
 
 ## `baton.toml` 설정
 

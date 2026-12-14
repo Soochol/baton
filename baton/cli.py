@@ -10,6 +10,7 @@ from baton.github import ExternalCommandError, GitHubClient
 from baton.init import run_init
 from baton.issue import create_issue_from_file, lint_issue, resolve_repo_target
 from baton.lead import TicketLead
+from baton.statusboard import redact_secrets
 from baton.tick import collect_status, run_tick
 
 
@@ -97,6 +98,50 @@ def _cmd_init(args: argparse.Namespace) -> int:
     return run_init(args.repo_path, dry_run=args.dry_run, pr=args.pr)
 
 
+def _build_step_lead(args: argparse.Namespace) -> TicketLead:
+    repo_path = Path(args.repo_path).expanduser() if args.repo_path else None
+    projects_path = Path(args.projects).expanduser() if args.projects else None
+    return TicketLead(args.ticket, repo_path=repo_path, projects_path=projects_path)
+
+
+def _step_error_line(exc: Exception) -> str:
+    return " ".join(redact_secrets(str(exc)).splitlines()).strip()
+
+
+def _cmd_step_run(args: argparse.Namespace) -> int:
+    try:
+        lead = _build_step_lead(args)
+        return lead.step_run(max_minutes=args.max_minutes)
+    except (ConfigError, ExternalCommandError, ValueError) as exc:
+        sys.stdout.write(f"결과: 오류: {_step_error_line(exc)}\n")
+        return 2
+
+
+def _cmd_step_decide(args: argparse.Namespace) -> int:
+    note = args.note or ""
+    if args.note_file:
+        note_path = Path(args.note_file).expanduser()
+        if not note_path.exists():
+            sys.stdout.write(f"거부: note 파일을 찾을 수 없습니다: {note_path}\n")
+            return 1
+        note = note_path.read_text(encoding="utf-8")
+    try:
+        lead = _build_step_lead(args)
+        return lead.step_decide(args.choice, note=note)
+    except (ConfigError, ExternalCommandError, ValueError) as exc:
+        sys.stdout.write(f"거부: {_step_error_line(exc)}\n")
+        return 1
+
+
+def _cmd_step_status(args: argparse.Namespace) -> int:
+    try:
+        lead = _build_step_lead(args)
+        return lead.step_status()
+    except (ConfigError, ExternalCommandError, ValueError) as exc:
+        sys.stdout.write(f"오류: {_step_error_line(exc)}\n")
+        return 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="baton", description="에이전트 하네스 CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -145,6 +190,35 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--dry-run", action="store_true", help="변경 없이 실행 계획과 초안만 출력")
     p_init.add_argument("--pr", action="store_true", help="임시 worktree에서 baton/setup 브랜치로 커밋·push 후 PR 생성")
     p_init.set_defaults(func=_cmd_init)
+
+    p_step = sub.add_parser("step", help="판단 모드로 티켓 진행·판단·조회")
+    step_sub = p_step.add_subparsers(dest="step_command", required=True)
+
+    p_step_run = step_sub.add_parser("run", help="판단 모드로 다음 멈춤 지점까지 진행")
+    p_step_run.add_argument("ticket", help="티켓 식별자 (<owner/name>#<번호>)")
+    p_step_run.add_argument("--max-minutes", type=float, default=None, help="최대 대기 시간(분)")
+    p_step_run.add_argument("--repo-path", help="로컬 저장소 경로(선택)")
+    p_step_run.add_argument("--projects", help="projects.toml 경로(선택)")
+    p_step_run.set_defaults(func=_cmd_step_run)
+
+    p_step_decide = step_sub.add_parser("decide", help="열린 판단 요청에 대해 결정 실행")
+    p_step_decide.add_argument("ticket", help="티켓 식별자 (<owner/name>#<번호>)")
+    p_step_decide.add_argument(
+        "choice",
+        help="선택 (send-back, retry-checks, dismiss-review, restart-worker, ask-human)",
+    )
+    note_group = p_step_decide.add_mutually_exclusive_group()
+    note_group.add_argument("--note", default="", help="판단 사유 또는 지시문")
+    note_group.add_argument("--note-file", help="판단 사유 또는 지시문이 담긴 파일 경로")
+    p_step_decide.add_argument("--repo-path", help="로컬 저장소 경로(선택)")
+    p_step_decide.add_argument("--projects", help="projects.toml 경로(선택)")
+    p_step_decide.set_defaults(func=_cmd_step_decide)
+
+    p_step_status = step_sub.add_parser("status", help="티켓의 현재 단계·판단 상태 요약")
+    p_step_status.add_argument("ticket", help="티켓 식별자 (<owner/name>#<번호>)")
+    p_step_status.add_argument("--repo-path", help="로컬 저장소 경로(선택)")
+    p_step_status.add_argument("--projects", help="projects.toml 경로(선택)")
+    p_step_status.set_defaults(func=_cmd_step_status)
 
     return parser
 

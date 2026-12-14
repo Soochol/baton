@@ -8,6 +8,7 @@ from baton.flow import (
     ChecksArtifact,
     CompleteMerged,
     CreateWorktree,
+    DecisionPlan,
     EnterShipWait,
     EscalateHuman,
     ImplArtifact,
@@ -23,6 +24,7 @@ from baton.flow import (
     Wait,
     WorkerState,
     next_action,
+    plan_decision,
 )
 
 
@@ -565,6 +567,290 @@ class FlowTest(unittest.TestCase):
                 ),
             ),
             ChangeStage(next_stage="h:review"),
+        )
+
+    def test_decision_mode_worker_blocked_escalates_immediately(self) -> None:
+        for stage, state_kw in (
+            ("h:impl", {"impl_worker": WorkerState(exists=True, live=True, status="blocked")}),
+            ("h:verify", {"verify_worker": WorkerState(exists=True, live=True, status="blocked")}),
+            ("h:review", {"review_worker": WorkerState(exists=True, live=True, status="error")}),
+        ):
+            ticket = TicketView(12, [stage])
+            script_act = next_action(ticket, RunState(worktree_exists=True, decision_mode=False, **state_kw))
+            self.assertIsInstance(script_act, Wait)
+            assert isinstance(script_act, Wait)
+            self.assertEqual(script_act.lead_status, "blocked")
+
+            dec_act = next_action(ticket, RunState(worktree_exists=True, decision_mode=True, **state_kw))
+            self.assertIsInstance(dec_act, EscalateHuman)
+            assert isinstance(dec_act, EscalateHuman)
+            self.assertEqual(dec_act.kind, "worker_blocked")
+
+    def test_escalate_human_kinds_cover_all_reasons(self) -> None:
+        sha = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+        cases: list[tuple[TicketView, RunState, str]] = [
+            (TicketView(1, ["h:impl", "h:verify"]), RunState(), "invalid_stage"),
+            (TicketView(1, []), RunState(), "invalid_stage"),
+            (TicketView(1, ["h:ship-wait"], pr_state="CLOSED"), RunState(), "pr_closed"),
+            (
+                TicketView(1, ["h:ship-wait"], pr_state="OPEN", pr_mergeable="CONFLICTING"),
+                RunState(base_updates=2),
+                "base_update_failed",
+            ),
+            (
+                TicketView(1, ["h:impl"]),
+                RunState(worktree_exists=True, stage_elapsed_seconds=90 * 60 + 1),
+                "stage_timeout",
+            ),
+            (
+                TicketView(1, ["h:impl"]),
+                RunState(
+                    worktree_exists=True,
+                    impl_worker=WorkerState(exists=True, live=False, turn=1, sent_turn=1),
+                    nudge_count=1,
+                    in_update_base=True,
+                    base_updates=1,
+                ),
+                "base_update_failed",
+            ),
+            (
+                TicketView(1, ["h:impl"]),
+                RunState(
+                    worktree_exists=True,
+                    worktree_dirty=True,
+                    impl_worker=WorkerState(exists=True, live=False, turn=1, sent_turn=1),
+                    nudge_count=1,
+                ),
+                "worker_stalled",
+            ),
+            (
+                TicketView(1, ["h:verify"]),
+                RunState(
+                    worktree_exists=True,
+                    worktree_head=sha,
+                    verify_artifact=VerifyArtifact(head=sha, passed=False, failed_command="pytest"),
+                    verify_bounces=2,
+                ),
+                "send_back_limit",
+            ),
+            (
+                TicketView(1, ["h:verify"]),
+                RunState(
+                    worktree_exists=True,
+                    worktree_head=sha,
+                    verify_artifact=VerifyArtifact(head=sha, passed=True),
+                    checks_required=True,
+                    checks_artifact=ChecksArtifact(head=sha, passed=False, failed=["ci"]),
+                    verify_bounces=2,
+                ),
+                "checks_failed_limit",
+            ),
+            (
+                TicketView(1, ["h:verify"]),
+                RunState(
+                    worktree_exists=True,
+                    worktree_head=sha,
+                    verify_artifact=VerifyArtifact(head=sha, passed=True),
+                    checks_required=True,
+                    checks_timeout_seconds=1800,
+                    checks_elapsed_seconds=1801,
+                ),
+                "checks_timeout",
+            ),
+            (
+                TicketView(1, ["h:review"]),
+                RunState(
+                    worktree_exists=True,
+                    worktree_head=sha,
+                    review_artifact=ReviewArtifact(
+                        findings=[ReviewFinding(severity="high", file="a.py", summary="bug")],
+                        head=sha,
+                    ),
+                    review_bounces=1,
+                ),
+                "review_high_limit",
+            ),
+            (
+                TicketView(1, ["h:review"]),
+                RunState(
+                    worktree_exists=True,
+                    worktree_head=sha,
+                    review_worker=WorkerState(exists=True, live=False, turn=1, sent_turn=1),
+                    review_nudge_count=1,
+                ),
+                "worker_stalled",
+            ),
+        ]
+        for ticket, state, expected_kind in cases:
+            act = next_action(ticket, state)
+            self.assertIsInstance(act, EscalateHuman, f"expected EscalateHuman for {expected_kind}")
+            assert isinstance(act, EscalateHuman)
+            self.assertEqual(act.kind, expected_kind)
+
+    def test_plan_decision_rules(self) -> None:
+        sha = "aaa111122223333"
+        # Unknown choice & missing open decision
+        self.assertFalse(plan_decision(TicketView(1, ["h:impl"]), RunState(), "bogus").accepted)
+        self.assertFalse(
+            plan_decision(TicketView(1, ["h:impl"]), RunState(), "send-back", has_open_decision=False).accepted
+        )
+
+        # dismiss-review: only valid in h:review with high findings
+        self.assertFalse(plan_decision(TicketView(1, ["h:impl"]), RunState(), "dismiss-review").accepted)
+        self.assertFalse(
+            plan_decision(
+                TicketView(1, ["h:review"]),
+                RunState(worktree_head=sha, review_artifact=ReviewArtifact(findings=[], head=sha)),
+                "dismiss-review",
+            ).accepted
+        )
+        dismiss_ok = plan_decision(
+            TicketView(1, ["h:review"]),
+            RunState(
+                worktree_head=sha,
+                review_artifact=ReviewArtifact(
+                    findings=[ReviewFinding("high", "a.py", "bug")],
+                    head=sha,
+                ),
+            ),
+            "dismiss-review",
+        )
+        self.assertEqual(
+            dismiss_ok,
+            DecisionPlan(accepted=True, choice="dismiss-review", effect="dismiss_review", next_stage="h:ship-wait"),
+        )
+
+        # retry-checks: only valid in h:verify with checks_required & passed local verify & checks not passed
+        self.assertFalse(plan_decision(TicketView(1, ["h:impl"]), RunState(), "retry-checks").accepted)
+        self.assertFalse(
+            plan_decision(
+                TicketView(1, ["h:verify"]),
+                RunState(worktree_head=sha, checks_required=False),
+                "retry-checks",
+            ).accepted
+        )
+        self.assertFalse(
+            plan_decision(
+                TicketView(1, ["h:verify"]),
+                RunState(
+                    worktree_head=sha,
+                    checks_required=True,
+                    verify_artifact=VerifyArtifact(head=sha, passed=False),
+                ),
+                "retry-checks",
+            ).accepted
+        )
+        retry_ok = plan_decision(
+            TicketView(1, ["h:verify"]),
+            RunState(
+                worktree_head=sha,
+                checks_required=True,
+                verify_artifact=VerifyArtifact(head=sha, passed=True),
+                checks_artifact=ChecksArtifact(head=sha, passed=False, failed=["ci"]),
+            ),
+            "retry-checks",
+        )
+        self.assertEqual(retry_ok, DecisionPlan(accepted=True, choice="retry-checks", effect="retry_checks"))
+
+        # restart-worker: valid in h:impl, h:review, h:verify(with worker), rejected in h:ship-wait
+        self.assertEqual(
+            plan_decision(TicketView(1, ["h:impl"]), RunState(), "restart-worker"),
+            DecisionPlan(accepted=True, choice="restart-worker", effect="restart_worker", role="implementer"),
+        )
+        self.assertEqual(
+            plan_decision(TicketView(1, ["h:review"]), RunState(), "restart-worker"),
+            DecisionPlan(accepted=True, choice="restart-worker", effect="restart_worker", role="reviewer"),
+        )
+        self.assertFalse(plan_decision(TicketView(1, ["h:ship-wait"]), RunState(), "restart-worker").accepted)
+        self.assertFalse(plan_decision(TicketView(1, ["h:verify"]), RunState(), "restart-worker").accepted)
+        self.assertTrue(
+            plan_decision(
+                TicketView(1, ["h:verify"]),
+                RunState(),
+                "restart-worker",
+                decision_kind="worker_blocked",
+            ).accepted
+        )
+
+        # send-back: valid in h:impl, h:verify, h:review(with review JSON), h:ship-wait(CONFLICTING)
+        self.assertEqual(
+            plan_decision(TicketView(1, ["h:impl"]), RunState(), "send-back"),
+            DecisionPlan(
+                accepted=True,
+                choice="send-back",
+                effect="send_back",
+                role="implementer",
+                next_stage="h:impl",
+                send_kind="send_back",
+                archive_impl=True,
+            ),
+        )
+        self.assertFalse(plan_decision(TicketView(1, ["h:review"]), RunState(worktree_head=sha), "send-back").accepted)
+        self.assertFalse(
+            plan_decision(
+                TicketView(1, ["h:review"]),
+                RunState(worktree_head=sha, review_artifact=ReviewArtifact(findings=[], head="other")),
+                "send-back",
+            ).accepted
+        )
+        self.assertEqual(
+            plan_decision(
+                TicketView(1, ["h:review"]),
+                RunState(
+                    worktree_head=sha,
+                    review_artifact=ReviewArtifact(
+                        findings=[ReviewFinding("high", "a.py", "bug")],
+                        head=sha,
+                    ),
+                ),
+                "send-back",
+            ),
+            DecisionPlan(
+                accepted=True,
+                choice="send-back",
+                effect="send_back",
+                role="implementer",
+                next_stage="h:impl",
+                send_kind="review_findings",
+                archive_impl=True,
+            ),
+        )
+        self.assertEqual(
+            plan_decision(
+                TicketView(1, ["h:verify"]),
+                RunState(worktree_head=sha, checks_artifact=ChecksArtifact(head=sha, passed=False, failed=["ci"])),
+                "send-back",
+                decision_kind="checks_failed_limit",
+            ),
+            DecisionPlan(
+                accepted=True,
+                choice="send-back",
+                effect="send_back",
+                role="implementer",
+                next_stage="h:impl",
+                send_kind="checks_failed",
+                archive_impl=True,
+            ),
+        )
+        self.assertFalse(plan_decision(TicketView(1, ["h:ready"]), RunState(), "send-back").accepted)
+        self.assertFalse(
+            plan_decision(TicketView(1, ["h:ship-wait"], pr_state="CLOSED"), RunState(), "send-back").accepted
+        )
+        self.assertTrue(
+            plan_decision(
+                TicketView(1, ["h:ship-wait"], pr_state="OPEN", pr_mergeable="CONFLICTING"),
+                RunState(),
+                "send-back",
+            ).accepted
+        )
+
+        # ask-human: valid when h:human absent
+        self.assertEqual(
+            plan_decision(TicketView(1, ["h:impl"]), RunState(), "ask-human"),
+            DecisionPlan(accepted=True, choice="ask-human", effect="ask_human"),
+        )
+        self.assertFalse(
+            plan_decision(TicketView(1, ["h:impl", "h:human"]), RunState(), "ask-human").accepted
         )
 
 

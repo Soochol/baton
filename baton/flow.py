@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 STAGE_LABELS = ("h:ready", "h:impl", "h:verify", "h:review", "h:ship-wait", "h:merged")
 ACTIVE_STAGES = ("h:impl", "h:verify", "h:review")
 AUX_LABELS = ("h:needs-you", "h:human", "h:followup")
+DECISION_LIMIT = 3
+DECISION_CHOICES = ("send-back", "retry-checks", "dismiss-review", "restart-worker", "ask-human")
 
 STAGE_TIMEOUTS_SECONDS: dict[str, int] = {
     "h:impl": 90 * 60,
@@ -113,6 +115,7 @@ class RunState:
     checks_timeout_seconds: int = 30 * 60
     checks_elapsed_seconds: float = 0.0
     stage_elapsed_seconds: float = 0.0
+    decision_mode: bool = False
 
 
 @dataclass(frozen=True)
@@ -166,6 +169,7 @@ class ChangeStage(Action):
 @dataclass(frozen=True)
 class EscalateHuman(Action):
     reason: str
+    kind: str = field(default="", compare=False)
 
 
 @dataclass(frozen=True)
@@ -208,7 +212,7 @@ def next_action(ticket: TicketView, state: RunState) -> Action:
 
     stages = all_stages(ticket.labels)
     if len(stages) > 1:
-        return EscalateHuman(reason=f"단계 라벨이 여러 개 붙어 있습니다: {', '.join(stages)}")
+        return EscalateHuman(reason=f"단계 라벨이 여러 개 붙어 있습니다: {', '.join(stages)}", kind="invalid_stage")
 
     stage = stages[0] if stages else None
     if stage == "h:merged":
@@ -218,7 +222,7 @@ def next_action(ticket: TicketView, state: RunState) -> Action:
         if ticket.pr_state == "MERGED":
             return CompleteMerged(pr_url=ticket.pr_url, merge_commit=ticket.pr_merge_commit or "")
         if ticket.pr_state == "CLOSED":
-            return EscalateHuman(reason="PR이 머지 없이 닫혔습니다")
+            return EscalateHuman(reason="PR이 머지 없이 닫혔습니다", kind="pr_closed")
         if ticket.pr_mergeable == "CONFLICTING":
             if state.base_updates < 2:
                 return SendToWorker(
@@ -227,11 +231,11 @@ def next_action(ticket: TicketView, state: RunState) -> Action:
                     next_stage="h:impl",
                     archive_impl=True,
                 )
-            return EscalateHuman(reason="기본 브랜치와 충돌합니다")
+            return EscalateHuman(reason="기본 브랜치와 충돌합니다", kind="base_update_failed")
         return Wait(lead_status="blocked", reason="h:ship-wait 머지 대기 중")
 
     if stage is None:
-        return EscalateHuman(reason="단계 라벨이 없습니다")
+        return EscalateHuman(reason="단계 라벨이 없습니다", kind="invalid_stage")
 
     if stage == "h:ready":
         if not state.worktree_exists:
@@ -242,12 +246,14 @@ def next_action(ticket: TicketView, state: RunState) -> Action:
         limit = STAGE_TIMEOUTS_SECONDS["h:impl"]
         if _blocked_or_error(state.impl_worker):
             if state.stage_elapsed_seconds > limit:
-                return EscalateHuman(reason="구현 시간 상한(90분) 초과")
+                return EscalateHuman(reason="구현 시간 상한(90분) 초과", kind="stage_timeout")
+            if state.decision_mode:
+                return EscalateHuman(reason=f"구현자 상태: {state.impl_worker.status}", kind="worker_blocked")
             return Wait(lead_status="blocked", reason=f"구현자 상태: {state.impl_worker.status}")
 
         if state.impl_worker.live and state.impl_worker.status == "working":
             if state.stage_elapsed_seconds > limit:
-                return EscalateHuman(reason="구현 시간 상한(90분) 초과")
+                return EscalateHuman(reason="구현 시간 상한(90분) 초과", kind="stage_timeout")
             return Wait(lead_status="working", reason="구현자 작업 중")
 
         impl_matches_head = (
@@ -266,7 +272,7 @@ def next_action(ticket: TicketView, state: RunState) -> Action:
             )
 
         if state.stage_elapsed_seconds > limit:
-            return EscalateHuman(reason="구현 시간 상한(90분) 초과")
+            return EscalateHuman(reason="구현 시간 상한(90분) 초과", kind="stage_timeout")
 
         if not state.impl_worker.exists:
             return LaunchWorker(role="implementer")
@@ -284,10 +290,19 @@ def next_action(ticket: TicketView, state: RunState) -> Action:
                     next_stage="h:impl",
                     archive_impl=True,
                 )
-            return EscalateHuman(reason="기본 브랜치 반영 2회 연속 실패 (구현자 머지 커밋 미완료)")
+            return EscalateHuman(
+                reason="기본 브랜치 반영 2회 연속 실패 (구현자 머지 커밋 미완료)",
+                kind="base_update_failed",
+            )
         if state.worktree_dirty:
-            return EscalateHuman(reason="worktree에 커밋하지 않은 변경이 남아 있습니다 (재촉 1회 후 재발)")
-        return EscalateHuman(reason="구현자가 impl.json 없이 멈춤 (재촉 1회 후 재발)")
+            return EscalateHuman(
+                reason="worktree에 커밋하지 않은 변경이 남아 있습니다 (재촉 1회 후 재발)",
+                kind="worker_stalled",
+            )
+        return EscalateHuman(
+            reason="구현자가 impl.json 없이 멈춤 (재촉 1회 후 재발)",
+            kind="worker_stalled",
+        )
 
     if stage == "h:verify":
         limit = state.verify_timeout_seconds
@@ -295,7 +310,9 @@ def next_action(ticket: TicketView, state: RunState) -> Action:
         verify_timeout_minutes = max(1, limit // 60)
         if _blocked_or_error(state.verify_worker):
             if verify_elapsed > limit:
-                return EscalateHuman(reason=f"검증 시간 상한({verify_timeout_minutes}분) 초과")
+                return EscalateHuman(reason=f"검증 시간 상한({verify_timeout_minutes}분) 초과", kind="stage_timeout")
+            if state.decision_mode:
+                return EscalateHuman(reason=f"검증 상태: {state.verify_worker.status}", kind="worker_blocked")
             return Wait(lead_status="blocked", reason=f"검증 상태: {state.verify_worker.status}")
 
         if state.verify_artifact is not None and sha_matches(state.verify_artifact.head, state.worktree_head):
@@ -311,7 +328,8 @@ def next_action(ticket: TicketView, state: RunState) -> Action:
                         return ChangeStage(next_stage="h:review")
                     if state.checks_artifact.timed_out or state.checks_elapsed_seconds > state.checks_timeout_seconds:
                         return EscalateHuman(
-                            reason=f"GitHub 검사 시간 상한({max(1, state.checks_timeout_seconds // 60)}분) 초과"
+                            reason=f"GitHub 검사 시간 상한({max(1, state.checks_timeout_seconds // 60)}분) 초과",
+                            kind="checks_timeout",
                         )
                     failed_names = ", ".join(state.checks_artifact.failed) if state.checks_artifact.failed else "checks"
                     if state.in_update_base:
@@ -322,7 +340,10 @@ def next_action(ticket: TicketView, state: RunState) -> Action:
                                 next_stage="h:impl",
                                 archive_impl=True,
                             )
-                        return EscalateHuman(reason=f"기본 브랜치 반영 GitHub 검사 2회 연속 실패 ({failed_names})")
+                        return EscalateHuman(
+                            reason=f"기본 브랜치 반영 GitHub 검사 2회 연속 실패 ({failed_names})",
+                            kind="base_update_failed",
+                        )
                     if state.verify_bounces < 2:
                         return SendToWorker(
                             role="implementer",
@@ -330,14 +351,18 @@ def next_action(ticket: TicketView, state: RunState) -> Action:
                             next_stage="h:impl",
                             archive_impl=True,
                         )
-                    return EscalateHuman(reason=f"GitHub 검사 실패 2회 반송 후 재실패 ({failed_names})")
+                    return EscalateHuman(
+                        reason=f"GitHub 검사 실패 2회 반송 후 재실패 ({failed_names})",
+                        kind="checks_failed_limit",
+                    )
                 if state.checks_elapsed_seconds > state.checks_timeout_seconds:
                     return EscalateHuman(
-                        reason=f"GitHub 검사 시간 상한({max(1, state.checks_timeout_seconds // 60)}분) 초과"
+                        reason=f"GitHub 검사 시간 상한({max(1, state.checks_timeout_seconds // 60)}분) 초과",
+                        kind="checks_timeout",
                     )
                 return CheckPRChecks(head=state.worktree_head or "")
             if state.verify_artifact.timed_out or verify_elapsed > limit:
-                return EscalateHuman(reason=f"검증 시간 상한({verify_timeout_minutes}분) 초과")
+                return EscalateHuman(reason=f"검증 시간 상한({verify_timeout_minutes}분) 초과", kind="stage_timeout")
             cmd = state.verify_artifact.failed_command or "verify"
             if state.in_update_base:
                 if state.base_updates < 1:
@@ -347,7 +372,10 @@ def next_action(ticket: TicketView, state: RunState) -> Action:
                         next_stage="h:impl",
                         archive_impl=True,
                     )
-                return EscalateHuman(reason=f"기본 브랜치 반영 검증 2회 연속 실패 ({cmd})")
+                return EscalateHuman(
+                    reason=f"기본 브랜치 반영 검증 2회 연속 실패 ({cmd})",
+                    kind="base_update_failed",
+                )
             if state.verify_bounces < 2:
                 return SendToWorker(
                     role="implementer",
@@ -355,10 +383,10 @@ def next_action(ticket: TicketView, state: RunState) -> Action:
                     next_stage="h:impl",
                     archive_impl=True,
                 )
-            return EscalateHuman(reason=f"검증 실패 2회 반송 후 재실패 ({cmd})")
+            return EscalateHuman(reason=f"검증 실패 2회 반송 후 재실패 ({cmd})", kind="send_back_limit")
 
         if verify_elapsed > limit:
-            return EscalateHuman(reason=f"검증 시간 상한({verify_timeout_minutes}분) 초과")
+            return EscalateHuman(reason=f"검증 시간 상한({verify_timeout_minutes}분) 초과", kind="stage_timeout")
 
         if state.verify_worker.live:
             return Wait(lead_status="working", reason="검증 실행 중")
@@ -369,12 +397,14 @@ def next_action(ticket: TicketView, state: RunState) -> Action:
         limit = STAGE_TIMEOUTS_SECONDS["h:review"]
         if _blocked_or_error(state.review_worker):
             if state.stage_elapsed_seconds > limit:
-                return EscalateHuman(reason="리뷰 시간 상한(20분) 초과")
+                return EscalateHuman(reason="리뷰 시간 상한(20분) 초과", kind="stage_timeout")
+            if state.decision_mode:
+                return EscalateHuman(reason=f"리뷰어 상태: {state.review_worker.status}", kind="worker_blocked")
             return Wait(lead_status="blocked", reason=f"리뷰어 상태: {state.review_worker.status}")
 
         if state.review_worker.live and state.review_worker.status == "working":
             if state.stage_elapsed_seconds > limit:
-                return EscalateHuman(reason="리뷰 시간 상한(20분) 초과")
+                return EscalateHuman(reason="리뷰 시간 상한(20분) 초과", kind="stage_timeout")
             return Wait(lead_status="working", reason="리뷰어 작업 중")
 
         if state.review_artifact is not None and sha_matches(state.review_artifact.head, state.worktree_head):
@@ -388,10 +418,10 @@ def next_action(ticket: TicketView, state: RunState) -> Action:
                     next_stage="h:impl",
                     archive_impl=True,
                 )
-            return EscalateHuman(reason="리뷰 high 지적 반영(1회) 후에도 high 지적 남음")
+            return EscalateHuman(reason="리뷰 high 지적 반영(1회) 후에도 high 지적 남음", kind="review_high_limit")
 
         if state.stage_elapsed_seconds > limit:
-            return EscalateHuman(reason="리뷰 시간 상한(20분) 초과")
+            return EscalateHuman(reason="리뷰 시간 상한(20분) 초과", kind="stage_timeout")
 
         if not state.review_worker.exists:
             return LaunchWorker(role="reviewer")
@@ -401,6 +431,169 @@ def next_action(ticket: TicketView, state: RunState) -> Action:
 
         if state.review_nudge_count < 1:
             return SendToWorker(role="reviewer", kind="review_nudge")
-        return EscalateHuman(reason="리뷰어가 review JSON 없이 종료됨")
+        return EscalateHuman(reason="리뷰어가 review JSON 없이 종료됨", kind="worker_stalled")
 
-    return EscalateHuman(reason=f"알 수 없는 단계: {stage}")
+    return EscalateHuman(reason=f"알 수 없는 단계: {stage}", kind="invalid_stage")
+
+
+@dataclass(frozen=True)
+class DecisionPlan:
+    accepted: bool
+    choice: str
+    reason: str = ""
+    effect: str = ""
+    role: str = ""
+    next_stage: str | None = None
+    send_kind: str = ""
+    archive_impl: bool = False
+
+
+def plan_decision(
+    ticket: TicketView,
+    state: RunState,
+    choice: str,
+    *,
+    decision_kind: str = "",
+    has_open_decision: bool = True,
+) -> DecisionPlan:
+    """Validate a `baton step decide` choice against ticket stage and run state."""
+    if choice not in DECISION_CHOICES:
+        return DecisionPlan(accepted=False, choice=choice, reason=f"알 수 없는 선택입니다: {choice}")
+    if not has_open_decision:
+        return DecisionPlan(accepted=False, choice=choice, reason="열린 판단 요청이 없습니다")
+
+    if choice == "ask-human":
+        if "h:human" in ticket.labels:
+            return DecisionPlan(accepted=False, choice=choice, reason="이미 h:human 대기 중입니다")
+        return DecisionPlan(accepted=True, choice=choice, effect="ask_human")
+
+    if "h:human" in ticket.labels:
+        return DecisionPlan(accepted=False, choice=choice, reason="h:human 대기 중에는 실행할 수 없습니다")
+
+    stages = all_stages(ticket.labels)
+    if len(stages) != 1:
+        return DecisionPlan(accepted=False, choice=choice, reason="유효한 단일 단계가 아닙니다")
+    stage = stages[0]
+
+    if choice == "dismiss-review":
+        if stage != "h:review":
+            return DecisionPlan(
+                accepted=False,
+                choice=choice,
+                reason=f"리뷰 단계(h:review)가 아닙니다 (현재: {stage})",
+            )
+        has_high = (
+            state.review_artifact is not None
+            and sha_matches(state.review_artifact.head, state.worktree_head)
+            and any(f.severity.lower() == "high" for f in state.review_artifact.findings)
+        )
+        if not has_high:
+            return DecisionPlan(accepted=False, choice=choice, reason="무시할 리뷰 high 지적이 없습니다")
+        return DecisionPlan(accepted=True, choice=choice, effect="dismiss_review", next_stage="h:ship-wait")
+
+    if choice == "retry-checks":
+        if stage != "h:verify":
+            return DecisionPlan(
+                accepted=False,
+                choice=choice,
+                reason=f"검증 단계(h:verify)가 아닙니다 (현재: {stage})",
+            )
+        if not state.checks_required:
+            return DecisionPlan(accepted=False, choice=choice, reason="필수 GitHub 검사가 설정되어 있지 않습니다")
+        verify_passed = (
+            state.verify_artifact is not None
+            and sha_matches(state.verify_artifact.head, state.worktree_head)
+            and state.verify_artifact.passed
+        )
+        if not verify_passed:
+            return DecisionPlan(accepted=False, choice=choice, reason="로컬 검증이 통과되지 않았습니다")
+        checks_passed = (
+            state.checks_artifact is not None
+            and sha_matches(state.checks_artifact.head, state.worktree_head)
+            and state.checks_artifact.passed
+        )
+        if checks_passed:
+            return DecisionPlan(accepted=False, choice=choice, reason="GitHub 검사가 이미 통과되었습니다")
+        return DecisionPlan(accepted=True, choice=choice, effect="retry_checks")
+
+    if choice == "restart-worker":
+        if stage == "h:impl":
+            return DecisionPlan(accepted=True, choice=choice, effect="restart_worker", role="implementer")
+        if stage == "h:review":
+            return DecisionPlan(accepted=True, choice=choice, effect="restart_worker", role="reviewer")
+        if stage == "h:verify" and (decision_kind == "worker_blocked" or state.verify_worker.exists):
+            return DecisionPlan(accepted=True, choice=choice, effect="restart_worker", role="verify")
+        return DecisionPlan(
+            accepted=False,
+            choice=choice,
+            reason=f"현재 단계({stage})에는 재시작할 작업자가 없습니다",
+        )
+
+    if choice == "send-back":
+        if stage == "h:impl":
+            send_kind = "update_base" if (state.in_update_base or decision_kind == "base_update_failed") else "send_back"
+            return DecisionPlan(
+                accepted=True,
+                choice=choice,
+                effect="send_back",
+                role="implementer",
+                next_stage="h:impl",
+                send_kind=send_kind,
+                archive_impl=True,
+            )
+        if stage == "h:verify":
+            checks_failed = (
+                decision_kind in ("checks_failed_limit", "checks_timeout")
+                or (
+                    state.checks_artifact is not None
+                    and sha_matches(state.checks_artifact.head, state.worktree_head)
+                    and not state.checks_artifact.passed
+                )
+            )
+            send_kind = "checks_failed" if checks_failed else "verify_failed"
+            return DecisionPlan(
+                accepted=True,
+                choice=choice,
+                effect="send_back",
+                role="implementer",
+                next_stage="h:impl",
+                send_kind=send_kind,
+                archive_impl=True,
+            )
+        if stage == "h:review":
+            has_review = (
+                state.review_artifact is not None
+                and sha_matches(state.review_artifact.head, state.worktree_head)
+            )
+            if not has_review:
+                return DecisionPlan(
+                    accepted=False,
+                    choice=choice,
+                    reason="반송할 리뷰 결과(review JSON)가 없습니다",
+                )
+            return DecisionPlan(
+                accepted=True,
+                choice=choice,
+                effect="send_back",
+                role="implementer",
+                next_stage="h:impl",
+                send_kind="review_findings",
+                archive_impl=True,
+            )
+        if stage == "h:ship-wait":
+            if ticket.pr_state == "CLOSED":
+                return DecisionPlan(accepted=False, choice=choice, reason="닫힌 PR은 작업자에게 반송할 수 없습니다")
+            if ticket.pr_mergeable == "CONFLICTING" or decision_kind == "base_update_failed":
+                return DecisionPlan(
+                    accepted=True,
+                    choice=choice,
+                    effect="send_back",
+                    role="implementer",
+                    next_stage="h:impl",
+                    send_kind="update_base",
+                    archive_impl=True,
+                )
+            return DecisionPlan(accepted=False, choice=choice, reason="h:ship-wait 상태에서는 반송할 수 없습니다")
+        return DecisionPlan(accepted=False, choice=choice, reason=f"현재 단계({stage})에서는 반송할 수 없습니다")
+
+    return DecisionPlan(accepted=False, choice=choice, reason=f"지원하지 않는 선택입니다: {choice}")

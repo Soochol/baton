@@ -122,10 +122,16 @@ class PrChecks:
 _ISSUE_URL_RE = re.compile(r"/issues/(\d+)\s*$")
 _PR_URL_RE = re.compile(r"/pull/(\d+)\s*$")
 _JOB_URL_RE = re.compile(r"/actions/runs/\d+/job/(\d+)")
+_RUN_URL_RE = re.compile(r"/actions/runs/(\d+)")
 
 
 def extract_job_id(details_url: str) -> str | None:
     match = _JOB_URL_RE.search(details_url or "")
+    return match.group(1) if match else None
+
+
+def extract_run_id(details_url: str) -> str | None:
+    match = _RUN_URL_RE.search(details_url or "")
     return match.group(1) if match else None
 
 
@@ -600,6 +606,9 @@ class GitHubClient:
         if res.returncode != 0:
             return None
         return res.stdout
+
+    def rerun_failed(self, repo: str, run_id: str) -> None:
+        self._run(["run", "rerun", str(run_id), "--failed", "-R", repo])
 
 
 class GitClient:

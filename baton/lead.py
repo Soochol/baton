@@ -3,11 +3,12 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import sys
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Sequence, TextIO
 
 from baton.config import (
     BATON_ROOT,
@@ -23,6 +24,7 @@ from baton.config import (
     resolve_models,
 )
 from baton.flow import (
+    DECISION_LIMIT,
     STAGE_LABELS,
     Action,
     ChangeStage,
@@ -30,6 +32,7 @@ from baton.flow import (
     ChecksArtifact,
     CompleteMerged,
     CreateWorktree,
+    DecisionPlan,
     EnterShipWait,
     EscalateHuman,
     ImplArtifact,
@@ -46,6 +49,7 @@ from baton.flow import (
     WorkerState,
     current_stage,
     next_action,
+    plan_decision,
     sha_matches,
 )
 from baton.github import (
@@ -56,6 +60,7 @@ from baton.github import (
     Issue,
     PullRequest,
     extract_job_id,
+    extract_run_id,
 )
 from baton.hc import HcClient, TerminalInfo, report_status, sanitize_terminal_name, self_terminal_id
 from baton.statusboard import (
@@ -299,6 +304,19 @@ def _check_sort_key(item: CheckRunInfo) -> tuple[int, float]:
     return (non_stale, ts_val)
 
 
+def _latest_checks_by_name(checks: Sequence[CheckRunInfo]) -> dict[str, CheckRunInfo]:
+    by_name: dict[str, CheckRunInfo] = {}
+    for item in checks:
+        prev = by_name.get(item.name)
+        if prev is None or _check_sort_key(item) >= _check_sort_key(prev):
+            by_name[item.name] = item
+    return by_name
+
+
+def _format_one_line_error(exc: Exception) -> str:
+    return " ".join(redact_secrets(str(exc)).splitlines()).strip()
+
+
 def _latest_numbered_path(handoff_dir: Path, prefix: str, suffix: str) -> tuple[int, Path] | None:
     best_idx = 0
     best_path: Path | None = None
@@ -412,6 +430,36 @@ def _parse_review_artifact(
             data["head"] = head
             path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return ReviewArtifact(findings=findings, head=head)
+
+
+@dataclass(frozen=True)
+class _StepMeta:
+    decision_path: Path | None = None
+    decision_kind: str = ""
+    reason: str = ""
+    escalated_human: bool = False
+
+
+@dataclass
+class _LeadSnapshot:
+    issue: Issue
+    stage: str | None
+    runtime: dict[str, Any]
+    worktree_exists: bool
+    worktree_head: str | None
+    worktree_dirty: bool
+    impl_art: ImplArtifact | None
+    pr: PullRequest | None
+    verify_art: VerifyArtifact | None
+    checks_required: bool
+    checks_art: ChecksArtifact | None
+    review_art: ReviewArtifact | None
+    impl_info: TerminalInfo | None
+    verify_info: TerminalInfo | None
+    review_info: TerminalInfo | None
+    has_live_children: bool
+    ticket_view: TicketView
+    run_state: RunState
 
 
 class TicketLead:
@@ -964,11 +1012,7 @@ class TicketLead:
             runtime["waiting_checks"] = True
             return False
 
-        by_name: dict[str, CheckRunInfo] = {}
-        for item in checks_res.checks:
-            prev = by_name.get(item.name)
-            if prev is None or _check_sort_key(item) >= _check_sort_key(prev):
-                by_name[item.name] = item
+        by_name = _latest_checks_by_name(checks_res.checks)
 
         required = self.repo_cfg.checks.required
         required_failed = [
@@ -1105,6 +1149,68 @@ class TicketLead:
         self._save_runtime(runtime)
         self._log(f"후속 이슈 생성: #{ref.number} ({ref.url})")
 
+    def _next_decision_path(self) -> tuple[int, Path]:
+        idx = 1
+        while (self.handoff_dir / f"decision-{idx}.json").exists():
+            idx += 1
+        return idx, self.handoff_dir / f"decision-{idx}.json"
+
+    def _list_decisions(self) -> list[tuple[int, Path, dict[str, Any]]]:
+        items: list[tuple[int, Path, dict[str, Any]]] = []
+        for path in self.handoff_dir.glob("decision-*.json"):
+            stem = path.stem
+            suffix = stem[len("decision-") :]
+            if not suffix.isdigit():
+                continue
+            data = _load_json(path)
+            if data is not None:
+                items.append((int(suffix), path, data))
+        items.sort(key=lambda entry: entry[0])
+        return items
+
+    def _find_open_decision(self) -> tuple[int, Path, dict[str, Any]] | None:
+        open_items = [entry for entry in self._list_decisions() if not entry[2].get("choice")]
+        return open_items[-1] if open_items else None
+
+    def _count_decided_decisions(self) -> int:
+        return sum(1 for _, _, data in self._list_decisions() if bool(data.get("choice")))
+
+    def _collect_decision_files(self, runtime: dict[str, Any]) -> list[str]:
+        candidates: list[Path] = [self.handoff_dir / "ticket.md"]
+        latest_verify = _latest_numbered_path(self.handoff_dir, "verify", ".json")
+        if latest_verify is not None:
+            candidates.append(self.handoff_dir / f"verify.{latest_verify[0]}.log")
+            candidates.append(latest_verify[1])
+        latest_checks = _latest_numbered_path(self.handoff_dir, "checks", ".json")
+        if latest_checks is not None:
+            candidates.append(self.handoff_dir / f"checks.{latest_checks[0]}.log")
+            candidates.append(latest_checks[1])
+        active_rev = runtime.get("active_review_index")
+        if active_rev is not None:
+            candidates.append(self.handoff_dir / f"review.{active_rev}.json")
+        else:
+            latest_rev = _latest_numbered_path(self.handoff_dir, "review", ".json")
+            if latest_rev is not None:
+                candidates.append(latest_rev[1])
+        impl_path = self.handoff_dir / "impl.json"
+        if impl_path.exists():
+            candidates.append(impl_path)
+        else:
+            latest_impl = _latest_numbered_path(self.handoff_dir, "impl", ".json")
+            if latest_impl is not None:
+                candidates.append(latest_impl[1])
+        candidates.append(self.runtime_path)
+        candidates.append(self.log_path)
+
+        seen: set[str] = set()
+        out: list[str] = []
+        for p in candidates:
+            s = str(p)
+            if p.exists() and s not in seen:
+                seen.add(s)
+                out.append(s)
+        return out
+
     def _escalate_human(
         self,
         runtime: dict[str, Any],
@@ -1112,7 +1218,39 @@ class TicketLead:
         stage: str | None,
         reason: str,
         has_live_children: bool,
+        *,
+        kind: str = "",
+        decision_mode: bool = False,
+        worktree_head: str | None = None,
+        pr: PullRequest | None = None,
     ) -> tuple[Action, bool, bool, list[str]]:
+        if decision_mode and self._count_decided_decisions() < DECISION_LIMIT:
+            self._report_status("blocked")
+            one_line_reason = " ".join(redact_secrets(reason).splitlines()).strip()
+            dec_kind = kind or "unknown"
+            dec_idx, dec_path = self._next_decision_path()
+            pr_number = pr.number if pr is not None else runtime.get("pr_number")
+            self._record_history(runtime, stage or "-", f"판단 요청: {dec_kind}", one_line_reason)
+            self._save_runtime(runtime)
+            self._log(f"판단 요청 생성: {dec_path.name} ({dec_kind}) - {one_line_reason}")
+            payload = {
+                "id": dec_idx,
+                "kind": dec_kind,
+                "reason": one_line_reason,
+                "stage": stage,
+                "head": worktree_head,
+                "pr": pr_number,
+                "created_at": _now_iso(),
+                "files": self._collect_decision_files(runtime),
+            }
+            dec_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            self._last_step_meta = _StepMeta(
+                decision_path=dec_path,
+                decision_kind=dec_kind,
+                reason=one_line_reason,
+            )
+            return EscalateHuman(reason=reason, kind=dec_kind), False, has_live_children, issue.labels
+
         self._report_status("blocked")
         runtime["was_human_blocked"] = True
         to_add = [lbl for lbl in ("h:human", "h:needs-you") if lbl not in issue.labels]
@@ -1134,10 +1272,12 @@ class TicketLead:
                 self.repo_slug, issue.number, f"{HUMAN_COMMENT_MARKER}\n사람 개입이 필요합니다: {safe_reason}"
             )
             self._record_history(runtime, stage or "-", "h:human", safe_reason)
-        self._sync_statusboard(runtime, "h:human", f"사람 확인 필요: {safe_reason}")
+        self._sync_statusboard(runtime, "h:human", f"사람 확인 필요: {' '.join(safe_reason.splitlines()).strip()}")
         self._save_runtime(runtime)
+        one_line = " ".join(safe_reason.splitlines()).strip()
+        self._last_step_meta = _StepMeta(escalated_human=True, reason=one_line)
         updated_labels = list(dict.fromkeys([*issue.labels, "h:human", "h:needs-you"]))
-        return EscalateHuman(reason=reason), False, has_live_children, updated_labels
+        return EscalateHuman(reason=reason, kind=kind), False, has_live_children, updated_labels
 
     def _impl_nudge_message(
         self,
@@ -1150,6 +1290,8 @@ class TicketLead:
             return f"worktree에 커밋하지 않은 변경이 남아 있습니다. 커밋한 뒤 {impl_path}를 작성/갱신해 주세요."
         if impl_art is None:
             return f"impl.json 파일이 없거나 형식이 잘못되었습니다(head, title, summary 필요): {impl_path}"
+        if sha_matches(impl_art.head, worktree_head):
+            return f"이전 impl.json을 아카이브했습니다. 수정 후 커밋하고 {impl_path}를 다시 작성해 주세요."
         return (
             f"impl.json의 head({impl_art.head})가 worktree HEAD({worktree_head or '-'})와 다릅니다. "
             f"최신 커밋 SHA로 {impl_path}를 갱신해 주세요."
@@ -1163,43 +1305,92 @@ class TicketLead:
         latest_checks = _latest_numbered_path(self.handoff_dir, "checks", ".json")
         runtime["min_checks_index"] = (latest_checks[0] + 1) if latest_checks else 1
 
-    def step(self) -> tuple[Action, bool, bool, list[str]]:
+    def _ensure_review_path(
+        self,
+        runtime: dict[str, Any],
+        worktree_head: str | None,
+        *,
+        advance_if_exists: bool = False,
+    ) -> tuple[int, Path]:
+        idx = runtime.get("active_review_index")
+        if idx is not None and not advance_if_exists:
+            return int(idx), self.handoff_dir / f"review.{idx}.json"
+        if idx is not None and not (self.handoff_dir / f"review.{idx}.json").exists():
+            if advance_if_exists:
+                runtime["active_review_head"] = worktree_head or ""
+            return int(idx), self.handoff_dir / f"review.{idx}.json"
+        start = (int(idx) + 1) if (idx is not None and advance_if_exists) else 1
+        new_idx = start
+        while (self.handoff_dir / f"review.{new_idx}.json").exists():
+            new_idx += 1
+        runtime["active_review_index"] = new_idx
+        runtime["active_review_head"] = worktree_head or ""
+        return new_idx, self.handoff_dir / f"review.{new_idx}.json"
+
+    def _advance_stale_artifacts_for_decision(
+        self,
+        stage: str | None,
+        plan: DecisionPlan,
+        runtime: dict[str, Any],
+        worktree_head: str | None,
+    ) -> None:
+        if plan.effect not in ("send_back", "restart_worker", "retry_checks"):
+            return
+        if plan.effect == "retry_checks":
+            self._bump_min_checks_index(runtime)
+            return
+        target_stage = plan.next_stage or stage
+        if target_stage == "h:impl":
+            self._archive_impl_json()
+        if plan.effect == "send_back" and stage in ("h:verify", "h:review", "h:ship-wait"):
+            self._bump_min_verify_index(runtime)
+            self._bump_min_checks_index(runtime)
+            return
+        if plan.effect == "restart_worker":
+            if stage == "h:verify":
+                self._bump_min_verify_index(runtime)
+            elif stage == "h:review":
+                self._ensure_review_path(runtime, worktree_head, advance_if_exists=True)
+
+    def _gather_snapshot(self, *, decision_mode: bool = False, update_runtime: bool = True) -> _LeadSnapshot:
         issue = self.gh.get_issue(self.repo_slug, self.issue_number)
-        self._write_ticket_md(issue)
+        if update_runtime:
+            self._write_ticket_md(issue)
         stage = current_stage(issue.labels)
         runtime = self._load_runtime(stage)
 
-        if "h:human" in issue.labels:
-            runtime["was_human_blocked"] = True
-            runtime["waiting_checks"] = False
-        elif runtime.get("was_human_blocked"):
-            runtime["was_human_blocked"] = False
-            runtime["stage_started_at"] = self._now()
-            runtime["nudge_count"] = 0
-            runtime["review_nudge_count"] = 0
-            runtime["verify_bounces"] = 0
-            runtime["review_bounces"] = 0
-            runtime["base_updates"] = 0
-            runtime["in_update_base"] = False
-            runtime["conflict_announced"] = False
-            runtime["checks_started_at"] = None
-            runtime["waiting_checks"] = False
-            self._bump_min_verify_index(runtime)
-            self._bump_min_checks_index(runtime)
-            if stage == "h:ship-wait":
-                if "h:needs-you" not in issue.labels:
-                    self.gh.edit_issue_labels(self.repo_slug, issue.number, add=["h:needs-you"])
-                    issue = replace(issue, labels=[*issue.labels, "h:needs-you"])
-            elif "h:needs-you" in issue.labels:
-                self.gh.edit_issue_labels(self.repo_slug, issue.number, remove=["h:needs-you"])
-                issue = replace(issue, labels=[lbl for lbl in issue.labels if lbl != "h:needs-you"])
-            self._log("h:human 해제 감지 — 단계 타이머와 재촉·반송 횟수 초기화")
+        if update_runtime:
+            if "h:human" in issue.labels:
+                runtime["was_human_blocked"] = True
+                runtime["waiting_checks"] = False
+            elif runtime.get("was_human_blocked"):
+                runtime["was_human_blocked"] = False
+                runtime["stage_started_at"] = self._now()
+                runtime["nudge_count"] = 0
+                runtime["review_nudge_count"] = 0
+                runtime["verify_bounces"] = 0
+                runtime["review_bounces"] = 0
+                runtime["base_updates"] = 0
+                runtime["in_update_base"] = False
+                runtime["conflict_announced"] = False
+                runtime["checks_started_at"] = None
+                runtime["waiting_checks"] = False
+                self._bump_min_verify_index(runtime)
+                self._bump_min_checks_index(runtime)
+                if stage == "h:ship-wait":
+                    if "h:needs-you" not in issue.labels:
+                        self.gh.edit_issue_labels(self.repo_slug, issue.number, add=["h:needs-you"])
+                        issue = replace(issue, labels=[*issue.labels, "h:needs-you"])
+                elif "h:needs-you" in issue.labels:
+                    self.gh.edit_issue_labels(self.repo_slug, issue.number, remove=["h:needs-you"])
+                    issue = replace(issue, labels=[lbl for lbl in issue.labels if lbl != "h:needs-you"])
+                self._log("h:human 해제 감지 — 단계 타이머와 재촉·반송 횟수 초기화")
 
-        if stage and runtime.get("stage") != stage:
-            runtime["stage"] = stage
-            runtime["stage_started_at"] = self._now()
-            runtime["checks_started_at"] = None
-            runtime["waiting_checks"] = False
+            if stage and runtime.get("stage") != stage:
+                runtime["stage"] = stage
+                runtime["stage_started_at"] = self._now()
+                runtime["checks_started_at"] = None
+                runtime["waiting_checks"] = False
 
         worktree_exists = self.git.worktree_exists(self.repo_path, self.worktree_path)
         worktree_head = self.git.head_sha(self.worktree_path) if worktree_exists else None
@@ -1207,7 +1398,7 @@ class TicketLead:
 
         impl_art = _parse_impl_artifact(self.handoff_dir / "impl.json")
         pr = self._lookup_pr(runtime)
-        if pr is not None:
+        if update_runtime and pr is not None:
             runtime["pr_number"] = pr.number
             runtime["pr_url"] = pr.url
             if pr.mergeable == "MERGEABLE" and not runtime.get("in_update_base"):
@@ -1246,8 +1437,9 @@ class TicketLead:
                 candidate = _parse_review_artifact(latest_review[1], require_head=True)
                 if candidate is not None and sha_matches(candidate.head, worktree_head):
                     active_review_idx = latest_review[0]
-                    runtime["active_review_index"] = active_review_idx
-                    runtime["active_review_head"] = worktree_head or ""
+                    if update_runtime:
+                        runtime["active_review_index"] = active_review_idx
+                        runtime["active_review_head"] = worktree_head or ""
                     review_art = candidate
 
         terminals = self.hc.ls(all_terminals=True, labels={"harness.ticket": self.ticket_ref})
@@ -1270,9 +1462,10 @@ class TicketLead:
             and sha_matches(verify_art.head, worktree_head)
             and (checks_art is None or not sha_matches(checks_art.head, worktree_head))
         ):
-            if runtime.get("checks_started_at") is None:
+            if update_runtime and runtime.get("checks_started_at") is None:
                 runtime["checks_started_at"] = self._now()
-            checks_elapsed = max(0.0, self._now() - float(runtime["checks_started_at"]))
+            if runtime.get("checks_started_at") is not None:
+                checks_elapsed = max(0.0, self._now() - float(runtime["checks_started_at"]))
         skip_review_after_verify = False
         if (
             stage == "h:verify"
@@ -1323,9 +1516,240 @@ class TicketLead:
             checks_timeout_seconds=checks_timeout_seconds,
             checks_elapsed_seconds=checks_elapsed,
             stage_elapsed_seconds=elapsed,
+            decision_mode=decision_mode,
+        )
+        return _LeadSnapshot(
+            issue=issue,
+            stage=stage,
+            runtime=runtime,
+            worktree_exists=worktree_exists,
+            worktree_head=worktree_head,
+            worktree_dirty=worktree_dirty,
+            impl_art=impl_art,
+            pr=pr,
+            verify_art=verify_art,
+            checks_required=checks_required,
+            checks_art=checks_art,
+            review_art=review_art,
+            impl_info=impl_info,
+            verify_info=verify_info,
+            review_info=review_info,
+            has_live_children=has_live_children,
+            ticket_view=ticket_view,
+            run_state=run_state,
         )
 
-        action = next_action(ticket_view, run_state)
+    def _execute_send_to_worker(
+        self,
+        snap: _LeadSnapshot,
+        role: str,
+        kind: str,
+        *,
+        next_stage: str | None = None,
+        archive_impl: bool = False,
+        extra_note: str = "",
+        force_if_blocked: bool = False,
+        sync_board: bool = True,
+    ) -> list[str]:
+        runtime = snap.runtime
+        issue = snap.issue
+        stage = snap.stage
+        worktree_head = snap.worktree_head
+        pr = snap.pr
+
+        if archive_impl:
+            self._archive_impl_json()
+
+        review_path: Path | None = None
+        task_override: str | None = None
+        extra_remove: list[str] = []
+        force_new_worker = False
+        history_result = f"{role} 전달"
+        history_note = kind
+
+        if kind == "update_base":
+            if stage == "h:ship-wait":
+                runtime["in_update_base"] = True
+                runtime["pre_update_head"] = worktree_head or ""
+            else:
+                runtime["base_updates"] = int(runtime.get("base_updates", 0)) + 1
+            runtime["nudge_count"] = 0
+            runtime["last_bounce_kind"] = "update_base"
+            runtime["checks_started_at"] = None
+            runtime["waiting_checks"] = False
+            self._bump_min_verify_index(runtime)
+            self._bump_min_checks_index(runtime)
+            self._cleanup_stage_workers(("implementer", "reviewer", "verify"), runtime)
+            base_branch = self.gh.get_default_branch(self.repo_slug)
+            task_override = self._build_update_base_task(base_branch)
+            if extra_note:
+                task_override = f"{task_override}\n\n추가 지시: {extra_note}"
+            extra_remove = ["h:needs-you"]
+            force_new_worker = True
+            msg = ""
+            history_result = "기본 브랜치 반영"
+            history_note = f"origin/{base_branch}"
+        elif kind == "verify_failed":
+            if runtime.get("in_update_base"):
+                runtime["base_updates"] = int(runtime.get("base_updates", 0)) + 1
+            else:
+                runtime["verify_bounces"] = int(runtime.get("verify_bounces", 0)) + 1
+                runtime["last_bounce_kind"] = "verify_failed"
+            runtime["nudge_count"] = 0
+            runtime["checks_started_at"] = None
+            runtime["waiting_checks"] = False
+            self._bump_min_verify_index(runtime)
+            self._bump_min_checks_index(runtime)
+            self._cleanup_stage_workers(("reviewer", "verify"), runtime)
+            v_latest = _latest_numbered_path(self.handoff_dir, "verify", ".json")
+            v_json_str = str(v_latest[1]) if v_latest else str(self.handoff_dir)
+            v_log_path = (self.handoff_dir / f"verify.{v_latest[0]}.log") if v_latest else None
+            v_log_str = str(v_log_path) if (v_log_path is not None and v_log_path.exists()) else ""
+            msg = f"검증 실패. 결과: {v_json_str} 로그: {v_log_str} — 수정 후 commit하고 impl.json을 다시 작성하세요."
+        elif kind == "checks_failed":
+            if runtime.get("in_update_base"):
+                runtime["base_updates"] = int(runtime.get("base_updates", 0)) + 1
+            else:
+                runtime["verify_bounces"] = int(runtime.get("verify_bounces", 0)) + 1
+                runtime["last_bounce_kind"] = "checks_failed"
+            runtime["nudge_count"] = 0
+            runtime["checks_started_at"] = None
+            runtime["waiting_checks"] = False
+            self._bump_min_verify_index(runtime)
+            self._bump_min_checks_index(runtime)
+            self._cleanup_stage_workers(("reviewer", "verify"), runtime)
+            c_latest = _latest_numbered_path(self.handoff_dir, "checks", ".json")
+            c_json_str = str(c_latest[1]) if c_latest else str(self.handoff_dir)
+            c_log_path = (self.handoff_dir / f"checks.{c_latest[0]}.log") if c_latest else None
+            c_log_str = str(c_log_path) if (c_log_path is not None and c_log_path.exists()) else ""
+            msg = f"GitHub 검사 실패. 결과: {c_json_str} 로그: {c_log_str} — 수정 후 commit하고 impl.json을 다시 작성하세요."
+        elif kind == "review_findings":
+            runtime["review_bounces"] = int(runtime.get("review_bounces", 0)) + 1
+            runtime["nudge_count"] = 0
+            runtime["last_bounce_kind"] = "review_findings"
+            runtime["checks_started_at"] = None
+            runtime["waiting_checks"] = False
+            self._bump_min_verify_index(runtime)
+            self._bump_min_checks_index(runtime)
+            idx = int(runtime.get("active_review_index") or 1)
+            if snap.review_art is not None:
+                self._record_review_round(runtime, idx, snap.review_art)
+            r_file = self.handoff_dir / f"review.{idx}.json"
+            self._cleanup_stage_workers(("reviewer", "verify"), runtime)
+            msg = f"리뷰 high 지적 반영: {r_file} — 수정 후 commit하고 impl.json을 다시 작성하세요."
+        elif kind == "review_nudge":
+            runtime["review_nudge_count"] = int(runtime.get("review_nudge_count", 0)) + 1
+            _, review_path = self._ensure_review_path(runtime, worktree_head)
+            msg = f"리뷰를 마쳤다면 {review_path} 파일을 형식에 맞게 작성해 주세요."
+        elif kind == "send_back":
+            runtime["stage_started_at"] = self._now()
+            base_msg = self._impl_nudge_message(snap.impl_art, worktree_head, snap.worktree_dirty)
+            msg = extra_note or base_msg
+        else:
+            runtime["nudge_count"] = int(runtime.get("nudge_count", 0)) + 1
+            msg = self._impl_nudge_message(snap.impl_art, worktree_head, snap.worktree_dirty)
+
+        if extra_note and kind not in ("update_base", "send_back"):
+            msg = f"{msg}\n추가 지시: {extra_note}"
+
+        if next_stage:
+            self._set_stage_labels(issue, next_stage, extra_remove=extra_remove)
+            runtime["stage"] = next_stage
+            runtime["stage_started_at"] = self._now()
+
+        worker_info = snap.impl_info if role == "implementer" else snap.review_info
+        if force_if_blocked and worker_info is not None and worker_info.status in ("blocked", "error"):
+            self._cleanup_stage_workers((role,), runtime)
+            worker_info = None
+            force_new_worker = True
+
+        if not force_new_worker and worker_info is not None and worker_info.is_live:
+            pre_turn = worker_info.turn if worker_info.turn is not None else 0
+            runtime.setdefault("worker_turns", {})[role] = pre_turn
+            runtime.setdefault("worker_sent_at", {})[role] = self._now()
+            self.hc.send(worker_info.id or worker_info.name, msg)
+        else:
+            pr_ref = (pr.url or str(pr.number)) if pr is not None else runtime.get("pr_url")
+            self._launch_worker(
+                role,
+                runtime,
+                extra_note=msg,
+                review_path=review_path,
+                pr_ref=pr_ref,
+                task_override=task_override,
+                action_kind=kind,
+            )
+
+        if kind != "send_back":
+            self._record_history(runtime, stage or "-", history_result, history_note)
+            if sync_board:
+                self._sync_statusboard(
+                    runtime,
+                    next_stage or stage or "h:impl",
+                    "기본 브랜치 반영 중" if kind == "update_base" else f"반송/재촉: {kind}",
+                )
+            self._save_runtime(runtime)
+        return [lbl for lbl in issue.labels if lbl not in extra_remove]
+
+    def _enter_ship_wait(
+        self,
+        snap: _LeadSnapshot,
+        pr_url: str | None,
+        *,
+        status_note: str = "PR 준비됨 (사람 머지 대기)",
+        sync_board: bool = True,
+    ) -> list[str]:
+        runtime = snap.runtime
+        issue = snap.issue
+        runtime["in_update_base"] = False
+        runtime["last_bounce_kind"] = None
+        runtime["pre_update_head"] = None
+        runtime["checks_started_at"] = None
+        runtime["waiting_checks"] = False
+        round_idx = int(runtime.get("active_review_index") or 1)
+        if snap.review_art is not None:
+            self._record_review_round(runtime, round_idx, snap.review_art)
+            self._ensure_followup_issue(runtime, issue, snap.review_art)
+
+        self._set_stage_labels(issue, "h:ship-wait", extra_add=["h:needs-you"])
+
+        pr_note = f" ({pr_url})" if pr_url else ""
+        already_announced = bool(runtime.get("ship_announced"))
+        if not already_announced:
+            existing_comments = self.gh.list_comments(self.repo_slug, issue.number)
+            already_announced = has_comment_marker(existing_comments, READY_COMMENT_MARKER)
+        if not already_announced:
+            self.gh.add_comment(self.repo_slug, issue.number, f"{READY_COMMENT_MARKER}\nPR 준비됨{pr_note}")
+        runtime["ship_announced"] = True
+
+        history = runtime.get("history", [])
+        if not any(row.get("stage") == "h:ship-wait" for row in history):
+            self._record_history(runtime, "h:ship-wait", "PR 준비됨", pr_url or "")
+
+        runtime["stage"] = "h:ship-wait"
+        if sync_board:
+            self._sync_statusboard(runtime, "h:ship-wait", status_note)
+        self._cleanup_workers(runtime)
+        self._save_runtime(runtime)
+        self._report_status("blocked")
+        updated_labels = [
+            lbl for lbl in issue.labels if lbl not in STAGE_LABELS
+        ] + ["h:ship-wait", "h:needs-you"]
+        return list(dict.fromkeys(updated_labels))
+
+    def step(self, *, decision_mode: bool = False) -> tuple[Action, bool, bool, list[str]]:
+        self._last_step_meta = _StepMeta()
+        snap = self._gather_snapshot(decision_mode=decision_mode, update_runtime=True)
+        issue = snap.issue
+        stage = snap.stage
+        runtime = snap.runtime
+        worktree_head = snap.worktree_head
+        pr = snap.pr
+        checks_required = snap.checks_required
+        checks_art = snap.checks_art
+        has_live_children = snap.has_live_children
+
+        action = next_action(snap.ticket_view, snap.run_state)
         self._log(f"stage={stage} action={action}")
 
         if isinstance(action, CreateWorktree):
@@ -1353,9 +1777,7 @@ class TicketLead:
                 runtime["in_update_base"] = False
                 runtime["last_bounce_kind"] = None
                 runtime["pre_update_head"] = None
-                next_idx, _ = _next_numbered_path(self.handoff_dir, "review", ".json")
-                runtime["active_review_index"] = next_idx
-                runtime["active_review_head"] = worktree_head or ""
+                self._ensure_review_path(runtime, worktree_head, advance_if_exists=True)
                 runtime["review_nudge_count"] = 0
             self._sync_statusboard(runtime, action.next_stage, f"{action.next_stage} 진행 중")
             self._save_runtime(runtime)
@@ -1381,7 +1803,17 @@ class TicketLead:
                 runtime["pr_number"] = pr.number
                 runtime["pr_url"] = pr.url
             except ExternalCommandError as exc:
-                return self._escalate_human(runtime, issue, stage, f"push 또는 PR 생성 실패: {exc}", has_live_children)
+                return self._escalate_human(
+                    runtime,
+                    issue,
+                    stage,
+                    f"push 또는 PR 생성 실패: {exc}",
+                    has_live_children,
+                    kind="pr_publish_failed",
+                    decision_mode=decision_mode,
+                    worktree_head=worktree_head,
+                    pr=pr,
+                )
 
             self._set_stage_labels(issue, action.next_stage)
             runtime["stage"] = action.next_stage
@@ -1403,13 +1835,7 @@ class TicketLead:
             review_path: Path | None = None
             pr_ref: str | None = None
             if action.role == "reviewer":
-                idx = runtime.get("active_review_index")
-                if idx is None:
-                    idx, review_path = _next_numbered_path(self.handoff_dir, "review", ".json")
-                    runtime["active_review_index"] = idx
-                    runtime["active_review_head"] = worktree_head or ""
-                else:
-                    review_path = self.handoff_dir / f"review.{idx}.json"
+                _, review_path = self._ensure_review_path(runtime, worktree_head)
                 if pr is not None:
                     pr_ref = pr.url or str(pr.number)
                 elif runtime.get("pr_url"):
@@ -1424,129 +1850,14 @@ class TicketLead:
 
         if isinstance(action, SendToWorker):
             self._report_status("working")
-            if action.archive_impl:
-                self._archive_impl_json()
-
-            review_path = None
-            task_override: str | None = None
-            extra_remove: list[str] = []
-            force_new_worker = False
-            history_result = f"{action.role} 전달"
-            history_note = action.kind
-
-            if action.kind == "update_base":
-                if stage == "h:ship-wait":
-                    runtime["in_update_base"] = True
-                    runtime["pre_update_head"] = worktree_head or ""
-                else:
-                    runtime["base_updates"] = int(runtime.get("base_updates", 0)) + 1
-                runtime["nudge_count"] = 0
-                runtime["last_bounce_kind"] = "update_base"
-                runtime["checks_started_at"] = None
-                runtime["waiting_checks"] = False
-                self._bump_min_verify_index(runtime)
-                self._bump_min_checks_index(runtime)
-                self._cleanup_stage_workers(("implementer", "reviewer", "verify"), runtime)
-                base_branch = self.gh.get_default_branch(self.repo_slug)
-                task_override = self._build_update_base_task(base_branch)
-                extra_remove = ["h:needs-you"]
-                force_new_worker = True
-                msg = ""
-                history_result = "기본 브랜치 반영"
-                history_note = f"origin/{base_branch}"
-            elif action.kind == "verify_failed":
-                if runtime.get("in_update_base"):
-                    runtime["base_updates"] = int(runtime.get("base_updates", 0)) + 1
-                else:
-                    runtime["verify_bounces"] = int(runtime.get("verify_bounces", 0)) + 1
-                    runtime["last_bounce_kind"] = "verify_failed"
-                runtime["nudge_count"] = 0
-                runtime["checks_started_at"] = None
-                runtime["waiting_checks"] = False
-                self._bump_min_verify_index(runtime)
-                self._bump_min_checks_index(runtime)
-                self._cleanup_stage_workers(("reviewer", "verify"), runtime)
-                v_latest = _latest_numbered_path(self.handoff_dir, "verify", ".json")
-                v_json_str = str(v_latest[1]) if v_latest else str(self.handoff_dir)
-                v_log_path = (self.handoff_dir / f"verify.{v_latest[0]}.log") if v_latest else None
-                v_log_str = str(v_log_path) if (v_log_path is not None and v_log_path.exists()) else ""
-                msg = f"검증 실패. 결과: {v_json_str} 로그: {v_log_str} — 수정 후 commit하고 impl.json을 다시 작성하세요."
-            elif action.kind == "checks_failed":
-                if runtime.get("in_update_base"):
-                    runtime["base_updates"] = int(runtime.get("base_updates", 0)) + 1
-                else:
-                    runtime["verify_bounces"] = int(runtime.get("verify_bounces", 0)) + 1
-                    runtime["last_bounce_kind"] = "checks_failed"
-                runtime["nudge_count"] = 0
-                runtime["checks_started_at"] = None
-                runtime["waiting_checks"] = False
-                self._bump_min_verify_index(runtime)
-                self._bump_min_checks_index(runtime)
-                self._cleanup_stage_workers(("reviewer", "verify"), runtime)
-                c_latest = _latest_numbered_path(self.handoff_dir, "checks", ".json")
-                c_json_str = str(c_latest[1]) if c_latest else str(self.handoff_dir)
-                c_log_path = (self.handoff_dir / f"checks.{c_latest[0]}.log") if c_latest else None
-                c_log_str = str(c_log_path) if (c_log_path is not None and c_log_path.exists()) else ""
-                msg = f"GitHub 검사 실패. 결과: {c_json_str} 로그: {c_log_str} — 수정 후 commit하고 impl.json을 다시 작성하세요."
-            elif action.kind == "review_findings":
-                runtime["review_bounces"] = int(runtime.get("review_bounces", 0)) + 1
-                runtime["nudge_count"] = 0
-                runtime["last_bounce_kind"] = "review_findings"
-                runtime["checks_started_at"] = None
-                runtime["waiting_checks"] = False
-                self._bump_min_verify_index(runtime)
-                self._bump_min_checks_index(runtime)
-                idx = int(runtime.get("active_review_index") or 1)
-                if review_art is not None:
-                    self._record_review_round(runtime, idx, review_art)
-                r_file = self.handoff_dir / f"review.{idx}.json"
-                self._cleanup_stage_workers(("reviewer", "verify"), runtime)
-                msg = f"리뷰 high 지적 반영: {r_file} — 수정 후 commit하고 impl.json을 다시 작성하세요."
-            elif action.kind == "review_nudge":
-                runtime["review_nudge_count"] = int(runtime.get("review_nudge_count", 0)) + 1
-                idx = runtime.get("active_review_index")
-                if idx is None:
-                    idx, review_path = _next_numbered_path(self.handoff_dir, "review", ".json")
-                    runtime["active_review_index"] = idx
-                    runtime["active_review_head"] = worktree_head or ""
-                else:
-                    review_path = self.handoff_dir / f"review.{idx}.json"
-                msg = f"리뷰를 마쳤다면 {review_path} 파일을 형식에 맞게 작성해 주세요."
-            else:
-                runtime["nudge_count"] = int(runtime.get("nudge_count", 0)) + 1
-                msg = self._impl_nudge_message(impl_art, worktree_head, worktree_dirty)
-
-            if action.next_stage:
-                self._set_stage_labels(issue, action.next_stage, extra_remove=extra_remove)
-                runtime["stage"] = action.next_stage
-                runtime["stage_started_at"] = self._now()
-
-            worker_info = impl_info if action.role == "implementer" else review_info
-            if not force_new_worker and worker_info is not None and worker_info.is_live:
-                pre_turn = worker_info.turn if worker_info.turn is not None else 0
-                runtime.setdefault("worker_turns", {})[action.role] = pre_turn
-                runtime.setdefault("worker_sent_at", {})[action.role] = self._now()
-                self.hc.send(worker_info.id or worker_info.name, msg)
-            else:
-                pr_ref = (pr.url or str(pr.number)) if pr is not None else runtime.get("pr_url")
-                self._launch_worker(
-                    action.role,
-                    runtime,
-                    extra_note=msg,
-                    review_path=review_path,
-                    pr_ref=pr_ref,
-                    task_override=task_override,
-                    action_kind=action.kind,
-                )
-
-            self._record_history(runtime, stage or "-", history_result, history_note)
-            self._sync_statusboard(
-                runtime,
-                action.next_stage or stage or "h:impl",
-                "기본 브랜치 반영 중" if action.kind == "update_base" else f"반송/재촉: {action.kind}",
+            updated_labels = self._execute_send_to_worker(
+                snap,
+                action.role,
+                action.kind,
+                next_stage=action.next_stage,
+                archive_impl=action.archive_impl,
             )
-            self._save_runtime(runtime)
-            return action, False, True, [lbl for lbl in issue.labels if lbl not in extra_remove]
+            return action, False, True, updated_labels
 
         if isinstance(action, RunVerify):
             self._report_status("working")
@@ -1576,44 +1887,22 @@ class TicketLead:
                 and (checks_art is None or not checks_art.timed_out)
             ):
                 self._write_checks_timeout_artifact(worktree_head or "", runtime)
-            return self._escalate_human(runtime, issue, stage, action.reason, has_live_children)
+            return self._escalate_human(
+                runtime,
+                issue,
+                stage,
+                action.reason,
+                has_live_children,
+                kind=action.kind,
+                decision_mode=decision_mode,
+                worktree_head=worktree_head,
+                pr=pr,
+            )
 
         if isinstance(action, EnterShipWait):
             self._report_status("working")
-            runtime["in_update_base"] = False
-            runtime["last_bounce_kind"] = None
-            runtime["pre_update_head"] = None
-            runtime["checks_started_at"] = None
-            runtime["waiting_checks"] = False
-            round_idx = int(runtime.get("active_review_index") or 1)
-            if review_art is not None:
-                self._record_review_round(runtime, round_idx, review_art)
-                self._ensure_followup_issue(runtime, issue, review_art)
-
-            self._set_stage_labels(issue, "h:ship-wait", extra_add=["h:needs-you"])
-
-            pr_note = f" ({action.pr_url})" if action.pr_url else ""
-            already_announced = bool(runtime.get("ship_announced"))
-            if not already_announced:
-                existing_comments = self.gh.list_comments(self.repo_slug, issue.number)
-                already_announced = has_comment_marker(existing_comments, READY_COMMENT_MARKER)
-            if not already_announced:
-                self.gh.add_comment(self.repo_slug, issue.number, f"{READY_COMMENT_MARKER}\nPR 준비됨{pr_note}")
-            runtime["ship_announced"] = True
-
-            history = runtime.get("history", [])
-            if not any(row.get("stage") == "h:ship-wait" for row in history):
-                self._record_history(runtime, "h:ship-wait", "PR 준비됨", action.pr_url or "")
-
-            runtime["stage"] = "h:ship-wait"
-            self._sync_statusboard(runtime, "h:ship-wait", "PR 준비됨 (사람 머지 대기)")
-            self._cleanup_workers(runtime)
-            self._save_runtime(runtime)
-            self._report_status("blocked")
-            updated_labels = [
-                lbl for lbl in issue.labels if lbl not in STAGE_LABELS
-            ] + ["h:ship-wait", "h:needs-you"]
-            return action, False, False, list(dict.fromkeys(updated_labels))
+            updated_labels = self._enter_ship_wait(snap, action.pr_url)
+            return action, False, False, updated_labels
 
         if isinstance(action, CompleteMerged):
             self._report_status("working")
@@ -1660,7 +1949,7 @@ class TicketLead:
                 if not runtime.get("ship_announced"):
                     existing_comments = self.gh.list_comments(self.repo_slug, issue.number)
                     if not has_comment_marker(existing_comments, READY_COMMENT_MARKER):
-                        pr_note = f" ({ticket_view.pr_url})" if ticket_view.pr_url else ""
+                        pr_note = f" ({snap.ticket_view.pr_url})" if snap.ticket_view.pr_url else ""
                         self.gh.add_comment(self.repo_slug, issue.number, f"{READY_COMMENT_MARKER}\nPR 준비됨{pr_note}")
                     runtime["ship_announced"] = True
                     self._cleanup_workers(runtime)
@@ -1696,3 +1985,300 @@ class TicketLead:
                             self._sleep(WAIT_POLL_SECONDS)
                 else:
                     self._sleep(WAIT_POLL_SECONDS)
+
+    def _wait_step_poll(self, has_live_children: bool, timeout_seconds: float) -> None:
+        if timeout_seconds <= 0:
+            return
+        if timeout_seconds < 1 or not has_live_children:
+            self._sleep(timeout_seconds)
+            return
+        int_timeout = max(1, int(timeout_seconds))
+        try:
+            wait_res = self.hc.wait(children="any", timeout=int_timeout)
+        except (OSError, ValueError, RuntimeError):
+            self._sleep(timeout_seconds)
+        else:
+            if wait_res.get("reason") == "children" and wait_res.get("children") == []:
+                self._sleep(timeout_seconds)
+
+    def step_run(self, *, max_minutes: float | None = None, out: TextIO | None = None) -> int:
+        target_out = sys.stdout if out is None else out
+        try:
+            open_dec = self._find_open_decision()
+            if open_dec is not None:
+                _, dec_path, dec_data = open_dec
+                kind = str(dec_data.get("kind") or "unknown")
+                reason = " ".join(redact_secrets(str(dec_data.get("reason") or "")).splitlines()).strip()
+                target_out.write(f"결과: 판단 필요: {kind}\n{reason}\n{dec_path}\n")
+                return 10
+
+            self._report_status("working")
+            start_ts = self._now()
+            deadline = (start_ts + max_minutes * 60.0) if max_minutes is not None else None
+
+            while True:
+                action, finished, has_live_children, labels = self.step(decision_mode=True)
+                meta = getattr(self, "_last_step_meta", _StepMeta())
+
+                if meta.decision_path is not None:
+                    target_out.write(f"결과: 판단 필요: {meta.decision_kind}\n{meta.reason}\n{meta.decision_path}\n")
+                    return 10
+
+                if meta.escalated_human:
+                    target_out.write(f"결과: 오류: 판단 상한({DECISION_LIMIT}회) 초과\n{meta.reason}\n")
+                    return 2
+
+                if isinstance(action, EnterShipWait) or (
+                    isinstance(action, Wait) and action.reason == "h:ship-wait 머지 대기 중"
+                ):
+                    detail = action.pr_url if isinstance(action, EnterShipWait) and action.pr_url else action.reason
+                    detail_line = " ".join(redact_secrets(str(detail)).splitlines()).strip()
+                    target_out.write(f"결과: ship-wait\n{detail_line}\n")
+                    return 0
+
+                if finished:
+                    target_out.write("결과: ship-wait\n이미 머지됨\n")
+                    return 0
+
+                if isinstance(action, Wait) and action.lead_status == "blocked":
+                    reason_line = " ".join(redact_secrets(action.reason).splitlines()).strip()
+                    target_out.write(f"결과: 오류: {reason_line}\nh:human 라벨이 붙어 있어 자동 진행을 멈춥니다\n")
+                    return 2
+
+                now = self._now()
+                if deadline is not None and now >= deadline:
+                    target_out.write(f"결과: 시간 초과\n최대 실행 시간({max_minutes:g}분) 도달\n")
+                    return 11
+
+                if isinstance(action, Wait):
+                    poll_timeout: float = WAIT_POLL_SECONDS
+                    if deadline is not None:
+                        poll_timeout = min(float(WAIT_POLL_SECONDS), max(0.0, deadline - now))
+                    self._wait_step_poll(has_live_children, poll_timeout)
+                    if deadline is not None and self._now() >= deadline:
+                        target_out.write(f"결과: 시간 초과\n최대 실행 시간({max_minutes:g}분) 도달\n")
+                        return 11
+        except (ConfigError, ExternalCommandError, ValueError) as exc:
+            err_line = _format_one_line_error(exc)
+            target_out.write(f"결과: 오류: {err_line}\n")
+            return 2
+
+    def step_decide(self, choice: str, *, note: str = "", out: TextIO | None = None) -> int:
+        target_out = sys.stdout if out is None else out
+        try:
+            open_dec = self._find_open_decision()
+            snap = self._gather_snapshot(decision_mode=True, update_runtime=False)
+            dec_kind = str(open_dec[2].get("kind") or "") if open_dec else ""
+
+            plan: DecisionPlan = plan_decision(
+                snap.ticket_view,
+                snap.run_state,
+                choice,
+                decision_kind=dec_kind,
+                has_open_decision=open_dec is not None,
+            )
+            if not plan.accepted:
+                target_out.write(f"거부: {plan.reason}\n")
+                return 1
+
+            assert open_dec is not None
+            _, dec_path, dec_data = open_dec
+            safe_note = redact_secrets(note).strip()
+            one_line_note = " ".join(safe_note.splitlines()).strip()
+            runtime = snap.runtime
+            stage = snap.stage or "-"
+
+            if plan.effect == "retry_checks":
+                pr_ref: str | int | None = snap.pr.number if snap.pr is not None else runtime.get("pr_number")
+                if pr_ref is None:
+                    target_out.write("거부: PR 번호를 찾을 수 없습니다\n")
+                    return 1
+                checks_res = self.gh.get_pr_checks(self.repo_slug, pr_ref)
+                if checks_res is None:
+                    target_out.write("거부: PR 검사 목록을 조회할 수 없습니다\n")
+                    return 1
+                if snap.worktree_head and not sha_matches(checks_res.head_oid, snap.worktree_head):
+                    target_out.write("거부: PR 검사 HEAD가 현재 작업 트리와 다릅니다\n")
+                    return 1
+                by_name = _latest_checks_by_name(checks_res.checks)
+                run_ids: list[str] = []
+                seen_runs: set[str] = set()
+                for item in by_name.values():
+                    is_failed = item.status == "COMPLETED" and item.conclusion in _CHECK_FAIL_CONCLUSIONS
+                    if not is_failed:
+                        continue
+                    rid = extract_run_id(item.details_url)
+                    if rid and rid not in seen_runs:
+                        seen_runs.add(rid)
+                        run_ids.append(rid)
+                if run_ids:
+                    try:
+                        for rid in run_ids:
+                            self.gh.rerun_failed(self.repo_slug, rid)
+                    except ExternalCommandError as exc:
+                        err_line = _format_one_line_error(exc)
+                        target_out.write(f"거부: GitHub 작업 재실행 실패: {err_line}\n")
+                        return 1
+                elif dec_kind != "checks_timeout":
+                    target_out.write("거부: 재실행할 GitHub Actions run ID를 찾을 수 없습니다\n")
+                    return 1
+                self._advance_stale_artifacts_for_decision(snap.stage, plan, runtime, snap.worktree_head)
+                runtime["checks_started_at"] = self._now()
+                runtime["waiting_checks"] = True
+                note_summary = one_line_note or ",".join(run_ids) or "검사 대기 재개"
+                self._record_history(runtime, stage, "판단: retry-checks", note_summary)
+                self._sync_statusboard(runtime, "h:verify", "GitHub 검사 재시도 대기 중")
+                self._save_runtime(runtime)
+
+            elif plan.effect == "dismiss_review":
+                reason_text = one_line_note or "리뷰 high 지적 무시"
+                self._record_history(runtime, stage, "판단: dismiss-review", reason_text)
+                pr_url = snap.pr.url if snap.pr else runtime.get("pr_url")
+                self._enter_ship_wait(
+                    snap,
+                    pr_url,
+                    status_note=f"리뷰 high 지적 무시 ({reason_text})",
+                    sync_board=True,
+                )
+
+            elif plan.effect == "send_back":
+                self._advance_stale_artifacts_for_decision(snap.stage, plan, runtime, snap.worktree_head)
+                self._execute_send_to_worker(
+                    snap,
+                    plan.role,
+                    plan.send_kind,
+                    next_stage=plan.next_stage,
+                    archive_impl=plan.archive_impl,
+                    extra_note=safe_note,
+                    force_if_blocked=True,
+                    sync_board=False,
+                )
+                self._record_history(runtime, stage, "판단: send-back", one_line_note or plan.send_kind)
+                self._sync_statusboard(
+                    runtime,
+                    plan.next_stage or stage,
+                    f"판단 반송: {one_line_note}" if one_line_note else f"판단 반송: {plan.send_kind}",
+                )
+                self._save_runtime(runtime)
+
+            elif plan.effect == "restart_worker":
+                self._cleanup_stage_workers((plan.role,), runtime)
+                self._advance_stale_artifacts_for_decision(snap.stage, plan, runtime, snap.worktree_head)
+                if plan.role == "verify":
+                    runtime["stage_started_at"] = self._now()
+                elif plan.role == "implementer":
+                    runtime["nudge_count"] = 0
+                    runtime["stage_started_at"] = self._now()
+                    task_override: str | None = None
+                    if runtime.get("in_update_base"):
+                        base_branch = self.gh.get_default_branch(self.repo_slug)
+                        task_override = self._build_update_base_task(base_branch)
+                        if safe_note:
+                            task_override = f"{task_override}\n\n추가 지시: {safe_note}"
+                    self._launch_worker(
+                        "implementer",
+                        runtime,
+                        extra_note=safe_note,
+                        task_override=task_override,
+                        action_kind="update_base" if runtime.get("in_update_base") else "",
+                    )
+                elif plan.role == "reviewer":
+                    runtime["review_nudge_count"] = 0
+                    runtime["stage_started_at"] = self._now()
+                    _, review_path = self._ensure_review_path(runtime, snap.worktree_head)
+                    pr_ref = (
+                        (snap.pr.url or str(snap.pr.number))
+                        if snap.pr is not None
+                        else (str(runtime["pr_url"]) if runtime.get("pr_url") else None)
+                    )
+                    self._launch_worker(
+                        "reviewer",
+                        runtime,
+                        extra_note=safe_note,
+                        review_path=review_path,
+                        pr_ref=pr_ref,
+                    )
+                self._record_history(runtime, stage, "판단: restart-worker", one_line_note or plan.role)
+                self._sync_statusboard(runtime, stage, f"작업자 재시작: {plan.role}")
+                self._save_runtime(runtime)
+
+            elif plan.effect == "ask_human":
+                dec_reason = redact_secrets(str(dec_data.get("reason") or "")).strip()
+                if safe_note and dec_reason:
+                    escalate_reason = f"{dec_reason}\n질문: {safe_note}"
+                else:
+                    escalate_reason = safe_note or dec_reason or "사람 확인이 필요합니다"
+                self._record_history(runtime, stage, "판단: ask-human", one_line_note or dec_reason)
+                self._escalate_human(
+                    runtime,
+                    snap.issue,
+                    snap.stage,
+                    escalate_reason,
+                    snap.has_live_children,
+                    kind=dec_kind,
+                    decision_mode=False,
+                    worktree_head=snap.worktree_head,
+                    pr=snap.pr,
+                )
+
+            dec_data["choice"] = choice
+            dec_data["note"] = safe_note
+            dec_data["at"] = _now_iso()
+            dec_path.write_text(json.dumps(dec_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            self._log(f"판단 기록: {dec_path.name} choice={choice}")
+            target_out.write(f"기록: {choice}\n")
+            return 0
+        except (ConfigError, ExternalCommandError, ValueError) as exc:
+            err_line = _format_one_line_error(exc)
+            target_out.write(f"거부: {err_line}\n")
+            return 1
+
+    def step_status(self, *, out: TextIO | None = None) -> int:
+        target_out = sys.stdout if out is None else out
+        try:
+            issue = self.gh.get_issue(self.repo_slug, self.issue_number)
+            runtime = _load_json(self.runtime_path) or {}
+            stage = current_stage(issue.labels) or "-"
+            labels_str = ", ".join(issue.labels) if issue.labels else "없음"
+
+            pr = self._lookup_pr(runtime)
+            pr_num = pr.number if pr is not None else runtime.get("pr_number")
+            pr_str = f"#{pr_num}" if pr_num else "없음"
+
+            wt_exists = self.git.worktree_exists(self.repo_path, self.worktree_path)
+            head = self.git.head_sha(self.worktree_path) if wt_exists else (pr.head_oid if pr else None)
+            head8 = head[:8] if head else "없음"
+
+            raw_history = runtime.get("history", [])
+            recent = raw_history[-2:] if isinstance(raw_history, list) else []
+            if recent:
+                hist_parts = []
+                for row in recent:
+                    h_stage = redact_secrets(str(row.get("stage", "-")))
+                    h_res = " ".join(redact_secrets(str(row.get("result", "-"))).splitlines()).strip()
+                    h_note = " ".join(redact_secrets(str(row.get("note", ""))).splitlines()).strip()
+                    hist_parts.append(f"[{h_stage}] {h_res}" + (f" ({h_note})" if h_note else ""))
+                hist_str = "; ".join(hist_parts)
+            else:
+                hist_str = "없음"
+
+            open_dec = self._find_open_decision()
+            if open_dec is not None:
+                _, dec_path, dec_data = open_dec
+                open_str = f"{dec_data.get('kind', 'unknown')} ({dec_path})"
+            else:
+                open_str = "없음"
+
+            decided_count = self._count_decided_decisions()
+            target_out.write(
+                f"단계: {stage} | 라벨: {labels_str}\n"
+                f"PR: {pr_str} | HEAD: {head8}\n"
+                f"이력: {hist_str}\n"
+                f"열린 판단: {open_str}\n"
+                f"판단: {decided_count}/{DECISION_LIMIT}\n"
+            )
+            return 0
+        except (ConfigError, ExternalCommandError, ValueError) as exc:
+            err_line = _format_one_line_error(exc)
+            target_out.write(f"오류: {err_line}\n")
+            return 1
