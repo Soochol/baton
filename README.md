@@ -14,7 +14,7 @@ GitHub 이슈 티켓을 접수해 구현·검증·리뷰를 거쳐 "PR 준비됨
 - `baton/statusboard.py`: 이슈 상태판 댓글 생성·갱신
 - `baton/lead.py`: 티켓 리드 실행기
 - `baton/tick.py`: 감시 틱
-- `roles/`: 역할별 지시문 (`implementer.md`, `reviewer.md`)
+- `roles/`: 역할별 지시문 (`implementer.md`, `reviewer.md`, `poteto-rules.md`)
 - `models.toml`: 기본 에이전트·모델 설정
 - `issue-template.md`: 이슈 초안 형식
 
@@ -95,7 +95,30 @@ model = "gemini-4-hydrogen-high"
 [models.reviewer]
 agent = "agy"
 model = "gemini-4-neon-high"
+
+[lead]
+mode = "script" # "script" (기본) 또는 "poteto"
+agent = "claude" # "claude" (기본) 또는 "agy"
+model = "claude-opus-5-5" # 생략 시 claude는 claude-opus-5-5, agy는 claude-opus-5-5-high
+permission_mode = "acceptEdits" # 생략 시 claude는 acceptEdits, agy는 accept-edits
+
+[merge]
+method = "queue" # "queue" (기본) 또는 "direct"
+label = "queue" # method = "queue"일 때 PR에 붙일 라벨 (기본 "queue")
 ```
+
+### 간단 모드 (`[lead] mode = "poteto"`)
+
+`baton.toml`에 `[lead] mode = "poteto"`를 두면 `baton tick`이 스크립트 리드 대신 티켓마다 `/poteto-mode` 세션 하나를 띄웁니다. `mode`를 생략하거나 `"script"`로 두면 기존 스크립트 리드 동작과 같습니다.
+
+- `agent = "claude"` (기본): `claude --model <model> --permission-mode <permission_mode>` 로 실행하며 Anthropic 요금제에서 사용량이 차감됩니다.
+- `agent = "agy"`: `agy --model <model> --mode <permission_mode> -i` 로 실행하며(`permission_mode` 허용값: `accept-edits`, `auto`, `plan`) Antigravity 계정에서 사용량이 차감됩니다.
+- 지시문과 규칙: 첫 줄 `/poteto-mode`, 저장소·이슈 번호·제목·본문 뒤에 `roles/poteto-rules.md` 규칙(새 브랜치 작업 및 `Closes #<이슈>`, 단계별 `gh issue comment`, 머지 방식, 배포 금지, `h:human`/`h:needs-you` 멈춤, 비밀값 금지)을 붙입니다. `[checks] required`가 있으면 필수 검사 이름도 규칙에 포함합니다.
+- 머지 방식(`[merge]`): `method = "queue"`(기본, `label = "queue"`)이면 필수 검사 통과·독립 검증·리뷰 후 `gh pr edit <PR> --add-label <label>`로 머지 큐에 올리고(`gh pr merge` 금지, 라벨 해제 시 원인 수정 후 재등록, 머지까지 대기), `method = "direct"`이면 `gh pr merge <PR> --squash --match-head-commit <검증한 HEAD>`로 머지합니다.
+- `h:ready`: `h:impl`이고 poteto 세션 터미널이 살아 있는 티켓 기준 동시 상한(2)을 지킨 뒤, 저장소 경로(`projects.toml` 경로)를 `cwd`로 `hc` 터미널을 먼저 띄우고 성공하면 `h:ready`를 떼고 `h:impl`을 붙입니다(라벨 변경 실패 시 터미널을 정리). worktree·브랜치 생성 및 단계 시간 상한 개입은 하지 않습니다.
+- `h:human` 해제: 세션이 `h:human`을 붙였다가 사람이 떼면, 세션 터미널이 살아 있을 때는 `"사람이 답했다. 이슈 댓글을 읽고 이어서 진행하라"`를 `hc send`로 전송하고, 죽었으면 같은 지시문 뒤에 `"이어서 진행, 이슈 댓글과 PR 상태부터 확인"`을 붙여 새 세션을 띄웁니다.
+- 이슈가 닫히면(`state = "closed"`, PR의 `Closes`로 닫힌 경우 포함) 해당 세션 터미널을 정리하고 `h:impl` 라벨을 뗍니다. 열려 있는 동안에는 종료된 터미널을 지우지 않습니다.
+- `baton status`와 `baton models --repo <경로>`에서 간단 모드의 `agent`·`model`을 확인할 수 있습니다.
 
 ## 시험
 

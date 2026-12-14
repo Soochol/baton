@@ -13,6 +13,7 @@ from baton.config import load_projects, load_repo_config
 from baton.github import GitClient, GitHubClient, H_LABELS
 from baton.hc import HcClient
 from baton.init import detect_verify_steps, is_github_url, run_init
+from tests.base import IsolatedTickTestCase
 from tests.test_harness import FakeResult
 from tests.test_issue import VALID_FEATURE
 
@@ -27,7 +28,7 @@ def _git_real_runner(cmd: list[str], cwd: Path | None = None) -> subprocess.Comp
     )
 
 
-class InitTest(unittest.TestCase):
+class InitTest(IsolatedTickTestCase):
     def _write_models_toml(self, path: Path) -> Path:
         path.write_text(
             """

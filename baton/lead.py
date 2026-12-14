@@ -462,6 +462,32 @@ class _LeadSnapshot:
     run_state: RunState
 
 
+def cleanup_ticket_terminals(
+    hc: HcClient,
+    ticket_ref: str,
+    *,
+    skip_terminal: Callable[[TerminalInfo], bool] | None = None,
+) -> None:
+    """Kill and remove hc terminals belonging to `ticket_ref` unless skipped."""
+    terminals = hc.ls(all_terminals=True, labels={"harness.ticket": ticket_ref})
+    for t in terminals:
+        if skip_terminal is not None and skip_terminal(t):
+            continue
+        target = t.id or t.name
+        if not target:
+            continue
+        detail = hc.get(target)
+        info = detail if detail is not None else t
+        if "harness.ticket" in info.labels and info.labels["harness.ticket"] != ticket_ref:
+            continue
+        if skip_terminal is not None and skip_terminal(info):
+            continue
+        final_target = info.id or info.name or target
+        if info.is_live:
+            hc.kill(final_target)
+        hc.rm(final_target)
+
+
 class TicketLead:
     def __init__(
         self,
@@ -1094,19 +1120,7 @@ class TicketLead:
             runtime.get("worker_sent_at", {}).pop(role, None)
 
     def _cleanup_workers(self, runtime: dict[str, Any]) -> None:
-        terminals = self.hc.ls(all_terminals=True, labels={"harness.ticket": self.ticket_ref})
-        for t in terminals:
-            if self._is_self_terminal(t):
-                continue
-            detail = self._enrich_terminal(t)
-            if self._is_self_terminal(detail):
-                continue
-            target = detail.id or detail.name
-            if not target:
-                continue
-            if detail.is_live:
-                self.hc.kill(target)
-            self.hc.rm(target)
+        cleanup_ticket_terminals(self.hc, self.ticket_ref, skip_terminal=self._is_self_terminal)
         runtime["terminals"] = {}
         runtime["worker_turns"] = {}
         runtime["worker_sent_at"] = {}

@@ -87,6 +87,11 @@ def _cmd_models(args: argparse.Namespace) -> int:
     models_cfg = load_models_config()
     repo_cfg = load_repo_config(Path(args.repo)) if args.repo else None
     resolved, warnings = resolve_models(models_cfg, repo_cfg)
+    if repo_cfg is not None and repo_cfg.lead.mode == "poteto":
+        sys.stdout.write(
+            f"lead (poteto): {repo_cfg.lead.agent} / {repo_cfg.lead.model} "
+            f"(permission_mode={repo_cfg.lead.permission_mode})\n"
+        )
     for role, rm in resolved.items():
         sys.stdout.write(f"{role}: {rm.agent} / {rm.model}\n")
     for w in warnings:

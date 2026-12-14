@@ -1,0 +1,1806 @@
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import io
+import json
+import os
+import stat
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import baton.config as baton_config
+import baton.lead as baton_lead
+import baton.tick as baton_tick
+from baton.cli import main as cli_main
+from baton.config import ChecksConfig, ConfigError, MergeConfig, RepoConfig
+from baton.github import ExternalCommandError, GitHubClient, Issue
+from baton.hc import HcClient
+from baton.tick import (
+    POTETO_HUMAN_ANSWERED_MESSAGE,
+    POTETO_RESUME_NOTE,
+    build_poteto_command,
+    build_poteto_prompt,
+    collect_status,
+    default_tick_lock_path,
+    run_tick,
+)
+from tests.base import IsolatedTickTestCase
+from tests.test_harness import FakeResult, _hc_get_item, _hc_ls_item
+from tests.test_issue import VALID_FEATURE
+
+
+def _make_issue(
+    number: int,
+    *,
+    title: str = "테스트 이슈",
+    body: str = VALID_FEATURE,
+    labels: list[str] | None = None,
+    author: str = "vally",
+    state: str = "OPEN",
+) -> dict[str, object]:
+    return {
+        "number": number,
+        "title": title,
+        "body": body,
+        "author": {"login": author},
+        "labels": [{"name": lbl} for lbl in (labels or ["h:ready"])],
+        "state": state,
+        "url": f"https://github.com/vally/baton-sandbox/issues/{number}",
+        "createdAt": "2026-12-14T01:00:00Z",
+        "updatedAt": "2026-12-14T01:00:00Z",
+    }
+
+
+def _extract_flag_values(cmd: list[str], flag: str) -> list[str]:
+    vals: list[str] = []
+    for i, token in enumerate(cmd):
+        if token == flag and i + 1 < len(cmd):
+            vals.append(cmd[i + 1])
+    return vals
+
+
+class PotetoModeTest(IsolatedTickTestCase):
+    def test_prompt_includes_rules_no_secrets_and_fake_claude_wrapper_execution(self) -> None:
+        issue = Issue(
+            number=17,
+            title='버그 "따옴표" 수정 ghp_1234567890abcdef',
+            body=(
+                "## 종류\nfeature\n\n"
+                "## 목표\n`echo $HOME` 과 $(whoami) 및 API_KEY=supersecretvalue99 처리\n"
+                "리터럴 {issue} {repo} {merge_rule} 유지\n"
+                "sk-abcdefghijklmnopqrstuvwxyz1234\n"
+            ),
+            author="vally",
+            labels=["h:ready"],
+            state="OPEN",
+            url="https://github.com/vally/baton-sandbox/issues/17",
+        )
+        prompt = build_poteto_prompt(repo_slug="vally/baton-sandbox", issue=issue)
+        lines = prompt.splitlines()
+        self.assertEqual(lines[0], "/poteto-mode")
+        self.assertIn("vally/baton-sandbox", prompt)
+        self.assertIn("#17", prompt)
+
+        # Rules from roles/poteto-rules.md are rendered and appended
+        for expected in (
+            '작업은 새 브랜치에서 하고 main에 직접 push하지 않는다. PR 본문에 "Closes #17".',
+            "진행 내용과 결과를 이슈(vally/baton-sandbox#17)에 gh issue comment로 단계마다 짧게 남긴다.",
+            "gh pr edit <PR> --add-label queue로 머지 큐에 올린다.",
+            "gh pr merge는 쓰지 않는다.",
+            "배포하지 않는다.",
+            "혼자 풀 수 없으면 이슈에 구체적인 질문을 댓글로 남기고 h:human, h:needs-you 라벨을 붙이고 멈춘다.",
+            "비밀값은 이슈·PR·댓글에 쓰지 않는다.",
+            "리터럴 {issue} {repo} {merge_rule} 유지",
+        ):
+            self.assertIn(expected, prompt)
+
+        # No secrets leaked into prompt
+        self.assertNotIn("ghp_1234567890abcdef", prompt)
+        self.assertNotIn("supersecretvalue99", prompt)
+        self.assertNotIn("sk-abcdefghijklmnopqrstuvwxyz1234", prompt)
+        self.assertIn("[REDACTED]", prompt)
+
+        # Run wrapper commands with fake `claude` and `agy` executables in PATH
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            bin_dir = tmp_path / "bin"
+            bin_dir.mkdir()
+            captured = tmp_path / "captured.json"
+            for tool_name in ("claude", "agy"):
+                fake_bin = bin_dir / tool_name
+                fake_bin.write_text(
+                    "#!/usr/bin/env python3\n"
+                    "import json, os, sys\n"
+                    f"with open({str(captured)!r}, 'w', encoding='utf-8') as f:\n"
+                    "    json.dump({'bin': sys.argv[0], 'argv': sys.argv[1:], 'cwd': os.getcwd()}, f, ensure_ascii=False)\n",
+                    encoding="utf-8",
+                )
+                fake_bin.chmod(fake_bin.stat().st_mode | stat.S_IEXEC)
+
+            prompt_file = tmp_path / "prompt with spaces.md"
+            prompt_file.write_text(prompt, encoding="utf-8")
+            env = dict(os.environ)
+            env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+
+            claude_cmd = build_poteto_command("claude", "claude-opus-5-5", "acceptEdits", prompt_file)
+            subprocess.run(claude_cmd, cwd=str(tmp_path), env=env, capture_output=True, text=True, check=True)
+            payload = json.loads(captured.read_text(encoding="utf-8"))
+            self.assertEqual(payload["argv"][:4], ["--model", "claude-opus-5-5", "--permission-mode", "acceptEdits"])
+            self.assertEqual(payload["argv"][4], prompt.rstrip("\n"))
+
+            agy_cmd = build_poteto_command("agy", "claude-opus-5-5-high", "accept-edits", prompt_file)
+            subprocess.run(agy_cmd, cwd=str(tmp_path), env=env, capture_output=True, text=True, check=True)
+            payload_agy = json.loads(captured.read_text(encoding="utf-8"))
+            self.assertEqual(
+                payload_agy["argv"][:5],
+                ["--model", "claude-opus-5-5-high", "--mode", "accept-edits", "-i"],
+            )
+            self.assertEqual(payload_agy["argv"][5], prompt.rstrip("\n"))
+
+            with self.assertRaises(ConfigError):
+                build_poteto_command("unknown", "m", "p", prompt_file)
+
+    def test_tick_poteto_launches_in_repo_cwd_and_cap_counts_only_live_impl(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "baton-sandbox"
+            repo.mkdir()
+            (repo / "baton.toml").write_text(
+                '[lead]\nmode = "poteto"\nmodel = "claude-opus-5-5"\npermission_mode = "acceptEdits"\n'
+                '[workspace]\nworktrees = "../wt"\nherdr_space = "sandbox"\n',
+                encoding="utf-8",
+            )
+            projects = root / "projects.toml"
+            projects.write_text(f'[[project]]\npath = "{repo}"\n', encoding="utf-8")
+            handoffs = root / "handoffs"
+            handoffs = root / "handoffs"
+
+            issues: list[dict[str, object]] = [
+                _make_issue(1, title="ready one", labels=["h:ready"]),
+                _make_issue(2, title="ready two (capped)", labels=["h:ready"]),
+                _make_issue(3, title="active poteto", labels=["h:impl"]),
+                # Dead/exited session with h:impl still on: must NOT count toward cap and must NOT escalate/relaunch
+                _make_issue(4, title="exited poteto", labels=["h:impl"]),
+            ]
+            terminals = [
+                {
+                    "address": "t-live-3",
+                    "name": "baton-sandbox-3",
+                    "state": "live",
+                    "status": {"state": "working"},
+                    "labels": {
+                        "harness.ticket": "vally/baton-sandbox#3",
+                        "harness.role": "lead",
+                        "harness.mode": "poteto",
+                    },
+                }
+            ]
+            hc_runs: list[list[str]] = []
+            label_edits: list[list[str]] = []
+            tab_renames: list[dict[str, object]] = []
+            git_calls: list[list[str]] = []
+
+            def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd and cmd[0] == "git":
+                    git_calls.append(cmd)
+                    return FakeResult(1, "", f"unexpected git call: {cmd}")
+                if cmd[:2] == ["hc", "ls"]:
+                    return FakeResult(0, json.dumps({"terminals": [_hc_ls_item(t) for t in terminals]}))
+                if cmd[:2] == ["hc", "get"]:
+                    target = cmd[3]
+                    for t in terminals:
+                        if t["address"] == target or t["name"] == target:
+                            return FakeResult(0, json.dumps(_hc_get_item(t)))
+                    return FakeResult(3, "", "not_found")
+                if cmd[:2] == ["hc", "run"]:
+                    hc_runs.append(cmd)
+                    return FakeResult(0, json.dumps({"address": "t-poteto-1"}))
+                if cmd[:2] == ["herdr-app", "ls"]:
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            {
+                                "spaces": [
+                                    {
+                                        "id": "sp1",
+                                        "name": "sandbox",
+                                        "tabs": [{"id": "tb-1", "terminals": [{"terminal": "t-poteto-1"}]}],
+                                    }
+                                ]
+                            }
+                        ),
+                    )
+                if cmd[:3] == ["herdr-app", "do", "tab.rename"]:
+                    tab_renames.append(json.loads(cmd[3]))
+                    return FakeResult(0, json.dumps({"ok": True}))
+                if cmd[:3] == ["gh", "repo", "view"]:
+                    if "nameWithOwner" in cmd:
+                        return FakeResult(0, json.dumps({"nameWithOwner": "vally/baton-sandbox"}))
+                    return FakeResult(0, json.dumps({"owner": {"login": "vally"}}))
+                if cmd[:3] == ["gh", "issue", "list"]:
+                    state = cmd[cmd.index("--state") + 1]
+                    lbl = cmd[cmd.index("--label") + 1]
+                    matched = [
+                        i
+                        for i in issues
+                        if str(i["state"]).lower() == state and any(x["name"] == lbl for x in i["labels"])  # type: ignore[attr-defined]
+                    ]
+                    return FakeResult(0, json.dumps(matched))
+                if cmd[:3] == ["gh", "issue", "edit"]:
+                    label_edits.append(cmd)
+                    return FakeResult(0, "")
+                if cmd[:2] == ["gh", "api"] and any("/timeline" in tok for tok in cmd):
+                    return FakeResult(0, "[]")
+                return FakeResult(1, "", f"unexpected: {cmd}")
+
+            # Dry-run makes no side effects
+            dry_decisions = run_tick(
+                dry_run=True,
+                projects_path=projects,
+                handoffs_root=handoffs,
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=io.StringIO(),
+                err=io.StringIO(),
+                tab_rename_sleep_fn=lambda _: None,
+            )
+            dry_by_num = {d.issue_number: d for d in dry_decisions}
+            self.assertEqual(dry_by_num[1].action, "would_launch")
+            self.assertEqual(dry_by_num[2].action, "skip")
+            self.assertIn("상한", dry_by_num[2].reason)
+            self.assertEqual(dry_by_num[3].action, "skip")
+            self.assertEqual(dry_by_num[4].action, "skip")
+            self.assertEqual(hc_runs, [])
+            self.assertEqual(label_edits, [])
+            self.assertEqual(git_calls, [])
+            self.assertFalse(handoffs.exists())
+
+            # Real run launches #1 in repo cwd, skips #2 (cap=2), skips #3 & #4 without intervention
+            decisions = run_tick(
+                dry_run=False,
+                projects_path=projects,
+                handoffs_root=handoffs,
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=io.StringIO(),
+                err=io.StringIO(),
+                tab_rename_sleep_fn=lambda _: None,
+            )
+            by_num = {d.issue_number: d for d in decisions}
+            self.assertEqual(by_num[1].action, "launch")
+            self.assertEqual(by_num[2].action, "skip")
+            self.assertEqual(by_num[3].action, "skip")
+            self.assertEqual(by_num[4].action, "skip")
+            self.assertEqual(git_calls, [])
+
+            # Labels: -h:ready +h:impl on #1 only (no escalation on #4)
+            self.assertEqual(len(label_edits), 1)
+            self.assertEqual(label_edits[0][3], "1")
+            self.assertEqual(_extract_flag_values(label_edits[0], "--remove-label"), ["h:ready"])
+            self.assertEqual(_extract_flag_values(label_edits[0], "--add-label"), ["h:impl"])
+
+            # Verify hc.run uses repo checkout as cwd (not worktree), labels, command, tab rename
+            self.assertEqual(len(hc_runs), 1)
+            hc_cmd = hc_runs[0]
+            self.assertEqual(Path(hc_cmd[hc_cmd.index("--cwd") + 1]), repo)
+            self.assertEqual(
+                set(_extract_flag_values(hc_cmd, "--label")),
+                {
+                    "harness.ticket=vally/baton-sandbox#1",
+                    "harness.role=lead",
+                    "harness.mode=poteto",
+                    "herdr.space=sp1",
+                },
+            )
+            wrapped = hc_cmd[hc_cmd.index("--") + 1 :]
+            self.assertEqual(wrapped[0:2], ["sh", "-c"])
+            self.assertEqual(wrapped[4], "claude-opus-5-5")
+            self.assertEqual(wrapped[5], "acceptEdits")
+            prompt_file = Path(wrapped[6])
+            self.assertTrue(prompt_file.is_file())
+            self.assertTrue(prompt_file.read_text(encoding="utf-8").startswith("/poteto-mode\n"))
+            self.assertEqual(tab_renames, [{"id": "tb-1", "name": "#1 ready one"}])
+
+    def test_tick_poteto_closed_issue_cleans_terminal_and_removes_h_impl(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "baton-sandbox"
+            repo.mkdir()
+            (repo / "baton.toml").write_text('[lead]\nmode = "poteto"\n', encoding="utf-8")
+            projects = root / "projects.toml"
+            projects.write_text(f'[[project]]\npath = "{repo}"\n', encoding="utf-8")
+            handoffs = root / "handoffs"
+
+            issues_state: dict[int, dict[str, object]] = {
+                # #8: closed while h:impl and live terminal remain
+                8: _make_issue(8, title="closed with impl", labels=["h:impl"], state="CLOSED"),
+                # #9: closed with h:impl already gone, but live poteto terminal remains
+                9: _make_issue(9, title="closed without impl", labels=[], state="CLOSED"),
+            }
+            terminals = [
+                {
+                    "address": "t-poteto-8",
+                    "name": "baton-sandbox-8",
+                    "state": "live",
+                    "status": {"state": "idle"},
+                    "labels": {
+                        "harness.ticket": "vally/baton-sandbox#8",
+                        "harness.role": "lead",
+                        "harness.mode": "poteto",
+                    },
+                },
+                {
+                    "address": "t-poteto-9",
+                    "name": "baton-sandbox-9",
+                    "state": "live",
+                    "status": {"state": "idle"},
+                    "labels": {
+                        "harness.ticket": "vally/baton-sandbox#9",
+                        "harness.role": "lead",
+                        "harness.mode": "poteto",
+                    },
+                },
+            ]
+            killed: list[str] = []
+            removed: list[str] = []
+
+            def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd[:2] == ["hc", "ls"]:
+                    return FakeResult(0, json.dumps({"terminals": [_hc_ls_item(t) for t in terminals]}))
+                if cmd[:2] == ["hc", "get"]:
+                    target = cmd[3]
+                    for t in terminals:
+                        if t["address"] == target or t["name"] == target:
+                            return FakeResult(0, json.dumps(_hc_get_item(t)))
+                    return FakeResult(3, "", "not_found")
+                if cmd[:2] == ["hc", "kill"]:
+                    killed.append(cmd[3])
+                    return FakeResult(0, "")
+                if cmd[:2] == ["hc", "rm"]:
+                    removed.append(cmd[3])
+                    return FakeResult(0, "")
+                if cmd[:3] == ["gh", "repo", "view"]:
+                    if "nameWithOwner" in cmd:
+                        return FakeResult(0, json.dumps({"nameWithOwner": "vally/baton-sandbox"}))
+                    return FakeResult(0, json.dumps({"owner": {"login": "vally"}}))
+                if cmd[:3] == ["gh", "issue", "list"]:
+                    state = cmd[cmd.index("--state") + 1]
+                    lbl = cmd[cmd.index("--label") + 1]
+                    matched = [
+                        i
+                        for i in issues_state.values()
+                        if str(i["state"]).lower() == state and any(x["name"] == lbl for x in i["labels"])  # type: ignore[attr-defined]
+                    ]
+                    return FakeResult(0, json.dumps(matched))
+                if cmd[:3] == ["gh", "issue", "view"]:
+                    num = int(cmd[3])
+                    return FakeResult(0, json.dumps(issues_state[num]))
+                if cmd[:3] == ["gh", "issue", "edit"]:
+                    num = int(cmd[3])
+                    cur_labels: list[dict[str, str]] = issues_state[num]["labels"]  # type: ignore[assignment]
+                    to_remove = set(_extract_flag_values(cmd, "--remove-label"))
+                    issues_state[num]["labels"] = [x for x in cur_labels if x["name"] not in to_remove]
+                    return FakeResult(0, "")
+                return FakeResult(1, "", f"unexpected: {cmd}")
+
+            dry = run_tick(
+                dry_run=True,
+                projects_path=projects,
+                handoffs_root=handoffs,
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=io.StringIO(),
+                err=io.StringIO(),
+            )
+            self.assertEqual({d.issue_number: d.action for d in dry}, {8: "would_cleanup", 9: "would_cleanup"})
+            self.assertEqual(killed, [])
+            self.assertEqual(removed, [])
+
+            decisions = run_tick(
+                dry_run=False,
+                projects_path=projects,
+                handoffs_root=handoffs,
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=io.StringIO(),
+                err=io.StringIO(),
+            )
+            self.assertEqual({d.issue_number: d.action for d in decisions}, {8: "cleanup", 9: "cleanup"})
+            self.assertEqual(killed, ["t-poteto-8", "t-poteto-9"])
+            self.assertEqual(removed, ["t-poteto-8", "t-poteto-9"])
+            self.assertEqual(issues_state[8]["labels"], [])
+
+    def test_status_shows_poteto_and_script_mode_unchanged(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            poteto_repo = root / "poteto-repo"
+            script_repo = root / "script-repo"
+            poteto_repo.mkdir()
+            script_repo.mkdir()
+            (poteto_repo / "baton.toml").write_text(
+                '[lead]\nmode = "poteto"\nagent = "agy"\n',
+                encoding="utf-8",
+            )
+            (script_repo / "baton.toml").write_text(
+                '[verify]\nlocal = []\n[workspace]\nworktrees = "../wt-s"\n',
+                encoding="utf-8",
+            )
+            projects = root / "projects.toml"
+            projects.write_text(
+                f'[[project]]\npath = "{poteto_repo}"\n[[project]]\npath = "{script_repo}"\n',
+                encoding="utf-8",
+            )
+            handoffs = root / "handoffs"
+
+            terminals = [
+                {
+                    "address": "t-p1",
+                    "name": "poteto-repo-1",
+                    "state": "live",
+                    "status": {"state": "working"},
+                    "labels": {
+                        "harness.ticket": "vally/poteto-repo#1",
+                        "harness.role": "lead",
+                        "harness.mode": "poteto",
+                    },
+                }
+            ]
+            hc_runs: list[list[str]] = []
+
+            def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd[:2] == ["hc", "ls"]:
+                    return FakeResult(0, json.dumps({"terminals": [_hc_ls_item(t) for t in terminals]}))
+                if cmd[:2] == ["hc", "get"]:
+                    target = cmd[3]
+                    for t in terminals:
+                        if t["address"] == target or t["name"] == target:
+                            return FakeResult(0, json.dumps(_hc_get_item(t)))
+                    return FakeResult(3, "", "not_found")
+                if cmd[:2] == ["hc", "run"]:
+                    hc_runs.append(cmd)
+                    return FakeResult(0, json.dumps({"address": "t-script-2"}))
+                if cmd[:3] == ["gh", "repo", "view"]:
+                    slug = "vally/poteto-repo" if cwd == poteto_repo else "vally/script-repo"
+                    if "nameWithOwner" in cmd:
+                        return FakeResult(0, json.dumps({"nameWithOwner": slug}))
+                    return FakeResult(0, json.dumps({"owner": {"login": "vally"}}))
+                if cmd[:3] == ["gh", "issue", "list"]:
+                    repo_arg = cmd[cmd.index("-R") + 1]
+                    state = cmd[cmd.index("--state") + 1]
+                    lbl = cmd[cmd.index("--label") + 1]
+                    if state == "open" and repo_arg == "vally/poteto-repo" and lbl == "h:impl":
+                        return FakeResult(0, json.dumps([_make_issue(1, title="poteto impl", labels=["h:impl"])]))
+                    if state == "open" and repo_arg == "vally/script-repo" and lbl == "h:ready":
+                        return FakeResult(0, json.dumps([_make_issue(2, title="script ready", labels=["h:ready"])]))
+                    return FakeResult(0, "[]")
+                if cmd[:2] == ["gh", "api"] and any("/timeline" in tok for tok in cmd):
+                    return FakeResult(0, "[]")
+                return FakeResult(1, "", f"unexpected: {cmd}")
+
+            # 1. status and models show poteto agent & model clearly
+            status_out = io.StringIO()
+            rows = collect_status(
+                projects_path=projects,
+                handoffs_root=handoffs,
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=status_out,
+            )
+            by_ticket = {r["ticket"]: r for r in rows}
+            self.assertIn("vally/poteto-repo#1", by_ticket)
+            self.assertEqual(by_ticket["vally/poteto-repo#1"]["lead"], "poteto (agy/claude-opus-5-5-high: working)")
+            self.assertEqual(by_ticket["vally/script-repo#2"]["lead"], "-")
+            self.assertIn("poteto (agy/claude-opus-5-5-high: working)", status_out.getvalue())
+
+            models_out = io.StringIO()
+            with contextlib.redirect_stdout(models_out):
+                self.assertEqual(cli_main(["models", "--repo", str(poteto_repo)]), 0)
+            self.assertIn("lead (poteto): agy / claude-opus-5-5-high", models_out.getvalue())
+
+            # 2. tick launches agy poteto session for ready issue, or script lead for script-repo
+            decisions = run_tick(
+                projects_path=projects,
+                handoffs_root=handoffs,
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=io.StringIO(),
+                err=io.StringIO(),
+            )
+            by_num = {(d.repo_path.name, d.issue_number): d for d in decisions}
+            self.assertEqual(by_num[("poteto-repo", 1)].action, "skip")
+            self.assertEqual(by_num[("script-repo", 2)].action, "launch")
+            self.assertEqual(len(hc_runs), 1)
+            script_cmd = hc_runs[0]
+            self.assertEqual(Path(script_cmd[script_cmd.index("--cwd") + 1]), script_repo)
+            self.assertNotIn("harness.mode=poteto", _extract_flag_values(script_cmd, "--label"))
+            sep = script_cmd.index("--")
+            self.assertEqual(script_cmd[sep + 2 :], ["lead", "vally/script-repo#2"])
+
+    def test_tick_poteto_agy_launches_agy_command_with_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "agy-repo"
+            repo.mkdir()
+            (repo / "baton.toml").write_text('[lead]\nmode = "poteto"\nagent = "agy"\n', encoding="utf-8")
+            projects = root / "projects.toml"
+            projects.write_text(f'[[project]]\npath = "{repo}"\n', encoding="utf-8")
+            handoffs = root / "handoffs"
+            handoffs = root / "handoffs"
+            hc_runs: list[list[str]] = []
+
+            def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd[:2] == ["hc", "ls"]:
+                    return FakeResult(0, json.dumps({"terminals": []}))
+                if cmd[:2] == ["hc", "run"]:
+                    hc_runs.append(cmd)
+                    return FakeResult(0, json.dumps({"address": "t-agy-1"}))
+                if cmd[:3] == ["gh", "repo", "view"]:
+                    if "nameWithOwner" in cmd:
+                        return FakeResult(0, json.dumps({"nameWithOwner": "vally/agy-repo"}))
+                    return FakeResult(0, json.dumps({"owner": {"login": "vally"}}))
+                if cmd[:3] == ["gh", "issue", "list"]:
+                    state = cmd[cmd.index("--state") + 1]
+                    lbl = cmd[cmd.index("--label") + 1]
+                    if state == "open" and lbl == "h:ready":
+                        return FakeResult(0, json.dumps([_make_issue(1, title="agy issue", labels=["h:ready"])]))
+                    return FakeResult(0, "[]")
+                if cmd[:3] == ["gh", "issue", "edit"]:
+                    return FakeResult(0, "")
+                if cmd[:2] == ["gh", "api"] and any("/timeline" in tok for tok in cmd):
+                    return FakeResult(0, "[]")
+                return FakeResult(1, "", f"unexpected: {cmd}")
+
+            decisions = run_tick(
+                projects_path=projects,
+                handoffs_root=handoffs,
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=io.StringIO(),
+                err=io.StringIO(),
+            )
+            self.assertEqual(len(decisions), 1)
+            self.assertEqual(decisions[0].action, "launch")
+            self.assertEqual(len(hc_runs), 1)
+            wrapped = hc_runs[0][hc_runs[0].index("--") + 1 :]
+            self.assertEqual(wrapped[0], "sh")
+            self.assertEqual(wrapped[1], "-c")
+            self.assertIn("exec agy --model", wrapped[2])
+            self.assertEqual(wrapped[4], "claude-opus-5-5-high")
+            self.assertEqual(wrapped[5], "accept-edits")
+            self.assertTrue(Path(wrapped[6]).read_text(encoding="utf-8").startswith("/poteto-mode\n"))
+
+    def test_tick_poteto_launches_terminal_before_label_edit_and_handles_failures(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "baton-sandbox"
+            repo.mkdir()
+            (repo / "baton.toml").write_text('[lead]\nmode = "poteto"\n', encoding="utf-8")
+            projects = root / "projects.toml"
+            projects.write_text(f'[[project]]\npath = "{repo}"\n', encoding="utf-8")
+            handoffs = root / "handoffs"
+            handoffs = root / "handoffs"
+            lock_path = root / "tick.lock"
+
+            # 1. Success order: hc.run happens BEFORE gh.issue.edit
+            events: list[tuple[str, object]] = []
+
+            def runner_ok(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd[:2] == ["hc", "ls"]:
+                    return FakeResult(0, json.dumps({"terminals": []}))
+                if cmd[:2] == ["hc", "run"]:
+                    events.append(("hc_run", cmd))
+                    return FakeResult(0, json.dumps({"address": "t-poteto-1"}))
+                if cmd[:3] == ["gh", "repo", "view"]:
+                    if "nameWithOwner" in cmd:
+                        return FakeResult(0, json.dumps({"nameWithOwner": "vally/baton-sandbox"}))
+                    return FakeResult(0, json.dumps({"owner": {"login": "vally"}}))
+                if cmd[:3] == ["gh", "issue", "list"]:
+                    lbl = cmd[cmd.index("--label") + 1]
+                    if cmd[cmd.index("--state") + 1] == "open" and lbl == "h:ready":
+                        return FakeResult(0, json.dumps([_make_issue(1, title="order test", labels=["h:ready"])]))
+                    return FakeResult(0, "[]")
+                if cmd[:3] == ["gh", "issue", "edit"]:
+                    events.append(("gh_edit", cmd))
+                    return FakeResult(0, "")
+                if cmd[:2] == ["gh", "api"] and any("/timeline" in tok for tok in cmd):
+                    return FakeResult(0, "[]")
+                return FakeResult(1, "", f"unexpected: {cmd}")
+
+            decisions = run_tick(
+                projects_path=projects,
+                handoffs_root=handoffs,
+                lock_path=lock_path,
+                gh=GitHubClient(runner=runner_ok),
+                hc=HcClient(runner=runner_ok),
+                out=io.StringIO(),
+                err=io.StringIO(),
+            )
+            self.assertEqual(len(decisions), 1)
+            self.assertEqual(decisions[0].action, "launch")
+            self.assertEqual([e[0] for e in events], ["hc_run", "gh_edit"])
+
+            # 2. hc.run failure: h:ready must NOT be edited
+            events.clear()
+
+            def runner_launch_fail(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd[:2] == ["hc", "run"]:
+                    events.append(("hc_run", cmd))
+                    return FakeResult(1, "", "hc launch failed")
+                return runner_ok(cmd, cwd)
+
+            with self.assertRaises(ExternalCommandError):
+                run_tick(
+                    projects_path=projects,
+                    handoffs_root=handoffs,
+                    lock_path=lock_path,
+                    gh=GitHubClient(runner=runner_launch_fail),
+                    hc=HcClient(runner=runner_launch_fail),
+                    out=io.StringIO(),
+                    err=io.StringIO(),
+                )
+            self.assertEqual([e[0] for e in events], ["hc_run"])
+
+            # 3. gh.issue.edit failure after launch: launched terminal must be killed and removed
+            events.clear()
+
+            def runner_edit_fail(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd[:3] == ["gh", "issue", "edit"]:
+                    events.append(("gh_edit", cmd))
+                    return FakeResult(1, "", "gh edit failed")
+                if cmd[:2] == ["hc", "kill"]:
+                    events.append(("hc_kill", cmd[3]))
+                    return FakeResult(0, "")
+                if cmd[:2] == ["hc", "rm"]:
+                    events.append(("hc_rm", cmd[3]))
+                    return FakeResult(0, "")
+                return runner_ok(cmd, cwd)
+
+            with self.assertRaises(ExternalCommandError):
+                run_tick(
+                    projects_path=projects,
+                    handoffs_root=handoffs,
+                    lock_path=lock_path,
+                    gh=GitHubClient(runner=runner_edit_fail),
+                    hc=HcClient(runner=runner_edit_fail),
+                    out=io.StringIO(),
+                    err=io.StringIO(),
+                )
+            self.assertEqual(
+                [(kind, val if kind != "hc_run" and kind != "gh_edit" else kind) for kind, val in events],
+                [("hc_run", "hc_run"), ("gh_edit", "gh_edit"), ("hc_kill", "t-poteto-1"), ("hc_rm", "t-poteto-1")],
+            )
+
+    def test_tick_flock_prevents_concurrent_overlap_for_poteto_and_script(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            xdg_state = root / "state"
+            script_repo = root / "script-repo"
+            script_repo.mkdir()
+            (script_repo / "baton.toml").write_text('[verify]\nlocal = []\n', encoding="utf-8")
+            projects = root / "projects.toml"
+            projects.write_text(f'[[project]]\npath = "{script_repo}"\n', encoding="utf-8")
+
+            with mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(xdg_state)}, clear=False):
+                lock_path = default_tick_lock_path()
+                self.assertEqual(lock_path, xdg_state / "baton" / "tick.lock")
+                lock_path.parent.mkdir(parents=True, exist_ok=True)
+
+                # Hold lock via open file descriptor -> cli_main(["tick", ...]) exits 0 with one line
+                with lock_path.open("a+", encoding="utf-8") as holder:
+                    fcntl.flock(holder.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    try:
+                        cli_out = io.StringIO()
+                        with contextlib.redirect_stdout(cli_out):
+                            rc = cli_main(["tick", "--projects", str(projects)])
+                        self.assertEqual(rc, 0)
+                        self.assertEqual(cli_out.getvalue(), "다른 tick 실행 중\n")
+                    finally:
+                        fcntl.flock(holder.fileno(), fcntl.LOCK_UN)
+
+            # Explicit lock_path with script-mode run_tick: blocked while locked, runs once unlocked
+            custom_lock = root / "custom.lock"
+            custom_lock.parent.mkdir(parents=True, exist_ok=True)
+            calls: list[list[str]] = []
+            hc_runs: list[list[str]] = []
+
+            def script_runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                calls.append(cmd)
+                if cmd[:2] == ["hc", "ls"]:
+                    return FakeResult(0, json.dumps({"terminals": []}))
+                if cmd[:2] == ["hc", "run"]:
+                    hc_runs.append(cmd)
+                    return FakeResult(0, json.dumps({"address": "t-s-1"}))
+                if cmd[:3] == ["gh", "repo", "view"]:
+                    if "nameWithOwner" in cmd:
+                        return FakeResult(0, json.dumps({"nameWithOwner": "vally/script-repo"}))
+                    return FakeResult(0, json.dumps({"owner": {"login": "vally"}}))
+                if cmd[:3] == ["gh", "issue", "list"]:
+                    lbl = cmd[cmd.index("--label") + 1]
+                    if lbl == "h:ready":
+                        return FakeResult(0, json.dumps([_make_issue(5, title="script ready", labels=["h:ready"])]))
+                    return FakeResult(0, "[]")
+                return FakeResult(1, "", f"unexpected: {cmd}")
+
+            with custom_lock.open("a+", encoding="utf-8") as holder:
+                fcntl.flock(holder.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                try:
+                    blocked_out = io.StringIO()
+                    blocked_decisions = run_tick(
+                        projects_path=projects,
+                        lock_path=custom_lock,
+                        gh=GitHubClient(runner=script_runner),
+                        hc=HcClient(runner=script_runner),
+                        out=blocked_out,
+                        err=io.StringIO(),
+                    )
+                    self.assertEqual(blocked_decisions, [])
+                    self.assertEqual(blocked_out.getvalue(), "다른 tick 실행 중\n")
+                    self.assertEqual(calls, [])
+                finally:
+                    fcntl.flock(holder.fileno(), fcntl.LOCK_UN)
+
+            resumed_decisions = run_tick(
+                projects_path=projects,
+                lock_path=custom_lock,
+                gh=GitHubClient(runner=script_runner),
+                hc=HcClient(runner=script_runner),
+                out=io.StringIO(),
+                err=io.StringIO(),
+            )
+            self.assertEqual(len(resumed_decisions), 1)
+            self.assertEqual(resumed_decisions[0].action, "launch")
+            self.assertEqual(len(hc_runs), 1)
+
+    def test_tick_keeps_finished_poteto_terminal_while_open_and_cleans_on_close_or_script(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            poteto_repo = root / "poteto-repo"
+            script_repo = root / "script-repo"
+            poteto_repo.mkdir()
+            script_repo.mkdir()
+            (poteto_repo / "baton.toml").write_text('[lead]\nmode = "poteto"\n', encoding="utf-8")
+            (script_repo / "baton.toml").write_text('[verify]\nlocal = []\n', encoding="utf-8")
+            projects = root / "projects.toml"
+            projects.write_text(
+                f'[[project]]\npath = "{poteto_repo}"\n[[project]]\npath = "{script_repo}"\n',
+                encoding="utf-8",
+            )
+            handoffs = root / "handoffs"
+            lock_path = root / "tick.lock"
+
+            poteto_issues: dict[int, dict[str, object]] = {
+                10: _make_issue(10, title="open crashed poteto", labels=["h:impl"], state="OPEN"),
+                11: _make_issue(11, title="closed no label finished poteto", labels=[], state="CLOSED"),
+                12: _make_issue(12, title="closed impl finished poteto", labels=["h:impl"], state="CLOSED"),
+                13: _make_issue(13, title="open ready poteto", labels=["h:ready"], state="OPEN"),
+            }
+            terminals = [
+                {
+                    "address": "t-poteto-10",
+                    "name": "poteto-repo-10",
+                    "state": "finished",
+                    "status": None,
+                    "labels": {
+                        "harness.ticket": "vally/poteto-repo#10",
+                        "harness.role": "lead",
+                        "harness.mode": "poteto",
+                    },
+                },
+                {
+                    "address": "t-poteto-11",
+                    "name": "poteto-repo-11",
+                    "state": "finished",
+                    "status": None,
+                    "labels": {
+                        "harness.ticket": "vally/poteto-repo#11",
+                        "harness.role": "lead",
+                        "harness.mode": "poteto",
+                    },
+                },
+                {
+                    "address": "t-poteto-12",
+                    "name": "poteto-repo-12",
+                    "state": "finished",
+                    "status": None,
+                    "labels": {
+                        "harness.ticket": "vally/poteto-repo#12",
+                        "harness.role": "lead",
+                        "harness.mode": "poteto",
+                    },
+                },
+                {
+                    "address": "t-script-99",
+                    "name": "script-repo-99",
+                    "state": "finished",
+                    "status": None,
+                    "labels": {
+                        "harness.ticket": "vally/script-repo#99",
+                        "harness.role": "lead",
+                    },
+                },
+            ]
+            removed: list[str] = []
+            killed: list[str] = []
+            hc_runs: list[list[str]] = []
+
+            def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd[:2] == ["hc", "ls"]:
+                    return FakeResult(0, json.dumps({"terminals": [_hc_ls_item(t) for t in terminals]}))
+                if cmd[:2] == ["hc", "get"]:
+                    target = cmd[3]
+                    for t in terminals:
+                        if t["address"] == target or t["name"] == target:
+                            return FakeResult(0, json.dumps(_hc_get_item(t)))
+                    return FakeResult(3, "", "not_found")
+                if cmd[:2] == ["hc", "kill"]:
+                    killed.append(cmd[3])
+                    return FakeResult(0, "")
+                if cmd[:2] == ["hc", "rm"]:
+                    removed.append(cmd[3])
+                    return FakeResult(0, "")
+                if cmd[:2] == ["hc", "run"]:
+                    hc_runs.append(cmd)
+                    return FakeResult(0, json.dumps({"address": "t-poteto-13"}))
+                if cmd[:3] == ["gh", "repo", "view"]:
+                    slug = "vally/poteto-repo" if cwd == poteto_repo else "vally/script-repo"
+                    if "nameWithOwner" in cmd:
+                        return FakeResult(0, json.dumps({"nameWithOwner": slug}))
+                    return FakeResult(0, json.dumps({"owner": {"login": "vally"}}))
+                if cmd[:3] == ["gh", "issue", "list"]:
+                    repo_arg = cmd[cmd.index("-R") + 1]
+                    if repo_arg != "vally/poteto-repo":
+                        return FakeResult(0, "[]")
+                    state = cmd[cmd.index("--state") + 1]
+                    lbl = cmd[cmd.index("--label") + 1]
+                    matched = [
+                        i
+                        for i in poteto_issues.values()
+                        if str(i["state"]).lower() == state and any(x["name"] == lbl for x in i["labels"])  # type: ignore[attr-defined]
+                    ]
+                    return FakeResult(0, json.dumps(matched))
+                if cmd[:3] == ["gh", "issue", "view"]:
+                    num = int(cmd[3])
+                    return FakeResult(0, json.dumps(poteto_issues[num]))
+                if cmd[:3] == ["gh", "issue", "edit"]:
+                    num = int(cmd[3])
+                    cur_labels: list[dict[str, str]] = poteto_issues[num]["labels"]  # type: ignore[assignment]
+                    to_remove = set(_extract_flag_values(cmd, "--remove-label"))
+                    to_add = _extract_flag_values(cmd, "--add-label")
+                    kept = [x for x in cur_labels if x["name"] not in to_remove]
+                    for lbl in to_add:
+                        if not any(x["name"] == lbl for x in kept):
+                            kept.append({"name": lbl})
+                    poteto_issues[num]["labels"] = kept
+                    return FakeResult(0, "")
+                if cmd[:2] == ["gh", "api"] and any("/timeline" in tok for tok in cmd):
+                    return FakeResult(0, "[]")
+                return FakeResult(1, "", f"unexpected: {cmd}")
+
+            dry_decisions = run_tick(
+                dry_run=True,
+                projects_path=projects,
+                handoffs_root=handoffs,
+                lock_path=lock_path,
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=io.StringIO(),
+                err=io.StringIO(),
+            )
+            dry_by_num = {d.issue_number: d for d in dry_decisions}
+            self.assertEqual(dry_by_num[10].action, "skip")
+            self.assertEqual(dry_by_num[11].action, "would_cleanup")
+            self.assertEqual(dry_by_num[12].action, "would_cleanup")
+            self.assertEqual(dry_by_num[13].action, "would_launch")
+            self.assertEqual(removed, [])
+            self.assertEqual(killed, [])
+            self.assertEqual(hc_runs, [])
+            self.assertEqual(poteto_issues[12]["labels"], [{"name": "h:impl"}])
+
+            decisions = run_tick(
+                dry_run=False,
+                projects_path=projects,
+                handoffs_root=handoffs,
+                lock_path=lock_path,
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=io.StringIO(),
+                err=io.StringIO(),
+            )
+            by_num = {d.issue_number: d for d in decisions}
+            self.assertEqual(by_num[10].action, "skip")
+            self.assertEqual(by_num[11].action, "cleanup")
+            self.assertEqual(by_num[12].action, "cleanup")
+            self.assertEqual(by_num[13].action, "launch")
+
+            # Open poteto finished terminal #10 MUST NOT be removed; script #99 and closed poteto #11/#12 MUST be removed
+            self.assertNotIn("t-poteto-10", removed)
+            self.assertIn("t-script-99", removed)
+            self.assertIn("t-poteto-11", removed)
+            self.assertIn("t-poteto-12", removed)
+            self.assertEqual(killed, [])
+            self.assertEqual(poteto_issues[12]["labels"], [])
+            self.assertEqual(len(hc_runs), 1)
+
+    def test_isolated_tick_lock_uses_temp_xdg_state_home(self) -> None:
+        real_default = Path.home() / ".local" / "state" / "baton" / "tick.lock"
+        isolated_lock = default_tick_lock_path()
+        self.assertEqual(isolated_lock, Path(self._isolated_state_dir.name) / "baton" / "tick.lock")
+        self.assertNotEqual(isolated_lock.resolve(), real_default.resolve())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            projects = Path(tmp) / "projects.toml"
+            projects.write_text("", encoding="utf-8")
+            decisions = run_tick(projects_path=projects, out=io.StringIO(), err=io.StringIO())
+            self.assertEqual(decisions, [])
+            self.assertTrue(isolated_lock.exists())
+
+    def test_prompt_merge_rules_queue_direct_and_required_checks(self) -> None:
+        issue = Issue(
+            number=42,
+            title="규칙 테스트",
+            body="## 목표\n테스트\n",
+            author="vally",
+            labels=["h:ready"],
+            state="OPEN",
+            url="https://github.com/vally/baton-sandbox/issues/42",
+        )
+
+        # 1. queue without required checks (custom label)
+        cfg_queue_no_req = RepoConfig(
+            root=Path("/tmp/repo"),
+            checks=ChecksConfig(required=[]),
+            merge=MergeConfig(method="queue", label="merge-queue"),
+        )
+        p_queue_no_req = build_poteto_prompt(
+            repo_slug="vally/baton-sandbox",
+            issue=issue,
+            repo_cfg=cfg_queue_no_req,
+        )
+        self.assertIn(
+            "필수 검사가 통과하고 독립 검증·리뷰가 끝나면 gh pr edit <PR> --add-label merge-queue로 머지 큐에 올린다. "
+            "gh pr merge는 쓰지 않는다. 큐가 라벨을 떼면(충돌·CI 실패) 원인을 고쳐 다시 올린다. 머지될 때까지 지켜본다.",
+            p_queue_no_req,
+        )
+        self.assertNotIn("필수 검사:", p_queue_no_req)
+
+        # 2. queue with required checks
+        cfg_queue_req = RepoConfig(
+            root=Path("/tmp/repo"),
+            checks=ChecksConfig(required=["ci-ok", "lint"]),
+            merge=MergeConfig(method="queue", label="queue"),
+        )
+        p_queue_req = build_poteto_prompt(
+            repo_slug="vally/baton-sandbox",
+            issue=issue,
+            repo_cfg=cfg_queue_req,
+        )
+        self.assertIn("gh pr edit <PR> --add-label queue로 머지 큐에 올린다.", p_queue_req)
+        self.assertIn("(필수 검사: ci-ok, lint)", p_queue_req)
+
+        # 3. direct without required checks
+        cfg_direct_no_req = RepoConfig(
+            root=Path("/tmp/repo"),
+            checks=ChecksConfig(required=[]),
+            merge=MergeConfig(method="direct", label="queue"),
+        )
+        p_direct_no_req = build_poteto_prompt(
+            repo_slug="vally/baton-sandbox",
+            issue=issue,
+            repo_cfg=cfg_direct_no_req,
+        )
+        self.assertIn(
+            "필수 검사가 통과하고 독립 검증·리뷰가 끝나면 "
+            "gh pr merge <PR> --squash --match-head-commit <검증한 HEAD>로 머지한다.",
+            p_direct_no_req,
+        )
+        self.assertNotIn("gh pr edit <PR> --add-label", p_direct_no_req)
+        self.assertNotIn("필수 검사:", p_direct_no_req)
+
+        # 4. direct with required checks
+        cfg_direct_req = RepoConfig(
+            root=Path("/tmp/repo"),
+            checks=ChecksConfig(required=["ci-ok"]),
+            merge=MergeConfig(method="direct"),
+        )
+        p_direct_req = build_poteto_prompt(
+            repo_slug="vally/baton-sandbox",
+            issue=issue,
+            repo_cfg=cfg_direct_req,
+        )
+        self.assertIn("gh pr merge <PR> --squash --match-head-commit <검증한 HEAD>로 머지한다.", p_direct_req)
+        self.assertIn("(필수 검사: ci-ok)", p_direct_req)
+
+    def test_tick_poteto_human_cleared_resumes_live_and_relaunches_dead(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "baton-sandbox"
+            repo.mkdir()
+            (repo / "baton.toml").write_text(
+                '[lead]\nmode = "poteto"\n[checks]\nrequired = ["ci-ok"]\n[merge]\nmethod = "direct"\n',
+                encoding="utf-8",
+            )
+            projects = root / "projects.toml"
+            projects.write_text(f'[[project]]\npath = "{repo}"\n', encoding="utf-8")
+            handoffs = root / "handoffs"
+            handoffs = root / "handoffs"
+
+            issues: dict[int, dict[str, object]] = {
+                20: _make_issue(20, title="live human blocked", labels=["h:impl", "h:human", "h:needs-you"]),
+                21: _make_issue(21, title="dead human blocked", labels=["h:impl", "h:human", "h:needs-you"]),
+                22: _make_issue(22, title="normal impl", labels=["h:impl"]),
+            }
+            terminals: list[dict[str, object]] = [
+                {
+                    "address": "t-poteto-20",
+                    "name": "baton-sandbox-20",
+                    "state": "live",
+                    "status": {"state": "idle"},
+                    "labels": {
+                        "harness.ticket": "vally/baton-sandbox#20",
+                        "harness.role": "lead",
+                        "harness.mode": "poteto",
+                    },
+                },
+                {
+                    "address": "t-poteto-21",
+                    "name": "baton-sandbox-21",
+                    "state": "finished",
+                    "status": None,
+                    "labels": {
+                        "harness.ticket": "vally/baton-sandbox#21",
+                        "harness.role": "lead",
+                        "harness.mode": "poteto",
+                    },
+                },
+            ]
+            hc_sends: list[tuple[str, str]] = []
+            hc_runs: list[list[str]] = []
+            hc_rms: list[str] = []
+            label_edits: list[list[str]] = []
+
+            def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd[:2] == ["hc", "ls"]:
+                    return FakeResult(0, json.dumps({"terminals": [_hc_ls_item(t) for t in terminals]}))
+                if cmd[:2] == ["hc", "get"]:
+                    target = cmd[3]
+                    for t in terminals:
+                        if t["address"] == target or t["name"] == target:
+                            return FakeResult(0, json.dumps(_hc_get_item(t)))
+                    return FakeResult(3, "", "not_found")
+                if cmd[:2] == ["hc", "send"]:
+                    hc_sends.append((cmd[-2], cmd[-1]))
+                    return FakeResult(0, json.dumps({"sent": True}))
+                if cmd[:2] == ["hc", "rm"]:
+                    hc_rms.append(cmd[3])
+                    terminals[:] = [t for t in terminals if t["address"] != cmd[3] and t["name"] != cmd[3]]
+                    return FakeResult(0, "")
+                if cmd[:2] == ["hc", "run"]:
+                    hc_runs.append(cmd)
+                    terminals.append(
+                        {
+                            "address": "t-poteto-21-new",
+                            "name": "baton-sandbox-21",
+                            "state": "live",
+                            "status": {"state": "working"},
+                            "labels": {
+                                "harness.ticket": "vally/baton-sandbox#21",
+                                "harness.role": "lead",
+                                "harness.mode": "poteto",
+                            },
+                        }
+                    )
+                    return FakeResult(0, json.dumps({"address": "t-poteto-21-new"}))
+                if cmd[:3] == ["gh", "repo", "view"]:
+                    if "nameWithOwner" in cmd:
+                        return FakeResult(0, json.dumps({"nameWithOwner": "vally/baton-sandbox"}))
+                    return FakeResult(0, json.dumps({"owner": {"login": "vally"}}))
+                if cmd[:3] == ["gh", "issue", "list"]:
+                    state = cmd[cmd.index("--state") + 1]
+                    lbl = cmd[cmd.index("--label") + 1]
+                    matched = [
+                        i
+                        for i in issues.values()
+                        if str(i["state"]).lower() == state and any(x["name"] == lbl for x in i["labels"])  # type: ignore[attr-defined]
+                    ]
+                    return FakeResult(0, json.dumps(matched))
+                if cmd[:3] == ["gh", "issue", "edit"]:
+                    label_edits.append(cmd)
+                    num = int(cmd[3])
+                    cur_labels: list[dict[str, str]] = issues[num]["labels"]  # type: ignore[assignment]
+                    to_remove = set(_extract_flag_values(cmd, "--remove-label"))
+                    issues[num]["labels"] = [x for x in cur_labels if x["name"] not in to_remove]
+                    return FakeResult(0, "")
+                if cmd[:2] == ["gh", "api"] and any("/timeline" in tok for tok in cmd):
+                    return FakeResult(0, "[]")
+                return FakeResult(1, "", f"unexpected: {cmd}")
+
+            # Tick 1: h:human present -> records blocked state and skips without sending/launching
+            d1 = run_tick(
+                projects_path=projects,
+                handoffs_root=handoffs,
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=io.StringIO(),
+                err=io.StringIO(),
+            )
+            self.assertEqual({d.issue_number: d.action for d in d1}, {20: "skip", 21: "skip", 22: "skip"})
+            self.assertEqual(hc_sends, [])
+            self.assertEqual(hc_runs, [])
+
+            # Human answers and removes h:human (leaving h:needs-you on #20, removing both on #21)
+            issues[20]["labels"] = [{"name": "h:impl"}, {"name": "h:needs-you"}]
+            issues[21]["labels"] = [{"name": "h:impl"}]
+
+            # Dry-run shows would_resume / would_launch with no side effects
+            d_dry = run_tick(
+                dry_run=True,
+                projects_path=projects,
+                handoffs_root=handoffs,
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=io.StringIO(),
+                err=io.StringIO(),
+            )
+            self.assertEqual(
+                {d.issue_number: d.action for d in d_dry},
+                {20: "would_resume", 21: "would_launch", 22: "skip"},
+            )
+            self.assertEqual(hc_sends, [])
+            self.assertEqual(hc_runs, [])
+            self.assertEqual(hc_rms, [])
+            self.assertEqual(label_edits, [])
+
+            # Real tick: #20 gets hc.send + h:needs-you removed, #21 removes dead terminal & relaunches with resume note
+            d2 = run_tick(
+                projects_path=projects,
+                handoffs_root=handoffs,
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=io.StringIO(),
+                err=io.StringIO(),
+            )
+            self.assertEqual(
+                {d.issue_number: d.action for d in d2},
+                {20: "resume", 21: "launch", 22: "skip"},
+            )
+            self.assertEqual(hc_sends, [("t-poteto-20", POTETO_HUMAN_ANSWERED_MESSAGE)])
+            self.assertEqual(issues[20]["labels"], [{"name": "h:impl"}])
+            self.assertEqual(hc_rms, ["t-poteto-21"])
+            self.assertEqual(len(hc_runs), 1)
+            prompt_file = Path(hc_runs[0][hc_runs[0].index("--") + 1 + 6])
+            prompt_text = prompt_file.read_text(encoding="utf-8")
+            self.assertIn("gh pr merge <PR> --squash --match-head-commit <검증한 HEAD>로 머지한다.", prompt_text)
+            self.assertIn("(필수 검사: ci-ok)", prompt_text)
+            self.assertIn(POTETO_RESUME_NOTE, prompt_text)
+
+            # Tick 3: state cleared, both live -> skipped without duplicate send or launch
+            hc_sends.clear()
+            hc_runs.clear()
+            d3 = run_tick(
+                projects_path=projects,
+                handoffs_root=handoffs,
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=io.StringIO(),
+                err=io.StringIO(),
+            )
+            self.assertEqual({d.issue_number: d.action for d in d3}, {20: "skip", 21: "skip", 22: "skip"})
+            self.assertEqual(hc_sends, [])
+            self.assertEqual(hc_runs, [])
+
+    def test_tick_poteto_human_cleared_dead_respects_concurrency_cap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "baton-sandbox"
+            repo.mkdir()
+            (repo / "baton.toml").write_text('[lead]\nmode = "poteto"\n', encoding="utf-8")
+            projects = root / "projects.toml"
+            projects.write_text(f'[[project]]\npath = "{repo}"\n', encoding="utf-8")
+            handoffs = root / "handoffs"
+            handoffs = root / "handoffs"
+
+            issues: dict[int, dict[str, object]] = {
+                1: _make_issue(1, title="active 1", labels=["h:impl"]),
+                2: _make_issue(2, title="active 2", labels=["h:impl"]),
+                3: _make_issue(3, title="dead human", labels=["h:impl", "h:human"]),
+            }
+            terminals = [
+                {
+                    "address": "t-1",
+                    "name": "baton-sandbox-1",
+                    "state": "live",
+                    "status": {"state": "working"},
+                    "labels": {"harness.ticket": "vally/baton-sandbox#1", "harness.role": "lead", "harness.mode": "poteto"},
+                },
+                {
+                    "address": "t-2",
+                    "name": "baton-sandbox-2",
+                    "state": "live",
+                    "status": {"state": "working"},
+                    "labels": {"harness.ticket": "vally/baton-sandbox#2", "harness.role": "lead", "harness.mode": "poteto"},
+                },
+            ]
+            hc_runs: list[list[str]] = []
+
+            def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd[:2] == ["hc", "ls"]:
+                    return FakeResult(0, json.dumps({"terminals": [_hc_ls_item(t) for t in terminals]}))
+                if cmd[:2] == ["hc", "get"]:
+                    target = cmd[3]
+                    for t in terminals:
+                        if t["address"] == target or t["name"] == target:
+                            return FakeResult(0, json.dumps(_hc_get_item(t)))
+                    return FakeResult(3, "", "not_found")
+                if cmd[:2] == ["hc", "run"]:
+                    hc_runs.append(cmd)
+                    return FakeResult(0, json.dumps({"address": "t-3-new"}))
+                if cmd[:3] == ["gh", "repo", "view"]:
+                    if "nameWithOwner" in cmd:
+                        return FakeResult(0, json.dumps({"nameWithOwner": "vally/baton-sandbox"}))
+                    return FakeResult(0, json.dumps({"owner": {"login": "vally"}}))
+                if cmd[:3] == ["gh", "issue", "list"]:
+                    state = cmd[cmd.index("--state") + 1]
+                    lbl = cmd[cmd.index("--label") + 1]
+                    matched = [
+                        i
+                        for i in issues.values()
+                        if str(i["state"]).lower() == state and any(x["name"] == lbl for x in i["labels"])  # type: ignore[attr-defined]
+                    ]
+                    return FakeResult(0, json.dumps(matched))
+                if cmd[:2] == ["gh", "api"] and any("/timeline" in tok for tok in cmd):
+                    return FakeResult(0, "[]")
+                return FakeResult(1, "", f"unexpected: {cmd}")
+
+            # Tick 1: record h:human on #3
+            run_tick(
+                projects_path=projects,
+                handoffs_root=handoffs,
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=io.StringIO(),
+                err=io.StringIO(),
+            )
+            issues[3]["labels"] = [{"name": "h:impl"}]
+
+            # Tick 2: cap=2 reached -> #3 cannot relaunch yet, state preserved
+            d2 = run_tick(
+                projects_path=projects,
+                handoffs_root=handoffs,
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=io.StringIO(),
+                err=io.StringIO(),
+            )
+            by_num2 = {d.issue_number: d for d in d2}
+            self.assertEqual(by_num2[3].action, "skip")
+            self.assertIn("상한", by_num2[3].reason)
+            self.assertEqual(hc_runs, [])
+
+            # Slot opens (#2 exits) -> Tick 3 relaunches #3 with resume note
+            terminals[1]["state"] = "finished"
+            d3 = run_tick(
+                projects_path=projects,
+                handoffs_root=handoffs,
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=io.StringIO(),
+                err=io.StringIO(),
+            )
+            by_num3 = {d.issue_number: d for d in d3}
+            self.assertEqual(by_num3[3].action, "launch")
+            self.assertEqual(len(hc_runs), 1)
+
+    def test_isolated_tick_handoffs_dir_isolated_when_handoffs_root_omitted(self) -> None:
+        real_handoffs = Path.home() / ".local" / "state" / "handoffs"
+        expected_isolated = Path(self._isolated_state_dir.name) / "handoffs"
+        self.assertEqual(baton_config.DEFAULT_HANDOFFS_DIR, expected_isolated)
+        self.assertEqual(baton_lead.DEFAULT_HANDOFFS_DIR, expected_isolated)
+        self.assertEqual(baton_tick.DEFAULT_HANDOFFS_DIR, expected_isolated)
+        self.assertNotEqual(expected_isolated.resolve(), real_handoffs.resolve())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "baton-sandbox"
+            repo.mkdir()
+            (repo / "baton.toml").write_text('[lead]\nmode = "poteto"\n', encoding="utf-8")
+            projects = root / "projects.toml"
+            projects.write_text(f'[[project]]\npath = "{repo}"\n', encoding="utf-8")
+
+            issues = [_make_issue(8, title="human blocked", labels=["h:impl", "h:human"])]
+
+            def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd[:2] == ["hc", "ls"]:
+                    return FakeResult(0, json.dumps({"terminals": []}))
+                if cmd[:3] == ["gh", "repo", "view"]:
+                    if "nameWithOwner" in cmd:
+                        return FakeResult(0, json.dumps({"nameWithOwner": "vally/baton-sandbox"}))
+                    return FakeResult(0, json.dumps({"owner": {"login": "vally"}}))
+                if cmd[:3] == ["gh", "issue", "list"]:
+                    state = cmd[cmd.index("--state") + 1]
+                    lbl = cmd[cmd.index("--label") + 1]
+                    matched = [
+                        i
+                        for i in issues
+                        if str(i["state"]).lower() == state and any(x["name"] == lbl for x in i["labels"])  # type: ignore[attr-defined]
+                    ]
+                    return FakeResult(0, json.dumps(matched))
+                return FakeResult(1, "", f"unexpected: {cmd}")
+
+            run_tick(
+                projects_path=projects,
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=io.StringIO(),
+                err=io.StringIO(),
+            )
+            created_states = list((expected_isolated / "baton-sandbox").glob("*-issue-8/poteto-state.json"))
+            self.assertEqual(len(created_states), 1)
+            self.assertEqual(json.loads(created_states[0].read_text(encoding="utf-8")), {"was_human_blocked": True})
+
+    def test_tick_poteto_human_attached_and_detached_between_ticks_resumes_via_timeline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            poteto_repo = root / "poteto-repo"
+            script_repo = root / "script-repo"
+            poteto_repo.mkdir()
+            script_repo.mkdir()
+            (poteto_repo / "baton.toml").write_text('[lead]\nmode = "poteto"\n', encoding="utf-8")
+            (script_repo / "baton.toml").write_text('[verify]\nlocal = []\n', encoding="utf-8")
+            projects = root / "projects.toml"
+            projects.write_text(
+                f'[[project]]\npath = "{poteto_repo}"\n[[project]]\npath = "{script_repo}"\n',
+                encoding="utf-8",
+            )
+            handoffs = root / "handoffs"
+
+            # #30: live poteto h:impl, #31: dead poteto h:impl, #32: poteto h:impl + h:human, #33: poteto h:ready (blocked by owner)
+            # #50: script h:impl (must never trigger timeline call)
+            poteto_issues: dict[int, dict[str, object]] = {
+                30: _make_issue(30, title="live quick toggle", labels=["h:impl", "h:needs-you"]),
+                31: _make_issue(31, title="dead quick toggle", labels=["h:impl"]),
+                32: _make_issue(32, title="still blocked", labels=["h:impl", "h:human"]),
+                33: _make_issue(33, title="ready other author", labels=["h:ready"], author="other"),
+            }
+            script_issues: dict[int, dict[str, object]] = {
+                50: _make_issue(50, title="script ship-wait", labels=["h:ship-wait"]),
+                51: _make_issue(51, title="script impl human", labels=["h:impl", "h:human"]),
+            }
+            # Multi-page (--paginate --slurp) style events for #30, flat list for #31
+            timelines: dict[int, object] = {
+                30: [
+                    [
+                        {"event": "labeled", "created_at": "2026-12-14T01:00:00Z", "label": {"name": "h:human"}},
+                        {"event": "unlabeled", "created_at": "2026-12-14T01:00:10Z", "label": {"name": "bug"}},
+                    ],
+                    [
+                        {"event": "unlabeled", "created_at": "2026-12-14T01:01:00Z", "label": {"name": "h:human"}},
+                    ],
+                ],
+                31: [
+                    {"event": "labeled", "created_at": "2026-12-14T01:00:00Z", "label": {"name": "h:human"}},
+                    {"event": "unlabeled", "created_at": "2026-12-14T01:02:00Z", "label": {"name": "h:human"}},
+                ],
+            }
+            terminals: list[dict[str, object]] = [
+                {
+                    "address": "t-p30",
+                    "name": "poteto-repo-30",
+                    "state": "live",
+                    "status": {"state": "idle"},
+                    "labels": {
+                        "harness.ticket": "vally/poteto-repo#30",
+                        "harness.role": "lead",
+                        "harness.mode": "poteto",
+                    },
+                },
+                {
+                    "address": "t-p31",
+                    "name": "poteto-repo-31",
+                    "state": "finished",
+                    "status": None,
+                    "labels": {
+                        "harness.ticket": "vally/poteto-repo#31",
+                        "harness.role": "lead",
+                        "harness.mode": "poteto",
+                    },
+                },
+                {
+                    "address": "t-s50",
+                    "name": "script-repo-50",
+                    "state": "live",
+                    "status": {"state": "working"},
+                    "labels": {
+                        "harness.ticket": "vally/script-repo#50",
+                        "harness.role": "lead",
+                    },
+                },
+            ]
+            timeline_calls: list[tuple[str, int]] = []
+            hc_sends: list[tuple[str, str]] = []
+            hc_runs: list[list[str]] = []
+            hc_rms: list[str] = []
+
+            def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd[:2] == ["hc", "ls"]:
+                    return FakeResult(0, json.dumps({"terminals": [_hc_ls_item(t) for t in terminals]}))
+                if cmd[:2] == ["hc", "get"]:
+                    target = cmd[3]
+                    for t in terminals:
+                        if t["address"] == target or t["name"] == target:
+                            return FakeResult(0, json.dumps(_hc_get_item(t)))
+                    return FakeResult(3, "", "not_found")
+                if cmd[:2] == ["hc", "send"]:
+                    hc_sends.append((cmd[-2], cmd[-1]))
+                    return FakeResult(0, json.dumps({"sent": True}))
+                if cmd[:2] == ["hc", "rm"]:
+                    hc_rms.append(cmd[3])
+                    terminals[:] = [t for t in terminals if t["address"] != cmd[3] and t["name"] != cmd[3]]
+                    return FakeResult(0, "")
+                if cmd[:2] == ["hc", "run"]:
+                    hc_runs.append(cmd)
+                    terminals.append(
+                        {
+                            "address": "t-p31-new",
+                            "name": "poteto-repo-31",
+                            "state": "live",
+                            "status": {"state": "working"},
+                            "labels": {
+                                "harness.ticket": "vally/poteto-repo#31",
+                                "harness.role": "lead",
+                                "harness.mode": "poteto",
+                            },
+                        }
+                    )
+                    return FakeResult(0, json.dumps({"address": "t-p31-new"}))
+                if cmd[:3] == ["gh", "repo", "view"]:
+                    slug = "vally/poteto-repo" if cwd == poteto_repo else "vally/script-repo"
+                    if "nameWithOwner" in cmd:
+                        return FakeResult(0, json.dumps({"nameWithOwner": slug}))
+                    return FakeResult(0, json.dumps({"owner": {"login": "vally"}}))
+                if cmd[:3] == ["gh", "issue", "list"]:
+                    repo_arg = cmd[cmd.index("-R") + 1]
+                    state = cmd[cmd.index("--state") + 1]
+                    lbl = cmd[cmd.index("--label") + 1]
+                    src = poteto_issues if repo_arg == "vally/poteto-repo" else script_issues
+                    matched = [
+                        i
+                        for i in src.values()
+                        if str(i["state"]).lower() == state and any(x["name"] == lbl for x in i["labels"])  # type: ignore[attr-defined]
+                    ]
+                    return FakeResult(0, json.dumps(matched))
+                if cmd[:3] == ["gh", "issue", "edit"]:
+                    num = int(cmd[3])
+                    cur_labels: list[dict[str, str]] = poteto_issues[num]["labels"]  # type: ignore[assignment]
+                    to_remove = set(_extract_flag_values(cmd, "--remove-label"))
+                    poteto_issues[num]["labels"] = [x for x in cur_labels if x["name"] not in to_remove]
+                    return FakeResult(0, "")
+                if cmd[:2] == ["gh", "api"]:
+                    endpoint = next((tok for tok in cmd if "/timeline" in tok), "")
+                    if endpoint:
+                        parts = endpoint.split("/")
+                        repo_slug = f"{parts[1]}/{parts[2]}"
+                        issue_num = int(parts[4])
+                        timeline_calls.append((repo_slug, issue_num))
+                        return FakeResult(0, json.dumps(timelines.get(issue_num, [])))
+                return FakeResult(1, "", f"unexpected: {cmd}")
+
+            # 1. Dry-run detects #30 (would_resume) and #31 (would_launch) without writing state
+            dry_err = io.StringIO()
+            d_dry = run_tick(
+                dry_run=True,
+                projects_path=projects,
+                handoffs_root=handoffs,
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=io.StringIO(),
+                err=dry_err,
+            )
+            self.assertEqual(dry_err.getvalue(), "")
+            self.assertEqual(
+                {(d.repo_path.name, d.issue_number): d.action for d in d_dry},
+                {
+                    ("poteto-repo", 30): "would_resume",
+                    ("poteto-repo", 31): "would_launch",
+                    ("poteto-repo", 32): "skip",
+                    ("poteto-repo", 33): "skip",
+                    ("script-repo", 50): "skip",
+                    ("script-repo", 51): "skip",
+                },
+            )
+            self.assertFalse(handoffs.exists())
+            # Timeline queried ONLY for poteto h:impl without h:human (#30, #31)
+            self.assertEqual(timeline_calls, [("vally/poteto-repo", 30), ("vally/poteto-repo", 31)])
+
+            # 2. Real tick resumes #30 and relaunches #31, recording last_human_unlabeled_at
+            timeline_calls.clear()
+            real_err = io.StringIO()
+            d_real = run_tick(
+                projects_path=projects,
+                handoffs_root=handoffs,
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=io.StringIO(),
+                err=real_err,
+            )
+            self.assertEqual(real_err.getvalue(), "")
+            self.assertEqual(
+                {(d.repo_path.name, d.issue_number): d.action for d in d_real},
+                {
+                    ("poteto-repo", 30): "resume",
+                    ("poteto-repo", 31): "launch",
+                    ("poteto-repo", 32): "skip",
+                    ("poteto-repo", 33): "skip",
+                    ("script-repo", 50): "skip",
+                    ("script-repo", 51): "skip",
+                },
+            )
+            self.assertEqual(hc_sends, [("t-p30", POTETO_HUMAN_ANSWERED_MESSAGE)])
+            self.assertEqual(poteto_issues[30]["labels"], [{"name": "h:impl"}])
+            self.assertEqual(hc_rms, ["t-p31"])
+            self.assertEqual(len(hc_runs), 1)
+            state_30 = json.loads(
+                next((handoffs / "poteto-repo").glob("*-issue-30/poteto-state.json")).read_text(encoding="utf-8")
+            )
+            state_31 = json.loads(
+                next((handoffs / "poteto-repo").glob("*-issue-31/poteto-state.json")).read_text(encoding="utf-8")
+            )
+            self.assertEqual(state_30, {"was_human_blocked": False, "last_human_unlabeled_at": "2026-12-14T01:01:00Z"})
+            self.assertEqual(state_31, {"was_human_blocked": False, "last_human_unlabeled_at": "2026-12-14T01:02:00Z"})
+
+            # 3. Next tick with unchanged timeline does NOT duplicate resume/launch
+            hc_sends.clear()
+            hc_runs.clear()
+            d_next = run_tick(
+                projects_path=projects,
+                handoffs_root=handoffs,
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=io.StringIO(),
+                err=io.StringIO(),
+            )
+            self.assertEqual({d.action for d in d_next}, {"skip"})
+            self.assertEqual(hc_sends, [])
+            self.assertEqual(hc_runs, [])
+
+            # 4. Second attach+detach cycle between ticks on #30 -> resumes again and updates timestamp
+            timelines[30][1].append(  # type: ignore[index]
+                {"event": "unlabeled", "created_at": "2026-12-14T01:05:00Z", "label": {"name": "h:human"}}
+            )
+            d_cycle2 = run_tick(
+                projects_path=projects,
+                handoffs_root=handoffs,
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=io.StringIO(),
+                err=io.StringIO(),
+            )
+            by_30 = next(d for d in d_cycle2 if d.issue_number == 30)
+            self.assertEqual(by_30.action, "resume")
+            self.assertEqual(hc_sends, [("t-p30", POTETO_HUMAN_ANSWERED_MESSAGE)])
+            state_30_after = json.loads(
+                next((handoffs / "poteto-repo").glob("*-issue-30/poteto-state.json")).read_text(encoding="utf-8")
+            )
+            self.assertEqual(
+                state_30_after,
+                {"was_human_blocked": False, "last_human_unlabeled_at": "2026-12-14T01:05:00Z"},
+            )
+
+    def test_tick_poteto_ready_relaunch_resets_human_resume_state(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "baton-sandbox"
+            repo.mkdir()
+            (repo / "baton.toml").write_text('[lead]\nmode = "poteto"\n', encoding="utf-8")
+            projects = root / "projects.toml"
+            projects.write_text(f'[[project]]\npath = "{repo}"\n', encoding="utf-8")
+            handoffs = root / "handoffs"
+
+            issues: dict[int, dict[str, object]] = {
+                5: _make_issue(5, title="reopened ready", labels=["h:impl", "h:human"]),
+            }
+            timeline_events: list[dict[str, object]] = []
+            terminals: list[dict[str, object]] = []
+            hc_sends: list[tuple[str, str]] = []
+            hc_runs: list[list[str]] = []
+
+            def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd[:2] == ["hc", "ls"]:
+                    return FakeResult(0, json.dumps({"terminals": [_hc_ls_item(t) for t in terminals]}))
+                if cmd[:2] == ["hc", "get"]:
+                    target = cmd[3]
+                    for t in terminals:
+                        if t["address"] == target or t["name"] == target:
+                            return FakeResult(0, json.dumps(_hc_get_item(t)))
+                    return FakeResult(3, "", "not_found")
+                if cmd[:2] == ["hc", "send"]:
+                    hc_sends.append((cmd[-2], cmd[-1]))
+                    return FakeResult(0, json.dumps({"sent": True}))
+                if cmd[:2] == ["hc", "run"]:
+                    hc_runs.append(cmd)
+                    addr = f"t-5-{len(hc_runs)}"
+                    terminals.append(
+                        {
+                            "address": addr,
+                            "name": "baton-sandbox-5",
+                            "state": "live",
+                            "status": {"state": "working"},
+                            "labels": {
+                                "harness.ticket": "vally/baton-sandbox#5",
+                                "harness.role": "lead",
+                                "harness.mode": "poteto",
+                            },
+                        }
+                    )
+                    return FakeResult(0, json.dumps({"address": addr}))
+                if cmd[:3] == ["gh", "repo", "view"]:
+                    if "nameWithOwner" in cmd:
+                        return FakeResult(0, json.dumps({"nameWithOwner": "vally/baton-sandbox"}))
+                    return FakeResult(0, json.dumps({"owner": {"login": "vally"}}))
+                if cmd[:3] == ["gh", "issue", "list"]:
+                    state = cmd[cmd.index("--state") + 1]
+                    lbl = cmd[cmd.index("--label") + 1]
+                    matched = [
+                        i
+                        for i in issues.values()
+                        if str(i["state"]).lower() == state and any(x["name"] == lbl for x in i["labels"])  # type: ignore[attr-defined]
+                    ]
+                    return FakeResult(0, json.dumps(matched))
+                if cmd[:3] == ["gh", "issue", "edit"]:
+                    num = int(cmd[3])
+                    cur_labels: list[dict[str, str]] = issues[num]["labels"]  # type: ignore[assignment]
+                    to_remove = set(_extract_flag_values(cmd, "--remove-label"))
+                    to_add = _extract_flag_values(cmd, "--add-label")
+                    kept = [x for x in cur_labels if x["name"] not in to_remove]
+                    for lbl in to_add:
+                        if not any(x["name"] == lbl for x in kept):
+                            kept.append({"name": lbl})
+                    issues[num]["labels"] = kept
+                    return FakeResult(0, "")
+                if cmd[:2] == ["gh", "api"] and any("/timeline" in tok for tok in cmd):
+                    return FakeResult(0, json.dumps(timeline_events))
+                return FakeResult(1, "", f"unexpected: {cmd}")
+
+            # Tick 1: h:human sets was_human_blocked=True
+            run_tick(
+                projects_path=projects,
+                handoffs_root=handoffs,
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=io.StringIO(),
+                err=io.StringIO(),
+            )
+            state_file = next((handoffs / "baton-sandbox").glob("*-issue-5/poteto-state.json"))
+            self.assertEqual(json.loads(state_file.read_text(encoding="utf-8")), {"was_human_blocked": True})
+
+            # Human manually removes h:human (creating unlabeled event at T1) and moves #5 back to h:ready
+            timeline_events.append(
+                {"event": "unlabeled", "created_at": "2026-12-14T02:00:00Z", "label": {"name": "h:human"}}
+            )
+            issues[5]["labels"] = [{"name": "h:ready"}]
+
+            # Tick 2: fresh h:ready launch resets was_human_blocked=False and records T1
+            err_buf = io.StringIO()
+            d2 = run_tick(
+                projects_path=projects,
+                handoffs_root=handoffs,
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=io.StringIO(),
+                err=err_buf,
+            )
+            self.assertEqual(err_buf.getvalue(), "")
+            self.assertEqual([d.action for d in d2], ["launch"])
+            self.assertEqual(
+                json.loads(state_file.read_text(encoding="utf-8")),
+                {"was_human_blocked": False, "last_human_unlabeled_at": "2026-12-14T02:00:00Z"},
+            )
+
+            # Tick 3: newly launched live h:impl session must NOT get spurious hc.send
+            d3 = run_tick(
+                projects_path=projects,
+                handoffs_root=handoffs,
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=io.StringIO(),
+                err=io.StringIO(),
+            )
+            self.assertEqual([d.action for d in d3], ["skip"])
+            self.assertEqual(hc_sends, [])
+
+            # Tick 4: a NEW h:human unlabeled event after relaunch DOES resume the session
+            timeline_events.append(
+                {"event": "unlabeled", "created_at": "2026-12-14T02:05:00Z", "label": {"name": "h:human"}}
+            )
+            d4 = run_tick(
+                projects_path=projects,
+                handoffs_root=handoffs,
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=io.StringIO(),
+                err=io.StringIO(),
+            )
+            self.assertEqual([d.action for d in d4], ["resume"])
+            self.assertEqual(hc_sends, [("t-5-1", POTETO_HUMAN_ANSWERED_MESSAGE)])
+
+    def test_tick_poteto_timeline_error_warns_and_falls_back_gracefully(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "baton-sandbox"
+            repo.mkdir()
+            (repo / "baton.toml").write_text('[lead]\nmode = "poteto"\n', encoding="utf-8")
+            projects = root / "projects.toml"
+            projects.write_text(f'[[project]]\npath = "{repo}"\n', encoding="utf-8")
+            handoffs = root / "handoffs"
+
+            issues: dict[int, dict[str, object]] = {
+                7: _make_issue(7, title="fallback blocked", labels=["h:impl", "h:human"]),
+            }
+            terminals = [
+                {
+                    "address": "t-7",
+                    "name": "baton-sandbox-7",
+                    "state": "live",
+                    "status": {"state": "idle"},
+                    "labels": {
+                        "harness.ticket": "vally/baton-sandbox#7",
+                        "harness.role": "lead",
+                        "harness.mode": "poteto",
+                    },
+                }
+            ]
+            hc_sends: list[tuple[str, str]] = []
+
+            def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd[:2] == ["hc", "ls"]:
+                    return FakeResult(0, json.dumps({"terminals": [_hc_ls_item(t) for t in terminals]}))
+                if cmd[:2] == ["hc", "get"]:
+                    return FakeResult(0, json.dumps(_hc_get_item(terminals[0])))
+                if cmd[:2] == ["hc", "send"]:
+                    hc_sends.append((cmd[-2], cmd[-1]))
+                    return FakeResult(0, json.dumps({"sent": True}))
+                if cmd[:3] == ["gh", "repo", "view"]:
+                    if "nameWithOwner" in cmd:
+                        return FakeResult(0, json.dumps({"nameWithOwner": "vally/baton-sandbox"}))
+                    return FakeResult(0, json.dumps({"owner": {"login": "vally"}}))
+                if cmd[:3] == ["gh", "issue", "list"]:
+                    state = cmd[cmd.index("--state") + 1]
+                    lbl = cmd[cmd.index("--label") + 1]
+                    matched = [
+                        i
+                        for i in issues.values()
+                        if str(i["state"]).lower() == state and any(x["name"] == lbl for x in i["labels"])  # type: ignore[attr-defined]
+                    ]
+                    return FakeResult(0, json.dumps(matched))
+                if cmd[:2] == ["gh", "api"] and any("/timeline" in tok for tok in cmd):
+                    return FakeResult(1, "", "API rate limit")
+                return FakeResult(1, "", f"unexpected: {cmd}")
+
+            run_tick(
+                projects_path=projects,
+                handoffs_root=handoffs,
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=io.StringIO(),
+                err=io.StringIO(),
+            )
+            issues[7]["labels"] = [{"name": "h:impl"}]
+            err_buf = io.StringIO()
+            decisions = run_tick(
+                projects_path=projects,
+                handoffs_root=handoffs,
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=io.StringIO(),
+                err=err_buf,
+            )
+            self.assertIn("timeline 조회 실패", err_buf.getvalue())
+            self.assertEqual([d.action for d in decisions], ["resume"])
+            self.assertEqual(hc_sends, [("t-7", POTETO_HUMAN_ANSWERED_MESSAGE)])
+
+
+if __name__ == "__main__":
+    unittest.main()

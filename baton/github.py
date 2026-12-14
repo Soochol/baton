@@ -4,6 +4,7 @@ import json
 import re
 import subprocess
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
 from urllib.parse import quote
@@ -133,6 +134,20 @@ def extract_job_id(details_url: str) -> str | None:
 def extract_run_id(details_url: str) -> str | None:
     match = _RUN_URL_RE.search(details_url or "")
     return match.group(1) if match else None
+
+
+def parse_iso_utc(raw: str) -> datetime | None:
+    """Parse an ISO 8601 timestamp string into a UTC-aware datetime."""
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 
 class GitHubClient:
@@ -453,6 +468,45 @@ class GitHubClient:
 
     def update_comment(self, repo: str, comment_id: int, body: str) -> None:
         self._run(["api", "--method", "PATCH", f"repos/{repo}/issues/comments/{comment_id}", "-f", f"body={body}"])
+
+    def get_latest_unlabeled_at(self, repo: str, number: int, label: str = "h:human") -> str | None:
+        """Return the latest created_at timestamp for an unlabeled event on the given label."""
+        data = self._run_json(
+            [
+                "api",
+                "--method",
+                "GET",
+                f"repos/{repo}/issues/{number}/timeline?per_page=100",
+                "--paginate",
+                "--slurp",
+            ]
+        )
+        if not isinstance(data, list):
+            return None
+        events: list[dict[str, Any]] = []
+        for item in data:
+            if isinstance(item, list):
+                events.extend(ev for ev in item if isinstance(ev, dict))
+            elif isinstance(item, dict):
+                events.append(item)
+
+        best_dt: datetime | None = None
+        best_raw: str | None = None
+        for ev in events:
+            if ev.get("event") != "unlabeled":
+                continue
+            lbl = ev.get("label")
+            lbl_name = lbl.get("name") if isinstance(lbl, dict) else (lbl if isinstance(lbl, str) else "")
+            if lbl_name != label:
+                continue
+            created_at = str(ev.get("created_at") or "").strip()
+            dt = parse_iso_utc(created_at)
+            if dt is None:
+                continue
+            if best_dt is None or dt > best_dt:
+                best_dt = dt
+                best_raw = created_at
+        return best_raw
 
     @staticmethod
     def _parse_pr(raw: dict[str, Any]) -> PullRequest:
