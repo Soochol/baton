@@ -17,6 +17,7 @@ GitHub 이슈 티켓을 접수해 구현·검증·리뷰를 거쳐 "PR 준비됨
 - `roles/`: 역할별 지시문 (`implementer.md`, `reviewer.md`, `poteto-rules.md`)
 - `models.toml`: 기본 에이전트·모델 설정
 - `bin/baton issue template`: 이슈 본문 양식. 형식 검사와 같은 상수에서 나온다
+- `skills/baton`, `skills/ticket`: 에이전트용 스킬. `baton` 스킬은 CLI 쓰는 법(등록, 리드 고르기, 상태, 후속 이슈 실행, 저장소 등록), `ticket` 스킬은 사용자와 네 가지(목표, 통과·실패 기준, 증거, 아는 정보와 제약)를 묻고 `baton` 스킬로 등록한다. `ln -s "$PWD/skills/baton" ~/.claude/skills/baton`처럼 링크해 쓴다. `tests/test_skills.py`가 스킬에 적힌 `baton` 명령과 옵션이 CLI에 있는지 확인한다
 
 ## 명령
 
