@@ -2096,6 +2096,30 @@ class LeadLabelTest(IsolatedTickTestCase):
         self.assertIn("리드 라벨이 둘 이상", bad.errors[0])
         self.assertEqual(len(created), 1)
 
+    def test_issue_create_hold_uses_followup_instead_of_ready(self) -> None:
+        created: list[list[str]] = []
+
+        def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+            if cmd[:3] == ["gh", "issue", "create"]:
+                created.append(cmd)
+                return FakeResult(0, "https://github.com/o/r/issues/9\n")
+            return FakeResult(1, "", f"unexpected: {cmd}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            draft = Path(tmp) / "issue.md"
+            draft.write_text(VALID_FEATURE, encoding="utf-8")
+            _, result = create_issue_from_file(GitHubClient(runner=runner), "o/r", draft, lead=["matt"], hold=True)
+        self.assertTrue(result.ok)
+        self.assertEqual(_extract_flag_values(created[0], "--label"), ["h:followup", "lead:matt"])
+
+    def test_poteto_rules_tell_session_to_file_followups_on_hold(self) -> None:
+        issue = Issue(number=5, title="t", body=VALID_FEATURE, author="o", labels=["h:ready"], state="OPEN", url="")
+        prompt = build_poteto_prompt(repo_slug="o/r", issue=issue)
+        baton_bin = str(baton_tick.BATON_ROOT / "bin" / "baton")
+        self.assertIn(f"{baton_bin} issue create --repo o/r --file <파일> --hold", prompt)
+        self.assertIn("#5에서 나옴", prompt)
+        self.assertNotIn("{baton}", prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

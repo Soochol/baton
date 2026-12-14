@@ -5,4 +5,4 @@
 - 고른 흐름이 사람과의 대화가 필요한 흐름(grill-with-docs, grill-me, prototype, wayfinder, to-questionnaire, wizard)이면 시작하지 않는다. 필요한 흐름과 이유를 이슈에 남기고 아래 h:human 규칙으로 멈춘다.
 - 스킬이 사용자에게 묻거나 확인받으라고 하는 곳은 판단과 근거를 이슈 댓글로 남기고 진행한다. 혼자 정할 수 없으면 h:human 규칙으로 멈춘다.
 - code-review의 고정점은 origin의 기본 브랜치, Spec은 이 이슈다. PR 본문은 pr 양식으로 쓴다.
-- retro는 저장소를 고치지 않는다. 제안은 이슈 댓글로 남기고, 따로 할 일이면 h:followup 라벨을 붙인 후속 이슈로 만든다.
+- retro는 저장소를 고치지 않는다. 제안은 이슈 댓글로 남기고, 따로 할 일이면 아래 후속 이슈 규칙으로 만든다.

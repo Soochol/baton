@@ -181,6 +181,7 @@ def create_issue_from_file(
     *,
     title: str | None = None,
     lead: Sequence[str] = (),
+    hold: bool = False,
 ) -> tuple[IssueRef, LintResult]:
     text = file_path.read_text(encoding="utf-8")
     repo_slug, allowed_risks = resolve_repo_target(gh, repo_arg)
@@ -195,7 +196,7 @@ def create_issue_from_file(
             LintResult(ok=False, errors=["이슈 제목이 없습니다. 파일 첫 줄 '# 제목' 또는 --title을 지정하세요."]),
         )
 
-    labels = ["h:ready", *(lead_label(value) for value in lead)]
+    labels = ["h:followup" if hold else "h:ready", *(lead_label(value) for value in lead)]
     try:
         lead_for_labels(LeadConfig(), labels)
     except ConfigError as exc:

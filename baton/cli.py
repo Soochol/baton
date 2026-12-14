@@ -44,13 +44,15 @@ def _cmd_issue_create(args: argparse.Namespace) -> int:
         return 1
 
     gh = GitHubClient()
-    ref, result = create_issue_from_file(gh, args.repo, path, title=args.title, lead=args.lead or ())
+    ref, result = create_issue_from_file(gh, args.repo, path, title=args.title, lead=args.lead or (), hold=args.hold)
     if not result.ok:
         for err in result.errors:
             sys.stderr.write(f"오류: {err}\n")
         return 1
 
     sys.stdout.write(f"등록됨: #{ref.number} {ref.url}\n")
+    if args.hold:
+        sys.stdout.write("h:ready 대신 h:followup을 붙였습니다. 사람이 h:ready를 붙이면 baton이 받습니다.\n")
     return 0
 
 
@@ -161,6 +163,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_create.add_argument("--file", required=True, help="이슈 초안 마크다운 파일")
     p_create.add_argument("--title", help="이슈 제목(파일 첫 줄 '# 제목' 대신 지정)")
     p_create.add_argument("--lead", choices=LEAD_LABEL_CHOICES, action="append", help="세션 리드 라벨(lead:<값>)을 함께 붙인다. 에이전트(claude, agy) 하나와 matt를 함께 줄 수 있다")
+    p_create.add_argument("--hold", action="store_true", help="h:ready 대신 h:followup을 붙여 사람이 h:ready를 붙일 때까지 baton이 받지 않게 한다")
     p_create.set_defaults(func=_cmd_issue_create)
 
     p_labels = sub.add_parser("labels", help="저장소 baton 라벨 관리")

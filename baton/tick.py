@@ -44,7 +44,7 @@ MATT_FLOW_PATH = BATON_ROOT / "roles" / "matt-flow.md"
 MATT_HEADER = "Matt Pocock 스킬(mattpocock-skills)로 이 이슈를 끝까지 처리한다."
 POTETO_HUMAN_ANSWERED_MESSAGE = "사람이 답했다. 이슈 댓글을 읽고 이어서 진행하라"
 POTETO_RESUME_NOTE = "이어서 진행, 이슈 댓글과 PR 상태부터 확인"
-_POTETO_PLACEHOLDER_RE = re.compile(r"\{(issue|repo|merge_rule)\}")
+_POTETO_PLACEHOLDER_RE = re.compile(r"\{(issue|repo|merge_rule|baton)\}")
 
 
 @dataclass(frozen=True)
@@ -174,6 +174,7 @@ def _render_poteto_rules(template: str, *, issue_number: int, repo_slug: str, me
         "issue": str(issue_number),
         "repo": repo_slug,
         "merge_rule": merge_rule,
+        "baton": str(BATON_ROOT / "bin" / "baton"),
     }
     return _POTETO_PLACEHOLDER_RE.sub(lambda match: values[match.group(1)], template)
 
