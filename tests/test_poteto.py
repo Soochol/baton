@@ -2248,5 +2248,19 @@ class LeadLabelTest(IsolatedTickTestCase):
         self.assertIn(f"{baton_bin} issue template", build_poteto_prompt(repo_slug="o/r", issue=issue))
 
 
+class PlaybookRulesTest(unittest.TestCase):
+    def _issue(self) -> Issue:
+        return Issue(number=7, title="t", body="b", author="o", labels=["h:ready"], state="OPEN", url="")
+
+    def test_poteto_prompt_carries_playbook_rules(self) -> None:
+        prompt = build_poteto_prompt(repo_slug="o/r", issue=self._issue())
+        self.assertIn("플레이북 규칙:", prompt)
+        self.assertIn("크기가 작다는 것", prompt)
+
+    def test_matt_and_plain_prompts_leave_out_playbook_rules(self) -> None:
+        for mode in ("matt", "plain"):
+            self.assertNotIn("플레이북 규칙:", build_poteto_prompt(repo_slug="o/r", issue=self._issue(), mode=mode))
+
+
 if __name__ == "__main__":
     unittest.main()

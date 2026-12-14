@@ -42,6 +42,7 @@ TICK_STAGES = ("h:ready", *ACTIVE_STAGES, "h:ship-wait")
 POTETO_TICK_STAGES = ("h:ready", "h:impl")
 POTETO_RULES_PATH = BATON_ROOT / "roles" / "poteto-rules.md"
 MATT_FLOW_PATH = BATON_ROOT / "roles" / "matt-flow.md"
+POTETO_PLAYBOOK_RULES_PATH = BATON_ROOT / "roles" / "poteto-playbook-rules.md"
 MATT_HEADER = "Matt Pocock 스킬(mattpocock-skills)로 이 이슈를 끝까지 처리한다."
 PLAIN_HEADER = "이 이슈를 끝까지 처리한다. 방법론 스킬 없이 이슈 본문과 아래 규칙을 따른다."
 SESSION_HEADERS = {MATT_MODE: MATT_HEADER, PLAIN_MODE: PLAIN_HEADER}
@@ -209,6 +210,7 @@ def build_poteto_prompt(
         merge_rule=merge_rule,
     )
     flow = [MATT_FLOW_PATH.read_text(encoding="utf-8").strip(), ""] if mode == MATT_MODE else []
+    playbook_rules = ["", POTETO_PLAYBOOK_RULES_PATH.read_text(encoding="utf-8").strip()] if mode == "poteto" else []
     lines = [
         SESSION_HEADERS.get(mode) or POTETO_HEADERS[agent],
         "",
@@ -219,6 +221,7 @@ def build_poteto_prompt(
         "",
         *flow,
         rendered_rules,
+        *playbook_rules,
     ]
     if resume:
         lines.extend(["", POTETO_RESUME_NOTE])
