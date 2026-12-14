@@ -2121,5 +2121,48 @@ class LeadLabelTest(IsolatedTickTestCase):
         self.assertNotIn("{baton}", prompt)
 
 
+    def test_status_lists_followups_waiting_for_ready(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            projects = root / "projects.toml"
+            projects.write_text(f'[[project]]\npath = "{repo}"\n', encoding="utf-8")
+
+            def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd[:2] == ["hc", "ls"]:
+                    return FakeResult(0, json.dumps({"terminals": []}))
+                if cmd[:3] == ["gh", "repo", "view"]:
+                    return FakeResult(0, json.dumps({"nameWithOwner": "o/r"}))
+                if cmd[:3] == ["gh", "issue", "list"]:
+                    lbl = cmd[cmd.index("--label") + 1]
+                    if lbl == "h:followup":
+                        return FakeResult(0, json.dumps([
+                            _make_issue(7, title="후속 대기", labels=["h:followup"]),
+                            _make_issue(8, title="후속 실행 중", labels=["h:followup", "h:impl"]),
+                        ]))
+                    return FakeResult(0, "[]")
+                return FakeResult(1, "", f"unexpected: {cmd}")
+
+            out = io.StringIO()
+            rows = collect_status(
+                projects_path=projects,
+                handoffs_root=root / "handoffs",
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=out,
+            )
+        text = out.getvalue()
+        self.assertEqual(rows, [])
+        self.assertIn("진행 중인 티켓이 없습니다.", text)
+        self.assertIn("기다리는 후속 이슈", text)
+        self.assertIn("o/r#7", text)
+        self.assertNotIn("o/r#8", text)
+
+    def test_poteto_rules_tell_session_to_close_issue_after_merge(self) -> None:
+        issue = Issue(number=5, title="t", body=VALID_FEATURE, author="o", labels=["h:ready"], state="OPEN", url="")
+        self.assertIn("gh issue close 5 -R o/r", build_poteto_prompt(repo_slug="o/r", issue=issue))
+
+
 if __name__ == "__main__":
     unittest.main()

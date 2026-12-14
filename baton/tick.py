@@ -1043,6 +1043,7 @@ def collect_status(
         pass
 
     rows: list[dict[str, str]] = []
+    followups: list[tuple[str, str]] = []
     for entry in projects:
         if not entry.path.exists():
             continue
@@ -1053,6 +1054,9 @@ def collect_status(
             except ConfigError:
                 repo_cfg = None
         repo_slug = gh.resolve_repo_slug(entry.path)
+        for issue in gh.list_issues(repo_slug, labels=["h:followup"], state="open"):
+            if current_stage(issue.labels) is None and "h:human" not in issue.labels:
+                followups.append((f"{repo_slug}#{issue.number}", issue.title))
         for issue in _list_issues_by_labels(gh, repo_slug, (*STAGE_LABELS, "h:human")):
             stage = current_stage(issue.labels)
             if stage is None and "h:human" not in issue.labels:
@@ -1106,12 +1110,15 @@ def collect_status(
                 }
             )
 
-    if not rows:
+    if rows:
+        out.write(f"{'티켓':<32} {'단계':<12} {'경과':<10} {'사람차례':<8} {'리드'}\n")
+        out.write("-" * 74 + "\n")
+        for r in rows:
+            out.write(f"{r['ticket']:<32} {r['stage']:<12} {r['elapsed']:<10} {r['human_turn']:<8} {r['lead']}\n")
+    else:
         out.write("진행 중인 티켓이 없습니다.\n")
-        return rows
-
-    out.write(f"{'티켓':<32} {'단계':<12} {'경과':<10} {'사람차례':<8} {'리드'}\n")
-    out.write("-" * 74 + "\n")
-    for r in rows:
-        out.write(f"{r['ticket']:<32} {r['stage']:<12} {r['elapsed']:<10} {r['human_turn']:<8} {r['lead']}\n")
+    if followups:
+        out.write("\n기다리는 후속 이슈 (h:ready를 붙이면 실행):\n")
+        for ticket_id, title in followups:
+            out.write(f"{ticket_id:<32} {title}\n")
     return rows
