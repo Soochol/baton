@@ -19,9 +19,11 @@ from baton.config import (
     BATON_ROOT,
     DEFAULT_HANDOFFS_DIR,
     ConfigError,
+    LeadConfig,
     MergeConfig,
     ProjectEntry,
     RepoConfig,
+    lead_for_labels,
     load_projects,
     load_repo_config,
 )
@@ -346,6 +348,7 @@ def _launch_poteto_session(
     *,
     repo_path: Path,
     repo_cfg: RepoConfig,
+    lead: LeadConfig,
     repo_slug: str,
     issue: Issue,
     space_id: str | None,
@@ -371,8 +374,8 @@ def _launch_poteto_session(
         labels["herdr.space"] = space_id
 
     cmd = build_poteto_command(
-        repo_cfg.lead.agent,
-        repo_cfg.lead.model,
+        lead.agent,
+        lead.model,
         prompt_path,
     )
     run_res = hc.run(
@@ -658,6 +661,14 @@ def _run_tick_locked(
                             )
                             continue
 
+                        try:
+                            lead = lead_for_labels(repo_cfg.lead, issue.labels)
+                        except ConfigError as exc:
+                            decisions.append(
+                                TickDecision(ticket_id, "skip", str(exc), repo_path, issue.number, stage)
+                            )
+                            continue
+
                         if dry_run:
                             decisions.append(
                                 TickDecision(
@@ -679,6 +690,7 @@ def _run_tick_locked(
                             _launch_poteto_session(
                                 repo_path=repo_path,
                                 repo_cfg=repo_cfg,
+                                lead=lead,
                                 repo_slug=repo_slug,
                                 issue=issue,
                                 space_id=space_id,
@@ -769,6 +781,14 @@ def _run_tick_locked(
                     )
                     continue
 
+                try:
+                    lead = lead_for_labels(repo_cfg.lead, issue.labels)
+                except ConfigError as exc:
+                    decisions.append(
+                        TickDecision(ticket_id, "skip", str(exc), repo_path, issue.number, stage)
+                    )
+                    continue
+
                 if dry_run:
                     decisions.append(
                         TickDecision(
@@ -785,6 +805,7 @@ def _run_tick_locked(
                     term_target = _launch_poteto_session(
                         repo_path=repo_path,
                         repo_cfg=repo_cfg,
+                        lead=lead,
                         repo_slug=repo_slug,
                         issue=issue,
                         space_id=space_id,
@@ -1045,7 +1066,11 @@ def collect_status(
             )
             if is_poteto:
                 if repo_cfg is not None:
-                    lead_status = f"poteto ({repo_cfg.lead.agent}/{repo_cfg.lead.model}: {raw_lead_status})"
+                    try:
+                        lead = lead_for_labels(repo_cfg.lead, issue.labels)
+                        lead_status = f"poteto ({lead.agent}/{lead.model}: {raw_lead_status})"
+                    except ConfigError as exc:
+                        lead_status = f"poteto ({exc}: {raw_lead_status})"
                 else:
                     lead_status = f"poteto ({raw_lead_status})"
             elif waiting_checks:

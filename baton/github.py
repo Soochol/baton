@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
 from urllib.parse import quote
 
+from baton.config import lead_label
+
 
 class CommandResult(Protocol):
     returncode: int
@@ -48,6 +50,13 @@ H_LABELS: list[tuple[str, str, str]] = [
     ("h:needs-you", "D93F0B", "baton: 사람 차례"),
     ("h:human", "B60205", "baton: 사람 개입 필요"),
 ]
+
+LEAD_LABELS: list[tuple[str, str, str]] = [
+    (lead_label("claude"), "D4C5F9", "baton: poteto 리드를 claude로"),
+    (lead_label("agy"), "BFD4F2", "baton: poteto 리드를 agy로"),
+]
+
+BATON_LABELS: list[tuple[str, str, str]] = [*H_LABELS, *LEAD_LABELS]
 
 
 @dataclass(frozen=True)
@@ -334,7 +343,7 @@ class GitHubClient:
         existing = set(self.list_labels(repo))
         created: list[str] = []
         skipped: list[str] = []
-        for name, color, desc in H_LABELS:
+        for name, color, desc in BATON_LABELS:
             if name in existing:
                 skipped.append(name)
             else:

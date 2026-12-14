@@ -19,6 +19,7 @@ from baton.cli import main as cli_main
 from baton.config import ChecksConfig, ConfigError, MergeConfig, RepoConfig
 from baton.github import ExternalCommandError, GitHubClient, Issue
 from baton.hc import HcClient
+from baton.issue import create_issue_from_file
 from baton.tick import (
     POTETO_HUMAN_ANSWERED_MESSAGE,
     POTETO_RESUME_NOTE,
@@ -1941,6 +1942,100 @@ class PotetoModeTest(IsolatedTickTestCase):
                 ["--model", "claude-custom", "--dangerously-skip-permissions"],
             )
             self.assertTrue(claude_exec["argv"][-1].startswith("/poteto-mode\n"))
+
+class LeadLabelTest(IsolatedTickTestCase):
+    def _launch_with_labels(self, baton_toml: str, labels: list[str]) -> tuple[list[object], list[list[str]]]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "lead-repo"
+            repo.mkdir()
+            (repo / "baton.toml").write_text(baton_toml, encoding="utf-8")
+            projects = root / "projects.toml"
+            projects.write_text(f'[[project]]\npath = "{repo}"\n', encoding="utf-8")
+            hc_runs: list[list[str]] = []
+
+            def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd[:2] == ["hc", "ls"]:
+                    return FakeResult(0, json.dumps({"terminals": []}))
+                if cmd[:2] == ["hc", "run"]:
+                    hc_runs.append(cmd)
+                    return FakeResult(0, json.dumps({"address": "t-lead-1"}))
+                if cmd[:3] == ["gh", "repo", "view"]:
+                    if "nameWithOwner" in cmd:
+                        return FakeResult(0, json.dumps({"nameWithOwner": "vally/lead-repo"}))
+                    return FakeResult(0, json.dumps({"owner": {"login": "vally"}}))
+                if cmd[:3] == ["gh", "issue", "list"]:
+                    state = cmd[cmd.index("--state") + 1]
+                    lbl = cmd[cmd.index("--label") + 1]
+                    if state == "open" and lbl == "h:ready":
+                        return FakeResult(0, json.dumps([_make_issue(1, labels=labels)]))
+                    return FakeResult(0, "[]")
+                if cmd[:3] == ["gh", "issue", "edit"]:
+                    return FakeResult(0, "")
+                if cmd[:2] == ["gh", "api"] and any("/timeline" in tok for tok in cmd):
+                    return FakeResult(0, "[]")
+                return FakeResult(1, "", f"unexpected: {cmd}")
+
+            decisions = run_tick(
+                projects_path=projects,
+                handoffs_root=root / "handoffs",
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=io.StringIO(),
+                err=io.StringIO(),
+            )
+            return list(decisions), [cmd[cmd.index("--") + 1 :] for cmd in hc_runs]
+
+    def test_agy_label_overrides_claude_default_with_agy_default_model(self) -> None:
+        decisions, runs = self._launch_with_labels('[lead]\nmode = "poteto"\n', ["h:ready", "lead:agy"])
+        self.assertEqual([d.action for d in decisions], ["launch"])
+        self.assertIn("exec agy --model", runs[0][2])
+        self.assertEqual(runs[0][4], "gemini-4-neon-high")
+
+    def test_claude_label_on_agy_repo_uses_claude_default_model(self) -> None:
+        toml = '[lead]\nmode = "poteto"\nagent = "agy"\nmodel = "gemini-4-hydrogen-high"\n'
+        decisions, runs = self._launch_with_labels(toml, ["h:ready", "lead:claude"])
+        self.assertEqual([d.action for d in decisions], ["launch"])
+        self.assertIn("exec claude --model", runs[0][2])
+        self.assertEqual(runs[0][4], "claude-opus-5-5")
+
+    def test_label_matching_repo_agent_keeps_repo_model(self) -> None:
+        toml = '[lead]\nmode = "poteto"\nagent = "agy"\nmodel = "gemini-4-hydrogen-high"\n'
+        decisions, runs = self._launch_with_labels(toml, ["h:ready", "lead:agy"])
+        self.assertEqual([d.action for d in decisions], ["launch"])
+        self.assertEqual(runs[0][4], "gemini-4-hydrogen-high")
+
+    def test_no_label_uses_repo_lead(self) -> None:
+        toml = '[lead]\nmode = "poteto"\nagent = "agy"\nmodel = "gemini-4-hydrogen-high"\n'
+        decisions, runs = self._launch_with_labels(toml, ["h:ready"])
+        self.assertEqual([d.action for d in decisions], ["launch"])
+        self.assertIn("exec agy --model", runs[0][2])
+        self.assertEqual(runs[0][4], "gemini-4-hydrogen-high")
+
+    def test_two_lead_labels_skip_without_launching(self) -> None:
+        decisions, runs = self._launch_with_labels('[lead]\nmode = "poteto"\n', ["h:ready", "lead:claude", "lead:agy"])
+        self.assertEqual([d.action for d in decisions], ["skip"])
+        self.assertIn("리드 라벨이 둘 이상", decisions[0].reason)
+        self.assertEqual(runs, [])
+
+    def test_issue_create_adds_lead_label(self) -> None:
+        created: list[list[str]] = []
+
+        def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+            if cmd[:3] == ["gh", "issue", "create"]:
+                created.append(cmd)
+                return FakeResult(0, "https://github.com/o/r/issues/7\n")
+            return FakeResult(1, "", f"unexpected: {cmd}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            draft = Path(tmp) / "issue.md"
+            draft.write_text(VALID_FEATURE, encoding="utf-8")
+            ref, result = create_issue_from_file(GitHubClient(runner=runner), "o/r", draft, lead="agy")
+            ref_plain, _ = create_issue_from_file(GitHubClient(runner=runner), "o/r", draft)
+        self.assertTrue(result.ok)
+        self.assertEqual(ref.number, 7)
+        self.assertEqual(_extract_flag_values(created[0], "--label"), ["h:ready", "lead:agy"])
+        self.assertEqual(_extract_flag_values(created[1], "--label"), ["h:ready"])
 
 
 if __name__ == "__main__":

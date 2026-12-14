@@ -11,7 +11,7 @@ from unittest import mock
 from baton.cli import main as cli_main
 from baton.config import load_repo_config
 from baton.flow import ChangeStage, CheckPRChecks, CompleteMerged, EscalateHuman, LaunchWorker, RunVerify, SendToWorker, Wait
-from baton.github import CheckRunInfo, GitClient, GitHubClient, H_LABELS, extract_job_id
+from baton.github import BATON_LABELS, CheckRunInfo, GitClient, GitHubClient, extract_job_id
 from baton.hc import HcClient, format_lead_tab_name, format_osc7501, report_status, sanitize_terminal_name
 from baton.lead import (
     TicketLead,
@@ -136,7 +136,9 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
         self.assertEqual(skipped, ["h:ready"])
         self.assertIn("h:followup", created)
         self.assertIn("h:merged", created)
-        self.assertEqual(len(created), len(H_LABELS) - 1)
+        self.assertIn("lead:claude", created)
+        self.assertIn("lead:agy", created)
+        self.assertEqual(len(created), len(BATON_LABELS) - 1)
         self.assertEqual(created_names, created)
 
     def test_statusboard_sections_order_reviews_followup_and_marker(self) -> None:

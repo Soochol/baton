@@ -3,9 +3,10 @@ from __future__ import annotations
 import os
 import re
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
+from typing import Sequence
 
 BATON_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PROJECTS_PATH = Path.home() / ".config" / "baton" / "projects.toml"
@@ -78,6 +79,22 @@ class LeadConfig:
     mode: str = DEFAULT_LEAD_MODE
     agent: str = DEFAULT_LEAD_AGENT
     model: str = DEFAULT_POTETO_MODELS[DEFAULT_LEAD_AGENT]
+
+
+LEAD_LABEL_PREFIX = "lead:"
+
+
+def lead_label(agent: str) -> str:
+    return f"{LEAD_LABEL_PREFIX}{agent}"
+
+
+def lead_for_labels(lead: LeadConfig, labels: Sequence[str]) -> LeadConfig:
+    chosen = [agent for agent in VALID_LEAD_AGENTS if lead_label(agent) in labels]
+    if len(chosen) > 1:
+        raise ConfigError(f"리드 라벨이 둘 이상입니다: {', '.join(lead_label(agent) for agent in chosen)}")
+    if not chosen or chosen[0] == lead.agent:
+        return lead
+    return replace(lead, agent=chosen[0], model=DEFAULT_POTETO_MODELS[chosen[0]])
 
 
 @dataclass(frozen=True)

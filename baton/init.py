@@ -26,7 +26,7 @@ from baton.config import (
     repr_toml_string,
     resolve_projects_path,
 )
-from baton.github import ExternalCommandError, GitClient, GitHubClient, H_LABELS
+from baton.github import BATON_LABELS, ExternalCommandError, GitClient, GitHubClient
 from baton.hc import HcClient
 from baton.tick import run_tick
 
@@ -688,17 +688,17 @@ def run_init(
     try:
         if dry_run:
             existing_labels = set(gh.list_labels(repo_info.name_with_owner))
-            missing_labels = [name for name, _, _ in H_LABELS if name not in existing_labels]
+            missing_labels = [name for name, _, _ in BATON_LABELS if name not in existing_labels]
             if missing_labels:
-                out.write(f"만듦: [dry-run] 필수 h: 라벨 {len(missing_labels)}개 생성 예정 ({', '.join(missing_labels)})\n")
+                out.write(f"만듦: [dry-run] baton 라벨 {len(missing_labels)}개 생성 예정 ({', '.join(missing_labels)})\n")
             else:
-                out.write(f"건너뜀: 필수 h: 라벨 {len(H_LABELS)}개 모두 이미 있습니다\n")
+                out.write(f"건너뜀: baton 라벨 {len(BATON_LABELS)}개 모두 이미 있습니다\n")
         else:
             created_labels, skipped_labels = gh.ensure_labels(repo_info.name_with_owner)
             if created_labels:
-                out.write(f"만듦: 필수 h: 라벨 {len(created_labels)}개 생성 ({', '.join(created_labels)})\n")
+                out.write(f"만듦: baton 라벨 {len(created_labels)}개 생성 ({', '.join(created_labels)})\n")
             else:
-                out.write(f"건너뜀: 필수 h: 라벨 {len(skipped_labels)}개 모두 이미 있습니다\n")
+                out.write(f"건너뜀: baton 라벨 {len(skipped_labels)}개 모두 이미 있습니다\n")
     except (ExternalCommandError, json.JSONDecodeError) as exc:
         out.write(f"실패: 라벨 확인/생성 {_format_error_reason(exc)}\n")
         return 1

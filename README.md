@@ -23,7 +23,7 @@ GitHub 이슈 티켓을 접수해 구현·검증·리뷰를 거쳐 "PR 준비됨
 ```sh
 bin/baton init <저장소 경로> [--dry-run] [--pr] [--no-trust]
 bin/baton issue lint <파일>
-bin/baton issue create --repo <경로> --file <파일>
+bin/baton issue create --repo <경로> --file <파일> [--lead claude|agy]
 bin/baton labels ensure --repo <경로>
 bin/baton tick [--dry-run]
 bin/baton lead <owner/name>#<번호>
@@ -119,6 +119,7 @@ label = "queue" # method = "queue"일 때 PR에 붙일 라벨 (기본 "queue")
 - `h:human` 해제: 세션이 `h:human`을 붙였다가 사람이 떼면, 세션 터미널이 살아 있을 때는 `"사람이 답했다. 이슈 댓글을 읽고 이어서 진행하라"`를 `hc send`로 전송하고, 죽었으면 같은 지시문 뒤에 `"이어서 진행, 이슈 댓글과 PR 상태부터 확인"`을 붙여 새 세션을 띄웁니다.
 - 이슈가 닫히면(`state = "closed"`, PR의 `Closes`로 닫힌 경우 포함) 해당 세션 터미널을 정리하고 `h:impl` 라벨을 뗍니다. 열려 있는 동안에는 종료된 터미널을 지우지 않습니다.
 - `baton status`와 `baton models --repo <경로>`에서 간단 모드의 `agent`·`model`을 확인할 수 있습니다.
+- 티켓별 리드(`lead:claude`, `lead:agy` 라벨): 이슈에 붙은 라벨이 `[lead] agent`보다 앞섭니다. 라벨의 에이전트가 `[lead] agent`와 같으면 `[lead] model`을, 다르면 그 에이전트의 기본 모델(claude는 `claude-opus-5-5`, agy는 `gemini-4-neon-high`)을 씁니다. 라벨이 없으면 `[lead]` 설정을 따르고, 두 라벨이 함께 있으면 접수·재시작하지 않고 건너뜁니다. 세션 재시작(`h:human` 해제)도 같은 규칙이고, `baton status`의 리드 칸에 고른 에이전트·모델이 나옵니다. `baton issue create --lead <에이전트>`가 `h:ready`와 함께 라벨을 붙이고, `baton labels ensure`·`baton init`이 두 라벨을 만듭니다. 스크립트 모드에서는 라벨을 읽지 않습니다.
 
 ## 시험
 

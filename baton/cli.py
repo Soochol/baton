@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 from typing import Sequence
 
-from baton.config import ConfigError, load_models_config, load_repo_config, resolve_models
+from baton.config import VALID_LEAD_AGENTS, ConfigError, load_models_config, load_repo_config, resolve_models
 from baton.github import ExternalCommandError, GitHubClient
 from baton.init import run_init
 from baton.issue import create_issue_from_file, lint_issue, resolve_repo_target
@@ -44,7 +44,7 @@ def _cmd_issue_create(args: argparse.Namespace) -> int:
         return 1
 
     gh = GitHubClient()
-    ref, result = create_issue_from_file(gh, args.repo, path, title=args.title)
+    ref, result = create_issue_from_file(gh, args.repo, path, title=args.title, lead=args.lead)
     if not result.ok:
         for err in result.errors:
             sys.stderr.write(f"오류: {err}\n")
@@ -160,11 +160,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_create.add_argument("--repo", required=True, help="저장소 경로 또는 owner/name")
     p_create.add_argument("--file", required=True, help="이슈 초안 마크다운 파일")
     p_create.add_argument("--title", help="이슈 제목(파일 첫 줄 '# 제목' 대신 지정)")
+    p_create.add_argument("--lead", choices=VALID_LEAD_AGENTS, help="poteto 리드 에이전트 라벨(lead:<에이전트>)을 함께 붙인다")
     p_create.set_defaults(func=_cmd_issue_create)
 
-    p_labels = sub.add_parser("labels", help="저장소 h: 라벨 관리")
+    p_labels = sub.add_parser("labels", help="저장소 baton 라벨 관리")
     labels_sub = p_labels.add_subparsers(dest="labels_command", required=True)
-    p_ensure = labels_sub.add_parser("ensure", help="필수 h: 라벨 생성")
+    p_ensure = labels_sub.add_parser("ensure", help="h:·lead: 라벨 생성")
     p_ensure.add_argument("--repo", required=True, help="저장소 경로 또는 owner/name")
     p_ensure.set_defaults(func=_cmd_labels_ensure)
 

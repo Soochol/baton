@@ -11,7 +11,7 @@ from unittest import mock
 
 from baton.cli import build_parser, main as cli_main
 from baton.config import load_projects, load_repo_config
-from baton.github import GitClient, GitHubClient, H_LABELS
+from baton.github import BATON_LABELS, GitClient, GitHubClient
 from baton.hc import HcClient
 from baton.init import detect_verify_steps, is_github_url, run_init
 from tests.base import IsolatedTickTestCase
@@ -243,7 +243,7 @@ herdr_space = "myrepo"
                         ),
                     )
                 if cmd[:3] == ["gh", "label", "list"]:
-                    return FakeResult(0, json.dumps([{"name": name} for name, _, _ in H_LABELS]))
+                    return FakeResult(0, json.dumps([{"name": name} for name, _, _ in BATON_LABELS]))
                 if cmd[:2] == ["herdr-app", "ls"]:
                     return FakeResult(0, json.dumps({"spaces": [{"id": "sp1", "name": "myrepo", "tabs": []}]}))
                 if cmd[:3] == ["hc", "ls", "--json"]:
@@ -478,7 +478,7 @@ herdr_space = "myrepo"
             self.assertIn("주의: 브랜치 보호를 읽을 권한이 없다", text1)
             self.assertIn("만듦: baton.toml 초안 작성", text1)
             self.assertIn("주의: 커밋하지 않았다", text1)
-            self.assertIn("만듦: 필수 h: 라벨 8개 생성", text1)
+            self.assertIn("만듦: baton 라벨 10개 생성", text1)
             self.assertIn("만듦: projects.toml에 저장소 등록", text1)
             self.assertIn("만듦: worktree 폴더 생성", text1)
             self.assertIn("만듦: Herdr space 'sandbox-baton' 생성", text1)
@@ -493,7 +493,7 @@ herdr_space = "myrepo"
             self.assertTrue((root / "sandbox-baton-wt").is_dir())
             self.assertEqual(len(created_spaces), 1)
             self.assertEqual(created_spaces[0]["name"], "sandbox-baton")
-            self.assertEqual(len(created_labels), 8)
+            self.assertEqual(len(created_labels), 10)
             toml_before = (repo / "baton.toml").read_text(encoding="utf-8")
             self.assertIn("# [checks] 생략:", toml_before)
             self.assertNotIn("\n[checks]\n", toml_before)
@@ -514,14 +514,14 @@ herdr_space = "myrepo"
             self.assertEqual(rc2, 0)
             text2 = out2.getvalue()
             self.assertIn("건너뜀: baton.toml이 이미 있습니다", text2)
-            self.assertIn("건너뜀: 필수 h: 라벨 9개 모두 이미 있습니다", text2)
+            self.assertIn("건너뜀: baton 라벨 11개 모두 이미 있습니다", text2)
             self.assertIn("건너뜀: projects.toml에 이미 등록되어 있습니다", text2)
             self.assertIn("건너뜀: worktree 폴더가 이미 있습니다", text2)
             self.assertIn("건너뜀: Herdr space 'sandbox-baton'가 이미 있습니다", text2)
             self.assertNotIn("주의: 사람이 쓰는 것과 겹친다", text2)
             self.assertNotIn("주의: 커밋하지 않았다", text2)
             self.assertEqual(len(created_spaces), 1)
-            self.assertEqual(len(created_labels), 8)
+            self.assertEqual(len(created_labels), 10)
             self.assertEqual((repo / "baton.toml").read_text(encoding="utf-8"), toml_before)
 
     def test_pr_option_uses_temp_worktree_without_touching_dirty_checkout(self) -> None:
@@ -623,7 +623,7 @@ herdr_space = "myrepo"
                         ),
                     )
                 if cmd[:3] == ["gh", "label", "list"]:
-                    return FakeResult(0, json.dumps([{"name": n} for n, _, _ in H_LABELS]))
+                    return FakeResult(0, json.dumps([{"name": n} for n, _, _ in BATON_LABELS]))
                 if cmd[:2] == ["herdr-app", "ls"]:
                     return FakeResult(0, json.dumps({"spaces": [{"id": "sp1", "name": "workrepo-baton", "tabs": []}]}))
                 if cmd[:3] == ["hc", "ls", "--json"]:
@@ -734,7 +734,7 @@ herdr_space = "myrepo"
                 if cmd[:2] == ["gh", "api"]:
                     return FakeResult(1, "", "HTTP 404 Not Found")
                 if cmd[:3] == ["gh", "label", "list"]:
-                    return FakeResult(0, json.dumps([{"name": name} for name, _, _ in H_LABELS]))
+                    return FakeResult(0, json.dumps([{"name": name} for name, _, _ in BATON_LABELS]))
                 if cmd[:2] == ["herdr-app", "ls"]:
                     return FakeResult(
                         0,
@@ -858,7 +858,7 @@ herdr_space = "myrepo"
                 if cmd[:2] == ["gh", "api"]:
                     return FakeResult(1, "", "HTTP 404 Not Found")
                 if cmd[:3] == ["gh", "label", "list"]:
-                    return FakeResult(0, json.dumps([{"name": name} for name, _, _ in H_LABELS]))
+                    return FakeResult(0, json.dumps([{"name": name} for name, _, _ in BATON_LABELS]))
                 if cmd[:2] == ["herdr-app", "ls"]:
                     return FakeResult(
                         0,
@@ -995,7 +995,7 @@ herdr_space = "myrepo"
                     pr_create_calls.append(cmd)
                     return FakeResult(1, "", "should not be called")
                 if cmd[:3] == ["gh", "label", "list"]:
-                    return FakeResult(0, json.dumps([{"name": n} for n, _, _ in H_LABELS]))
+                    return FakeResult(0, json.dumps([{"name": n} for n, _, _ in BATON_LABELS]))
                 if cmd[:2] == ["herdr-app", "ls"]:
                     return FakeResult(0, json.dumps({"spaces": [{"id": "sp1", "name": "workrepo-baton", "tabs": []}]}))
                 if cmd[:3] == ["hc", "ls", "--json"]:
@@ -1133,7 +1133,7 @@ herdr_space = "myrepo"
                     if cmd == ["gh", "api", "repos/Soochol/myrepo/rules/branches/main"]:
                         return rules_resp
                     if cmd[:3] == ["gh", "label", "list"]:
-                        return FakeResult(0, json.dumps([{"name": n} for n, _, _ in H_LABELS]))
+                        return FakeResult(0, json.dumps([{"name": n} for n, _, _ in BATON_LABELS]))
                     if cmd[:2] == ["herdr-app", "ls"]:
                         return FakeResult(0, json.dumps({"spaces": []}))
                     if cmd[:3] == ["hc", "ls", "--json"]:
@@ -1213,7 +1213,7 @@ herdr_space = "myrepo"
                 if cmd[:2] == ["gh", "api"]:
                     return FakeResult(1, "", "HTTP 404 Not Found")
                 if cmd[:3] == ["gh", "label", "list"]:
-                    return FakeResult(0, json.dumps([{"name": n} for n, _, _ in H_LABELS]))
+                    return FakeResult(0, json.dumps([{"name": n} for n, _, _ in BATON_LABELS]))
                 if cmd[:2] == ["herdr-app", "ls"]:
                     return FakeResult(
                         0,
@@ -1406,7 +1406,7 @@ herdr_space = "myrepo"
                         ),
                     )
                 if cmd[:3] == ["gh", "label", "list"]:
-                    return FakeResult(0, json.dumps([{"name": n} for n, _, _ in H_LABELS]))
+                    return FakeResult(0, json.dumps([{"name": n} for n, _, _ in BATON_LABELS]))
                 if cmd[:2] == ["herdr-app", "ls"]:
                     return FakeResult(0, json.dumps({"spaces": [{"id": "sp1", "name": "workrepo-baton", "tabs": []}]}))
                 if cmd[:3] == ["hc", "ls", "--json"]:
@@ -1541,7 +1541,7 @@ herdr_space = "myrepo"
             if cmd[:2] == ["gh", "api"]:
                 return FakeResult(1, "", "HTTP 404 Not Found")
             if cmd[:3] == ["gh", "label", "list"]:
-                return FakeResult(0, json.dumps([{"name": lbl} for lbl, _, _ in H_LABELS]))
+                return FakeResult(0, json.dumps([{"name": lbl} for lbl, _, _ in BATON_LABELS]))
             if cmd[:2] == ["herdr-app", "ls"]:
                 return FakeResult(0, json.dumps({"spaces": [{"id": "sp1", "name": f"{name}-baton", "tabs": []}]}))
             if cmd[:3] == ["hc", "ls", "--json"]:
