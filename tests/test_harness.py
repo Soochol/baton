@@ -30,6 +30,7 @@ from baton.statusboard import (
     upsert_statusboard,
 )
 from baton.tick import collect_status, run_tick
+from tests.base import IsolatedTickTestCase
 from tests.test_issue import VALID_FEATURE
 
 
@@ -68,7 +69,7 @@ def _hc_get_item(term: dict[str, object]) -> dict[str, object]:
     }
 
 
-class HarnessIntegrationTest(unittest.TestCase):
+class HarnessIntegrationTest(IsolatedTickTestCase):
     def test_osc7501_and_terminal_name_sanitization(self) -> None:
         seq = format_osc7501("blocked")
         self.assertEqual(seq, "\x1b]7501;state=blocked:app=baton\x1b\\")

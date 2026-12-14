@@ -46,10 +46,49 @@ class VerifyStep:
     when: list[str] = field(default_factory=list)
 
 
+DEFAULT_LEAD_MODE = "script"
+DEFAULT_LEAD_AGENT = "claude"
+VALID_LEAD_MODES = ("script", "poteto")
+VALID_LEAD_AGENTS = ("claude", "agy")
+
+DEFAULT_MERGE_METHOD = "queue"
+DEFAULT_MERGE_LABEL = "queue"
+VALID_MERGE_METHODS = ("queue", "direct")
+
+DEFAULT_POTETO_MODELS: dict[str, str] = {
+    "claude": "claude-opus-5-5",
+    "agy": "claude-opus-5-5-high",
+}
+DEFAULT_POTETO_PERMISSION_MODES: dict[str, str] = {
+    "claude": "acceptEdits",
+    "agy": "accept-edits",
+}
+VALID_CLAUDE_PERMISSION_MODES = ("acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan")
+VALID_AGY_PERMISSION_MODES = ("accept-edits", "auto", "plan")
+ALLOWED_POTETO_PERMISSION_MODES: dict[str, tuple[str, ...]] = {
+    "claude": VALID_CLAUDE_PERMISSION_MODES,
+    "agy": VALID_AGY_PERMISSION_MODES,
+}
+
+
 @dataclass(frozen=True)
 class ChecksConfig:
     required: list[str] = field(default_factory=list)
     timeout_minutes: int = 30
+
+
+@dataclass(frozen=True)
+class LeadConfig:
+    mode: str = DEFAULT_LEAD_MODE
+    agent: str = DEFAULT_LEAD_AGENT
+    model: str = DEFAULT_POTETO_MODELS[DEFAULT_LEAD_AGENT]
+    permission_mode: str = DEFAULT_POTETO_PERMISSION_MODES[DEFAULT_LEAD_AGENT]
+
+
+@dataclass(frozen=True)
+class MergeConfig:
+    method: str = DEFAULT_MERGE_METHOD
+    label: str = DEFAULT_MERGE_LABEL
 
 
 @dataclass(frozen=True)
@@ -63,6 +102,8 @@ class RepoConfig:
     herdr_space: str | None = None
     models: dict[str, dict[str, str]] = field(default_factory=dict)
     issue_risks: list[str] | None = None
+    lead: LeadConfig = field(default_factory=LeadConfig)
+    merge: MergeConfig = field(default_factory=MergeConfig)
 
 
 @lru_cache(maxsize=256)
@@ -333,6 +374,44 @@ def _parse_repo_config_dict(repo_root: Path, data: dict[str, object], cfg_path: 
                 raise ConfigError(f"issue.risks는 문자열 리스트여야 합니다: {cfg_path}")
             issue_risks = list(raw_risks)
 
+    lead_tbl = data.get("lead", {})
+    if not isinstance(lead_tbl, dict):
+        raise ConfigError(f"[lead]는 테이블이어야 합니다: {cfg_path}")
+    lead_mode = lead_tbl.get("mode", DEFAULT_LEAD_MODE)
+    if not isinstance(lead_mode, str) or lead_mode not in VALID_LEAD_MODES:
+        raise ConfigError(f"lead.mode는 'script' 또는 'poteto'여야 합니다 (현재: {lead_mode!r}): {cfg_path}")
+    lead_agent = lead_tbl.get("agent", DEFAULT_LEAD_AGENT)
+    if not isinstance(lead_agent, str) or lead_agent not in VALID_LEAD_AGENTS:
+        raise ConfigError(f"lead.agent는 'claude' 또는 'agy'여야 합니다 (현재: {lead_agent!r}): {cfg_path}")
+    lead_model = lead_tbl.get("model", DEFAULT_POTETO_MODELS[lead_agent])
+    if not isinstance(lead_model, str) or not lead_model.strip():
+        raise ConfigError(f"lead.model은 비어 있지 않은 문자열이어야 합니다: {cfg_path}")
+    lead_permission_mode = lead_tbl.get("permission_mode", DEFAULT_POTETO_PERMISSION_MODES[lead_agent])
+    allowed_perm = ALLOWED_POTETO_PERMISSION_MODES[lead_agent]
+    if not isinstance(lead_permission_mode, str) or lead_permission_mode not in allowed_perm:
+        allowed_str = ", ".join(allowed_perm)
+        raise ConfigError(
+            f"lead.permission_mode({lead_agent})는 {allowed_str} 중 하나여야 합니다 "
+            f"(현재: {lead_permission_mode!r}): {cfg_path}"
+        )
+    lead_cfg = LeadConfig(
+        mode=lead_mode,
+        agent=lead_agent,
+        model=lead_model.strip(),
+        permission_mode=lead_permission_mode,
+    )
+
+    merge_tbl = data.get("merge", {})
+    if not isinstance(merge_tbl, dict):
+        raise ConfigError(f"[merge]는 테이블이어야 합니다: {cfg_path}")
+    merge_method = merge_tbl.get("method", DEFAULT_MERGE_METHOD)
+    if not isinstance(merge_method, str) or merge_method not in VALID_MERGE_METHODS:
+        raise ConfigError(f"merge.method는 'queue' 또는 'direct'여야 합니다 (현재: {merge_method!r}): {cfg_path}")
+    merge_label = merge_tbl.get("label", DEFAULT_MERGE_LABEL)
+    if not isinstance(merge_label, str) or not merge_label.strip():
+        raise ConfigError(f"merge.label은 비어 있지 않은 문자열이어야 합니다: {cfg_path}")
+    merge_cfg = MergeConfig(method=merge_method, label=merge_label.strip())
+
     return RepoConfig(
         root=repo_root,
         verify_local=list(verify_local),
@@ -343,6 +422,8 @@ def _parse_repo_config_dict(repo_root: Path, data: dict[str, object], cfg_path: 
         herdr_space=herdr_space,
         models=models_override,
         issue_risks=issue_risks,
+        lead=lead_cfg,
+        merge=merge_cfg,
     )
 
 

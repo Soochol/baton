@@ -1,30 +1,44 @@
 from __future__ import annotations
 
+import contextlib
+import errno
+import fcntl
+import json
+import os
+import re
+import shlex
 import shutil
 import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Mapping, Sequence, TextIO
+from typing import Callable, Iterator, Mapping, Sequence, TextIO
 
 from baton.config import (
     BATON_ROOT,
     DEFAULT_HANDOFFS_DIR,
     ConfigError,
+    MergeConfig,
     ProjectEntry,
     RepoConfig,
     load_projects,
     load_repo_config,
 )
 from baton.flow import ACTIVE_STAGES, STAGE_LABELS, current_stage
-from baton.github import GitHubClient, Issue
-from baton.hc import HcClient, sanitize_terminal_name
+from baton.github import ExternalCommandError, GitHubClient, Issue, parse_iso_utc
+from baton.hc import HcClient, TerminalInfo, sanitize_terminal_name
 from baton.issue import lint_issue
-from baton.lead import _load_json
+from baton.lead import _load_json, cleanup_ticket_terminals, find_or_create_handoff_dir
+from baton.statusboard import redact_secrets
 
 MAX_CONCURRENT_LEADS = 2
 TICK_STAGES = ("h:ready", *ACTIVE_STAGES, "h:ship-wait")
+POTETO_TICK_STAGES = ("h:ready", "h:impl")
+POTETO_RULES_PATH = BATON_ROOT / "roles" / "poteto-rules.md"
+POTETO_HUMAN_ANSWERED_MESSAGE = "사람이 답했다. 이슈 댓글을 읽고 이어서 진행하라"
+POTETO_RESUME_NOTE = "이어서 진행, 이슈 댓글과 PR 상태부터 확인"
+_POTETO_PLACEHOLDER_RE = re.compile(r"\{(issue|repo|merge_rule)\}")
 
 
 @dataclass(frozen=True)
@@ -36,6 +50,30 @@ class TickDecision:
     issue_number: int
     stage: str
     herdr_space: str | None = None
+
+
+def default_tick_lock_path() -> Path:
+    xdg_state = os.environ.get("XDG_STATE_HOME", "").strip()
+    base = Path(xdg_state).expanduser() if xdg_state else (Path.home() / ".local" / "state")
+    return base / "baton" / "tick.lock"
+
+
+@contextlib.contextmanager
+def _acquire_tick_lock(lock_path: Path | None = None) -> Iterator[bool]:
+    path = lock_path or default_tick_lock_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+", encoding="utf-8") as fh:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
+                yield False
+                return
+            raise
+        try:
+            yield True
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
 def _resolve_baton_bin() -> str:
@@ -56,27 +94,327 @@ def _list_issues_by_labels(gh: GitHubClient, repo_slug: str, stage_labels: tuple
     return issues
 
 
-def _collect_live_leads(hc: HcClient, *, cleanup_finished: bool = False) -> dict[str, str]:
-    lead_by_ticket: dict[str, str] = {}
-    for t in hc.ls(all_terminals=cleanup_finished, labels={"harness.role": "lead"}):
-        if not t.is_live:
-            if cleanup_finished:
-                target = t.id or t.name
-                if target:
-                    hc.rm(target)
+def _collect_live_lead_details(
+    hc: HcClient,
+    *,
+    cleanup_finished: bool = False,
+    finished_poteto_out: dict[str, TerminalInfo] | None = None,
+) -> dict[str, TerminalInfo]:
+    include_finished = cleanup_finished or finished_poteto_out is not None
+    lead_by_ticket: dict[str, TerminalInfo] = {}
+    for t in hc.ls(all_terminals=include_finished, labels={"harness.role": "lead"}):
+        target = t.id or t.name
+        if not t.is_live and not include_finished:
             continue
-        detail = hc.get(t.id or t.name) if not t.labels else t
-        if detail is None or not detail.is_live:
+        detail = hc.get(target) if (target and not t.labels) else t
+        if detail is None:
+            continue
+        if not detail.is_live:
+            if detail.labels.get("harness.mode") == "poteto":
+                tid = detail.labels.get("harness.ticket")
+                if tid and finished_poteto_out is not None:
+                    finished_poteto_out[tid] = detail
+            elif cleanup_finished and target:
+                hc.rm(target)
             continue
         tid = detail.labels.get("harness.ticket")
         if tid:
-            lead_by_ticket[tid] = detail.status or detail.state
+            lead_by_ticket[tid] = detail
     return lead_by_ticket
+
+
+def _collect_live_leads(hc: HcClient, *, cleanup_finished: bool = False) -> dict[str, str]:
+    details = _collect_live_lead_details(hc, cleanup_finished=cleanup_finished)
+    return {tid: (info.status or info.state) for tid, info in details.items()}
 
 
 def _is_active_impl_issue(issue: Issue) -> bool:
     stage = current_stage(issue.labels)
     return stage in ACTIVE_STAGES and "h:human" not in issue.labels
+
+
+def load_poteto_rules_template(rules_path: Path | None = None) -> str:
+    path = rules_path or POTETO_RULES_PATH
+    if not path.is_file():
+        raise ConfigError(f"poteto 규칙 파일을 찾을 수 없습니다: {path}")
+    return path.read_text(encoding="utf-8").strip()
+
+
+def build_poteto_merge_rule(repo_cfg: RepoConfig | None = None) -> str:
+    merge_cfg = repo_cfg.merge if repo_cfg is not None else MergeConfig()
+    required_checks = repo_cfg.checks.required if repo_cfg is not None else []
+    if merge_cfg.method == "queue":
+        label_arg = shlex.quote(merge_cfg.label)
+        rule = (
+            f"필수 검사가 통과하고 독립 검증·리뷰가 끝나면 gh pr edit <PR> --add-label {label_arg}로 머지 큐에 올린다. "
+            "gh pr merge는 쓰지 않는다. 큐가 라벨을 떼면(충돌·CI 실패) 원인을 고쳐 다시 올린다. 머지될 때까지 지켜본다."
+        )
+    elif merge_cfg.method == "direct":
+        rule = (
+            "필수 검사가 통과하고 독립 검증·리뷰가 끝나면 "
+            "gh pr merge <PR> --squash --match-head-commit <검증한 HEAD>로 머지한다."
+        )
+    else:
+        raise ConfigError(f"지원하지 않는 merge.method입니다: {merge_cfg.method!r}")
+
+    if required_checks:
+        checks_text = ", ".join(required_checks)
+        rule = f"{rule} (필수 검사: {checks_text})"
+    return rule
+
+
+def _render_poteto_rules(template: str, *, issue_number: int, repo_slug: str, merge_rule: str) -> str:
+    values = {
+        "issue": str(issue_number),
+        "repo": repo_slug,
+        "merge_rule": merge_rule,
+    }
+    return _POTETO_PLACEHOLDER_RE.sub(lambda match: values[match.group(1)], template)
+
+
+def build_poteto_prompt(
+    *,
+    repo_slug: str,
+    issue: Issue,
+    repo_cfg: RepoConfig | None = None,
+    rules_path: Path | None = None,
+    resume: bool = False,
+) -> str:
+    safe_title = redact_secrets(issue.title)
+    safe_body = redact_secrets(issue.body).strip()
+    rules_template = load_poteto_rules_template(rules_path)
+    merge_rule = build_poteto_merge_rule(repo_cfg)
+    rendered_rules = _render_poteto_rules(
+        rules_template,
+        issue_number=issue.number,
+        repo_slug=repo_slug,
+        merge_rule=merge_rule,
+    )
+    lines = [
+        "/poteto-mode",
+        "",
+        f"저장소: {repo_slug}",
+        f"이슈: #{issue.number} {safe_title}",
+        "",
+        safe_body or "(본문 없음)",
+        "",
+        rendered_rules,
+    ]
+    if resume:
+        lines.extend(["", POTETO_RESUME_NOTE])
+    return redact_secrets("\n".join(lines) + "\n")
+
+
+def _poteto_state_path(
+    project_name: str,
+    issue_number: int,
+    *,
+    handoffs_root: Path | None = None,
+    create: bool = False,
+) -> Path | None:
+    if create:
+        handoff_dir = find_or_create_handoff_dir(project_name, issue_number, handoffs_root=handoffs_root)
+        return handoff_dir / "poteto-state.json"
+    root = (handoffs_root or DEFAULT_HANDOFFS_DIR) / project_name
+    if not root.exists():
+        return None
+    suffix = f"-issue-{issue_number}"
+    for child in sorted(root.iterdir()):
+        if child.is_dir() and child.name != "_done" and child.name.endswith(suffix):
+            return child / "poteto-state.json"
+    return None
+
+
+def _load_poteto_state(
+    project_name: str,
+    issue_number: int,
+    *,
+    handoffs_root: Path | None = None,
+) -> dict[str, object]:
+    path = _poteto_state_path(project_name, issue_number, handoffs_root=handoffs_root, create=False)
+    if path is None:
+        return {}
+    return _load_json(path) or {}
+
+
+def _set_poteto_human_blocked(
+    project_name: str,
+    issue_number: int,
+    blocked: bool,
+    *,
+    handoffs_root: Path | None = None,
+) -> None:
+    path = _poteto_state_path(project_name, issue_number, handoffs_root=handoffs_root, create=blocked)
+    if path is None:
+        return
+    if not blocked and not path.exists():
+        return
+    state = _load_json(path) or {}
+    if bool(state.get("was_human_blocked")) == blocked:
+        return
+    state["was_human_blocked"] = blocked
+    path.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _is_after_timestamp(candidate: str | None, baseline: object) -> bool:
+    cand_dt = parse_iso_utc(candidate) if candidate else None
+    if cand_dt is None:
+        return False
+    base_dt = parse_iso_utc(baseline) if isinstance(baseline, str) else None
+    if base_dt is None:
+        return True
+    return cand_dt > base_dt
+
+
+def _should_resume_poteto_human_cleared(
+    poteto_state: Mapping[str, object],
+    latest_unlabeled_at: str | None,
+) -> bool:
+    if bool(poteto_state.get("was_human_blocked")):
+        return True
+    return _is_after_timestamp(latest_unlabeled_at, poteto_state.get("last_human_unlabeled_at"))
+
+
+def _safe_latest_human_unlabeled_at(
+    gh: GitHubClient,
+    repo_slug: str,
+    issue_number: int,
+    ticket_id: str,
+    err: TextIO,
+) -> str | None:
+    try:
+        return gh.get_latest_unlabeled_at(repo_slug, issue_number, label="h:human")
+    except ExternalCommandError as exc:
+        err.write(f"경고: {ticket_id} timeline 조회 실패: {exc}\n")
+        return None
+
+
+def _record_poteto_human_resumed(
+    project_name: str,
+    issue_number: int,
+    latest_unlabeled_at: str | None,
+    *,
+    handoffs_root: Path | None = None,
+) -> None:
+    create = latest_unlabeled_at is not None
+    path = _poteto_state_path(project_name, issue_number, handoffs_root=handoffs_root, create=create)
+    if path is None or (not create and not path.exists()):
+        return
+    existed = path.exists()
+    state = (_load_json(path) or {}) if existed else {}
+    changed = False
+    if bool(state.get("was_human_blocked")) or not existed:
+        state["was_human_blocked"] = False
+        changed = True
+    if latest_unlabeled_at is not None and _is_after_timestamp(
+        latest_unlabeled_at,
+        state.get("last_human_unlabeled_at"),
+    ):
+        state["last_human_unlabeled_at"] = latest_unlabeled_at
+        changed = True
+    if changed:
+        path.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+_POTETO_EXEC_SH: dict[str, str] = {
+    "claude": 'exec claude --model "$1" --permission-mode "$2" "$(cat "$3")"',
+    "agy": 'exec agy --model "$1" --mode "$2" -i "$(cat "$3")"',
+}
+
+
+def build_poteto_command(agent: str, model: str, permission_mode: str, prompt_path: Path) -> list[str]:
+    """Run claude or agy with prompt loaded from file via positional args to avoid shell quoting issues."""
+    exec_script = _POTETO_EXEC_SH.get(agent)
+    if exec_script is None:
+        raise ConfigError(f"지원하지 않는 lead.agent입니다: {agent!r}")
+    return [
+        "sh",
+        "-c",
+        exec_script,
+        "sh",
+        model,
+        permission_mode,
+        str(prompt_path),
+    ]
+
+
+def _launch_poteto_session(
+    *,
+    repo_path: Path,
+    repo_cfg: RepoConfig,
+    repo_slug: str,
+    issue: Issue,
+    space_id: str | None,
+    hc: HcClient,
+    err: TextIO,
+    handoffs_root: Path | None = None,
+    tab_rename_sleep_fn: Callable[[float], None] = time.sleep,
+    resume: bool = False,
+) -> str:
+    ticket_id = f"{repo_slug}#{issue.number}"
+    handoff_dir = find_or_create_handoff_dir(repo_path.name, issue.number, handoffs_root=handoffs_root)
+    prompt_text = build_poteto_prompt(repo_slug=repo_slug, issue=issue, repo_cfg=repo_cfg, resume=resume)
+    prompt_path = handoff_dir / "poteto-prompt.md"
+    prompt_path.write_text(prompt_text, encoding="utf-8")
+
+    term_name = sanitize_terminal_name(repo_path.name, f"-{issue.number}")
+    labels = {
+        "harness.ticket": ticket_id,
+        "harness.role": "lead",
+        "harness.mode": "poteto",
+    }
+    if space_id:
+        labels["herdr.space"] = space_id
+
+    cmd = build_poteto_command(repo_cfg.lead.agent, repo_cfg.lead.model, repo_cfg.lead.permission_mode, prompt_path)
+    run_res = hc.run(
+        cmd,
+        name=term_name,
+        cwd=repo_path,
+        labels=labels,
+        bg=True,
+        no_parent=True,
+        no_notify=True,
+    )
+    lead_addr = str(run_res.get("address") or run_res.get("id") or "")
+    if space_id:
+        if not lead_addr or not hc.rename_lead_tab(
+            lead_addr,
+            issue.number,
+            issue.title,
+            space_id=space_id,
+            sleep_fn=tab_rename_sleep_fn,
+        ):
+            err.write(f"경고: {ticket_id} 리드 탭 이름을 바꾸지 못했습니다.\n")
+    return lead_addr or term_name
+
+
+def _collect_poteto_closed_targets(
+    gh: GitHubClient,
+    repo_slug: str,
+    open_issues: Sequence[Issue],
+    live_lead_details: Mapping[str, TerminalInfo],
+) -> list[tuple[int, bool]]:
+    """Return (issue_number, has_h_impl_label) pairs for closed poteto issues needing cleanup."""
+    closed_impl = gh.list_issues(repo_slug, labels=["h:impl"], state="closed")
+    targets: dict[int, bool] = {issue.number: ("h:impl" in issue.labels) for issue in closed_impl}
+    open_numbers = {issue.number for issue in open_issues}
+
+    prefix = f"{repo_slug}#"
+    for tid, info in live_lead_details.items():
+        if info.labels.get("harness.mode") != "poteto" or not tid.startswith(prefix):
+            continue
+        num_str = tid[len(prefix) :]
+        if not num_str.isdigit():
+            continue
+        num = int(num_str)
+        if num in open_numbers or num in targets:
+            continue
+        issue = gh.get_issue(repo_slug, num)
+        if issue.state.upper() == "CLOSED":
+            targets[num] = "h:impl" in issue.labels
+
+    return sorted(targets.items())
 
 
 def run_tick(
@@ -85,12 +423,49 @@ def run_tick(
     projects_path: Path | None = None,
     projects_override: Sequence[ProjectEntry] | None = None,
     repo_configs_override: Mapping[Path, RepoConfig] | None = None,
+    handoffs_root: Path | None = None,
+    lock_path: Path | None = None,
     gh: GitHubClient | None = None,
     hc: HcClient | None = None,
-    out: TextIO = sys.stdout,
-    err: TextIO = sys.stderr,
+    out: TextIO | None = None,
+    err: TextIO | None = None,
     tab_rename_sleep_fn: Callable[[float], None] = time.sleep,
 ) -> list[TickDecision]:
+    out_stream = sys.stdout if out is None else out
+    err_stream = sys.stderr if err is None else err
+    with _acquire_tick_lock(lock_path) as acquired:
+        if not acquired:
+            out_stream.write("다른 tick 실행 중\n")
+            return []
+        return _run_tick_locked(
+            dry_run=dry_run,
+            projects_path=projects_path,
+            projects_override=projects_override,
+            repo_configs_override=repo_configs_override,
+            handoffs_root=handoffs_root,
+            gh=gh,
+            hc=hc,
+            out=out_stream,
+            err=err_stream,
+            tab_rename_sleep_fn=tab_rename_sleep_fn,
+        )
+
+
+def _run_tick_locked(
+    *,
+    dry_run: bool = False,
+    projects_path: Path | None = None,
+    projects_override: Sequence[ProjectEntry] | None = None,
+    repo_configs_override: Mapping[Path, RepoConfig] | None = None,
+    handoffs_root: Path | None = None,
+    gh: GitHubClient | None = None,
+    hc: HcClient | None = None,
+    out: TextIO | None = None,
+    err: TextIO | None = None,
+    tab_rename_sleep_fn: Callable[[float], None] = time.sleep,
+) -> list[TickDecision]:
+    out = sys.stdout if out is None else out
+    err = sys.stderr if err is None else err
     gh = gh or GitHubClient()
     hc = hc or HcClient()
     projects = list(projects_override) if projects_override is not None else load_projects(projects_path)
@@ -98,13 +473,19 @@ def run_tick(
         out.write("등록된 저장소가 없습니다.\n")
         return []
 
-    live_leads = _collect_live_leads(hc, cleanup_finished=not dry_run)
-    live_tickets = set(live_leads.keys())
+    finished_poteto_details: dict[str, TerminalInfo] = {}
+    live_lead_details = _collect_live_lead_details(
+        hc,
+        cleanup_finished=not dry_run,
+        finished_poteto_out=finished_poteto_details,
+    )
+    live_tickets = set(live_lead_details.keys())
+    poteto_lead_details = {**finished_poteto_details, **live_lead_details}
 
     baton_bin = _resolve_baton_bin()
     decisions: list[TickDecision] = []
 
-    repo_bundles: list[tuple[Path, object, str, str, list[Issue], str | None]] = []
+    repo_bundles: list[tuple[Path, RepoConfig, str, str, list[Issue], list[tuple[int, bool]], str | None]] = []
     active_impl_tickets: set[str] = set()
 
     for entry in projects:
@@ -124,12 +505,19 @@ def run_tick(
 
         repo_slug = gh.resolve_repo_slug(repo_path)
         repo_owner = gh.get_repo_owner(repo_slug)
-        issues = _list_issues_by_labels(gh, repo_slug, TICK_STAGES)
+        is_poteto = repo_cfg.lead.mode == "poteto"
+        issues = _list_issues_by_labels(gh, repo_slug, POTETO_TICK_STAGES if is_poteto else TICK_STAGES)
+        closed_targets = (
+            _collect_poteto_closed_targets(gh, repo_slug, issues, poteto_lead_details) if is_poteto else []
+        )
 
         for issue in issues:
             tid = f"{repo_slug}#{issue.number}"
             stage = current_stage(issue.labels)
-            if _is_active_impl_issue(issue) or (stage == "h:ready" and tid in live_tickets):
+            if is_poteto:
+                if stage in POTETO_TICK_STAGES and tid in live_tickets:
+                    active_impl_tickets.add(tid)
+            elif _is_active_impl_issue(issue) or (stage == "h:ready" and tid in live_tickets):
                 active_impl_tickets.add(tid)
 
         space_id: str | None = None
@@ -138,12 +526,307 @@ def run_tick(
             if space_id is None:
                 err.write(f"경고: herdr_space '{repo_cfg.herdr_space}'의 id를 찾지 못했습니다. 라벨 없이 띄웁니다.\n")
 
-        repo_bundles.append((repo_path, repo_cfg, repo_slug, repo_owner, issues, space_id))
+        repo_bundles.append((repo_path, repo_cfg, repo_slug, repo_owner, issues, closed_targets, space_id))
 
     active_impl_count = len(active_impl_tickets)
     live_active_leads = len(live_tickets & active_impl_tickets)
 
-    for repo_path, repo_cfg, repo_slug, repo_owner, issues, space_id in repo_bundles:
+    for repo_path, repo_cfg, repo_slug, repo_owner, issues, closed_targets, space_id in repo_bundles:
+        if repo_cfg.lead.mode == "poteto":
+            for issue_num, has_impl_label in closed_targets:
+                ticket_id = f"{repo_slug}#{issue_num}"
+                if dry_run:
+                    decisions.append(
+                        TickDecision(
+                            ticket_id,
+                            "would_cleanup",
+                            "닫힌 이슈 세션·라벨 정리 예정",
+                            repo_path,
+                            issue_num,
+                            "h:impl",
+                            space_id,
+                        )
+                    )
+                else:
+                    cleanup_ticket_terminals(hc, ticket_id, skip_terminal=None)
+                    if has_impl_label:
+                        gh.edit_issue_labels(repo_slug, issue_num, remove=["h:impl"])
+                    _set_poteto_human_blocked(repo_path.name, issue_num, False, handoffs_root=handoffs_root)
+                    live_tickets.discard(ticket_id)
+                    live_lead_details.pop(ticket_id, None)
+                    decisions.append(
+                        TickDecision(
+                            ticket_id,
+                            "cleanup",
+                            "닫힌 이슈 세션·라벨 정리",
+                            repo_path,
+                            issue_num,
+                            "h:impl",
+                            space_id,
+                        )
+                    )
+
+            for issue in issues:
+                stage = current_stage(issue.labels)
+                ticket_id = f"{repo_slug}#{issue.number}"
+                if stage not in POTETO_TICK_STAGES:
+                    continue
+
+                if stage == "h:impl":
+                    if "h:human" in issue.labels:
+                        if not dry_run:
+                            _set_poteto_human_blocked(
+                                repo_path.name,
+                                issue.number,
+                                True,
+                                handoffs_root=handoffs_root,
+                            )
+                        decisions.append(
+                            TickDecision(ticket_id, "skip", "h:human 대기 중", repo_path, issue.number, stage)
+                        )
+                        continue
+
+                    poteto_state = _load_poteto_state(
+                        repo_path.name,
+                        issue.number,
+                        handoffs_root=handoffs_root,
+                    )
+                    latest_unlabeled_at = _safe_latest_human_unlabeled_at(
+                        gh,
+                        repo_slug,
+                        issue.number,
+                        ticket_id,
+                        err,
+                    )
+                    if _should_resume_poteto_human_cleared(poteto_state, latest_unlabeled_at):
+                        if ticket_id in live_tickets:
+                            if dry_run:
+                                decisions.append(
+                                    TickDecision(
+                                        ticket_id,
+                                        "would_resume",
+                                        "h:human 해제 — 세션에 재개 메시지 전송 예정",
+                                        repo_path,
+                                        issue.number,
+                                        stage,
+                                        space_id,
+                                    )
+                                )
+                            else:
+                                term_info = live_lead_details[ticket_id]
+                                target = term_info.id or term_info.name
+                                hc.send(target, POTETO_HUMAN_ANSWERED_MESSAGE)
+                                _record_poteto_human_resumed(
+                                    repo_path.name,
+                                    issue.number,
+                                    latest_unlabeled_at,
+                                    handoffs_root=handoffs_root,
+                                )
+                                if "h:needs-you" in issue.labels:
+                                    gh.edit_issue_labels(repo_slug, issue.number, remove=["h:needs-you"])
+                                decisions.append(
+                                    TickDecision(
+                                        ticket_id,
+                                        "resume",
+                                        "h:human 해제 — 세션에 재개 메시지 전송",
+                                        repo_path,
+                                        issue.number,
+                                        stage,
+                                        space_id,
+                                    )
+                                )
+                            continue
+
+                        if active_impl_count >= MAX_CONCURRENT_LEADS:
+                            decisions.append(
+                                TickDecision(
+                                    ticket_id,
+                                    "skip",
+                                    f"동시 구현 상한({MAX_CONCURRENT_LEADS}) 도달",
+                                    repo_path,
+                                    issue.number,
+                                    stage,
+                                )
+                            )
+                            continue
+
+                        if dry_run:
+                            decisions.append(
+                                TickDecision(
+                                    ticket_id,
+                                    "would_launch",
+                                    "h:human 해제 — 세션 재시작 예정",
+                                    repo_path,
+                                    issue.number,
+                                    stage,
+                                    space_id,
+                                )
+                            )
+                        else:
+                            old_term = finished_poteto_details.get(ticket_id)
+                            if old_term is not None:
+                                old_target = old_term.id or old_term.name
+                                if old_target:
+                                    hc.rm(old_target)
+                            _launch_poteto_session(
+                                repo_path=repo_path,
+                                repo_cfg=repo_cfg,
+                                repo_slug=repo_slug,
+                                issue=issue,
+                                space_id=space_id,
+                                hc=hc,
+                                err=err,
+                                handoffs_root=handoffs_root,
+                                tab_rename_sleep_fn=tab_rename_sleep_fn,
+                                resume=True,
+                            )
+                            _record_poteto_human_resumed(
+                                repo_path.name,
+                                issue.number,
+                                latest_unlabeled_at,
+                                handoffs_root=handoffs_root,
+                            )
+                            if "h:needs-you" in issue.labels:
+                                gh.edit_issue_labels(repo_slug, issue.number, remove=["h:needs-you"])
+                            decisions.append(
+                                TickDecision(
+                                    ticket_id,
+                                    "launch",
+                                    "h:human 해제 — 세션 재시작",
+                                    repo_path,
+                                    issue.number,
+                                    stage,
+                                    space_id,
+                                )
+                            )
+
+                        live_tickets.add(ticket_id)
+                        active_impl_count += 1
+                        live_active_leads += 1
+                        continue
+
+                    reason = "poteto 세션 진행 중" if ticket_id in live_tickets else "poteto 세션 없음"
+                    decisions.append(TickDecision(ticket_id, "skip", reason, repo_path, issue.number, stage))
+                    continue
+
+                if "h:human" in issue.labels:
+                    decisions.append(
+                        TickDecision(ticket_id, "skip", "h:human 대기 중", repo_path, issue.number, stage)
+                    )
+                    continue
+
+                if ticket_id in live_tickets:
+                    decisions.append(
+                        TickDecision(ticket_id, "skip", "리드가 이미 살아 있음", repo_path, issue.number, stage)
+                    )
+                    continue
+
+                if issue.author != repo_owner:
+                    decisions.append(
+                        TickDecision(
+                            ticket_id,
+                            "skip",
+                            f"작성자({issue.author})가 저장소 주인({repo_owner})이 아님",
+                            repo_path,
+                            issue.number,
+                            stage,
+                        )
+                    )
+                    continue
+
+                lint = lint_issue(issue.body, allowed_risks=repo_cfg.issue_risks)
+                if not lint.ok:
+                    decisions.append(
+                        TickDecision(
+                            ticket_id,
+                            "skip",
+                            f"형식 검사 실패: {'; '.join(lint.errors)}",
+                            repo_path,
+                            issue.number,
+                            stage,
+                        )
+                    )
+                    continue
+
+                if active_impl_count >= MAX_CONCURRENT_LEADS:
+                    decisions.append(
+                        TickDecision(
+                            ticket_id,
+                            "skip",
+                            f"동시 구현 상한({MAX_CONCURRENT_LEADS}) 도달",
+                            repo_path,
+                            issue.number,
+                            stage,
+                        )
+                    )
+                    continue
+
+                if dry_run:
+                    decisions.append(
+                        TickDecision(
+                            ticket_id,
+                            "would_launch",
+                            "h:ready 접수 (poteto)",
+                            repo_path,
+                            issue.number,
+                            stage,
+                            space_id,
+                        )
+                    )
+                else:
+                    term_target = _launch_poteto_session(
+                        repo_path=repo_path,
+                        repo_cfg=repo_cfg,
+                        repo_slug=repo_slug,
+                        issue=issue,
+                        space_id=space_id,
+                        hc=hc,
+                        err=err,
+                        handoffs_root=handoffs_root,
+                        tab_rename_sleep_fn=tab_rename_sleep_fn,
+                    )
+                    try:
+                        gh.edit_issue_labels(repo_slug, issue.number, add=["h:impl"], remove=["h:ready"])
+                    except Exception:
+                        try:
+                            hc.kill(term_target)
+                        except Exception as cleanup_exc:
+                            err.write(f"경고: {ticket_id} 세션 터미널({term_target}) 종료 실패: {cleanup_exc}\n")
+                        try:
+                            hc.rm(term_target)
+                        except Exception as cleanup_exc:
+                            err.write(f"경고: {ticket_id} 세션 터미널({term_target}) 삭제 실패: {cleanup_exc}\n")
+                        raise
+                    latest_unlabeled_at = _safe_latest_human_unlabeled_at(
+                        gh,
+                        repo_slug,
+                        issue.number,
+                        ticket_id,
+                        err,
+                    )
+                    _record_poteto_human_resumed(
+                        repo_path.name,
+                        issue.number,
+                        latest_unlabeled_at,
+                        handoffs_root=handoffs_root,
+                    )
+                    decisions.append(
+                        TickDecision(
+                            ticket_id,
+                            "launch",
+                            "h:ready 접수 (poteto)",
+                            repo_path,
+                            issue.number,
+                            stage,
+                            space_id,
+                        )
+                    )
+
+                live_tickets.add(ticket_id)
+                active_impl_count += 1
+                live_active_leads += 1
+            continue
+
         for issue in issues:
             stage = current_stage(issue.labels)
             ticket_id = f"{repo_slug}#{issue.number}"
@@ -177,7 +860,7 @@ def run_tick(
                     )
                     continue
 
-                lint = lint_issue(issue.body, allowed_risks=repo_cfg.issue_risks)  # type: ignore[attr-defined]
+                lint = lint_issue(issue.body, allowed_risks=repo_cfg.issue_risks)
                 if not lint.ok:
                     decisions.append(
                         TickDecision(
@@ -315,9 +998,9 @@ def collect_status(
         out.write("등록된 저장소가 없습니다.\n")
         return []
 
-    lead_by_ticket: dict[str, str] = {}
+    lead_details: dict[str, TerminalInfo] = {}
     try:
-        lead_by_ticket = _collect_live_leads(hc, cleanup_finished=False)
+        lead_details = _collect_live_lead_details(hc, cleanup_finished=False)
     except Exception:
         pass
 
@@ -325,6 +1008,12 @@ def collect_status(
     for entry in projects:
         if not entry.path.exists():
             continue
+        repo_cfg: RepoConfig | None = None
+        if (entry.path / "baton.toml").exists():
+            try:
+                repo_cfg = load_repo_config(entry.path)
+            except ConfigError:
+                repo_cfg = None
         repo_slug = gh.resolve_repo_slug(entry.path)
         for issue in _list_issues_by_labels(gh, repo_slug, (*STAGE_LABELS, "h:human")):
             stage = current_stage(issue.labels)
@@ -332,15 +1021,29 @@ def collect_status(
                 continue
             ticket_id = f"{repo_slug}#{issue.number}"
             runtime = _find_runtime(entry.path.name, issue.number, handoffs_root=handoffs_root)
-            raw_lead_status = lead_by_ticket.get(ticket_id, "-")
+            term_info = lead_details.get(ticket_id)
+            raw_lead_status = (term_info.status or term_info.state) if term_info is not None else "-"
+            is_poteto = (
+                (term_info is not None and term_info.labels.get("harness.mode") == "poteto")
+                or (repo_cfg is not None and repo_cfg.lead.mode == "poteto")
+            )
             waiting_checks = (
-                stage == "h:verify"
+                not is_poteto
+                and stage == "h:verify"
                 and "h:human" not in issue.labels
                 and raw_lead_status != "-"
                 and runtime is not None
                 and bool(runtime.get("waiting_checks"))
             )
-            lead_status = f"{raw_lead_status} checks" if waiting_checks else raw_lead_status
+            if is_poteto:
+                if repo_cfg is not None:
+                    lead_status = f"poteto ({repo_cfg.lead.agent}/{repo_cfg.lead.model}: {raw_lead_status})"
+                else:
+                    lead_status = f"poteto ({raw_lead_status})"
+            elif waiting_checks:
+                lead_status = f"{raw_lead_status} checks"
+            else:
+                lead_status = raw_lead_status
             human_turn = (
                 "예"
                 if (
