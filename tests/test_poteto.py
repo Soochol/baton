@@ -160,6 +160,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             with self.assertRaises(ConfigError):
                 build_poteto_command("unknown", "m", prompt_file)
 
+    @mock.patch("baton.tick.MAX_CONCURRENT_LEADS", 2)
     def test_tick_poteto_launches_in_repo_cwd_and_cap_counts_only_live_impl(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1208,6 +1209,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             self.assertEqual(hc_sends, [])
             self.assertEqual(hc_runs, [])
 
+    @mock.patch("baton.tick.MAX_CONCURRENT_LEADS", 2)
     def test_tick_poteto_human_cleared_dead_respects_concurrency_cap(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -188,6 +188,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
         self.assertEqual(len(patched), 1)
         self.assertEqual(patched[0][0], "repos/o/r/issues/comments/42")
 
+    @mock.patch("baton.tick.MAX_CONCURRENT_LEADS", 2)
     def test_tick_ship_wait_excluded_from_cap_and_cleans_finished_leads(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -355,6 +356,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                 ],
             )
 
+    @mock.patch("baton.tick.MAX_CONCURRENT_LEADS", 2)
     def test_tick_live_ready_leads_count_toward_cap_and_tab_rename_retries_and_warns(self) -> None:
         self.assertEqual(format_lead_tab_name(4, "가" * 30), f"#4 {'가' * 24}…")
         with tempfile.TemporaryDirectory() as tmp:

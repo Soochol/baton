@@ -36,7 +36,7 @@ from baton.issue import lint_issue
 from baton.lead import _load_json, cleanup_ticket_terminals, find_or_create_handoff_dir
 from baton.statusboard import redact_secrets
 
-MAX_CONCURRENT_LEADS = 2
+MAX_CONCURRENT_LEADS = 20
 TICK_STAGES = ("h:ready", *ACTIVE_STAGES, "h:ship-wait")
 POTETO_TICK_STAGES = ("h:ready", "h:impl")
 POTETO_RULES_PATH = BATON_ROOT / "roles" / "poteto-rules.md"
