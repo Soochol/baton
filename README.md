@@ -99,7 +99,7 @@ model = "gemini-4-neon-high"
 [lead]
 mode = "script" # "script" (기본) 또는 "poteto"
 agent = "claude" # "claude" (기본) 또는 "agy"
-model = "claude-opus-5-5" # 생략 시 claude는 claude-opus-5-5, agy는 claude-opus-5-5-high
+model = "claude-opus-5-5" # 생략 시 claude는 claude-opus-5-5, agy는 gemini-4-neon-high
 permission_mode = "acceptEdits" # 생략 시 claude는 acceptEdits, agy는 accept-edits
 
 [merge]

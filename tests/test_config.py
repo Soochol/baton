@@ -170,7 +170,7 @@ timeout_minutes = 45
             (repo / "baton.toml").write_text('[lead]\nmode = "poteto"\nagent = "agy"\n', encoding="utf-8")
             agy_default_cfg = load_repo_config(repo)
             self.assertEqual(agy_default_cfg.lead.agent, "agy")
-            self.assertEqual(agy_default_cfg.lead.model, "claude-opus-5-5-high")
+            self.assertEqual(agy_default_cfg.lead.model, "gemini-4-neon-high")
             self.assertEqual(agy_default_cfg.lead.permission_mode, "accept-edits")
 
             for perm in ("accept-edits", "auto", "plan"):

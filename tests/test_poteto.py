@@ -132,12 +132,12 @@ class PotetoModeTest(IsolatedTickTestCase):
             self.assertEqual(payload["argv"][:4], ["--model", "claude-opus-5-5", "--permission-mode", "acceptEdits"])
             self.assertEqual(payload["argv"][4], prompt.rstrip("\n"))
 
-            agy_cmd = build_poteto_command("agy", "claude-opus-5-5-high", "accept-edits", prompt_file)
+            agy_cmd = build_poteto_command("agy", "gemini-4-neon-high", "accept-edits", prompt_file)
             subprocess.run(agy_cmd, cwd=str(tmp_path), env=env, capture_output=True, text=True, check=True)
             payload_agy = json.loads(captured.read_text(encoding="utf-8"))
             self.assertEqual(
                 payload_agy["argv"][:5],
-                ["--model", "claude-opus-5-5-high", "--mode", "accept-edits", "-i"],
+                ["--model", "gemini-4-neon-high", "--mode", "accept-edits", "-i"],
             )
             self.assertEqual(payload_agy["argv"][5], prompt.rstrip("\n"))
 
@@ -492,14 +492,14 @@ class PotetoModeTest(IsolatedTickTestCase):
             )
             by_ticket = {r["ticket"]: r for r in rows}
             self.assertIn("vally/poteto-repo#1", by_ticket)
-            self.assertEqual(by_ticket["vally/poteto-repo#1"]["lead"], "poteto (agy/claude-opus-5-5-high: working)")
+            self.assertEqual(by_ticket["vally/poteto-repo#1"]["lead"], "poteto (agy/gemini-4-neon-high: working)")
             self.assertEqual(by_ticket["vally/script-repo#2"]["lead"], "-")
-            self.assertIn("poteto (agy/claude-opus-5-5-high: working)", status_out.getvalue())
+            self.assertIn("poteto (agy/gemini-4-neon-high: working)", status_out.getvalue())
 
             models_out = io.StringIO()
             with contextlib.redirect_stdout(models_out):
                 self.assertEqual(cli_main(["models", "--repo", str(poteto_repo)]), 0)
-            self.assertIn("lead (poteto): agy / claude-opus-5-5-high", models_out.getvalue())
+            self.assertIn("lead (poteto): agy / gemini-4-neon-high", models_out.getvalue())
 
             # 2. tick launches agy poteto session for ready issue, or script lead for script-repo
             decisions = run_tick(
@@ -569,7 +569,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             self.assertEqual(wrapped[0], "sh")
             self.assertEqual(wrapped[1], "-c")
             self.assertIn("exec agy --model", wrapped[2])
-            self.assertEqual(wrapped[4], "claude-opus-5-5-high")
+            self.assertEqual(wrapped[4], "gemini-4-neon-high")
             self.assertEqual(wrapped[5], "accept-edits")
             self.assertTrue(Path(wrapped[6]).read_text(encoding="utf-8").startswith("/poteto-mode\n"))
 

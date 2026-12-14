@@ -57,7 +57,7 @@ VALID_MERGE_METHODS = ("queue", "direct")
 
 DEFAULT_POTETO_MODELS: dict[str, str] = {
     "claude": "claude-opus-5-5",
-    "agy": "claude-opus-5-5-high",
+    "agy": "gemini-4-neon-high",
 }
 DEFAULT_POTETO_PERMISSION_MODES: dict[str, str] = {
     "claude": "acceptEdits",
