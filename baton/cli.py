@@ -8,7 +8,7 @@ from typing import Sequence
 from baton.config import LEAD_LABEL_CHOICES, SESSION_LEAD_MODES, ConfigError, load_models_config, load_repo_config, resolve_models
 from baton.github import ExternalCommandError, GitHubClient
 from baton.init import run_init
-from baton.issue import create_issue_from_file, lint_issue, resolve_repo_target
+from baton.issue import render_issue_template, create_issue_from_file, lint_issue, resolve_repo_target
 from baton.lead import TicketLead
 from baton.statusboard import redact_secrets
 from baton.tick import collect_status, run_tick
@@ -34,6 +34,11 @@ def _cmd_issue_lint(args: argparse.Namespace) -> int:
 
     assert result.issue is not None
     sys.stdout.write(f"통과: 종류={result.issue.kind}, 크기={result.issue.size}, 위험={result.issue.risk}\n")
+    return 0
+
+
+def _cmd_issue_template(args: argparse.Namespace) -> int:
+    sys.stdout.write(render_issue_template())
     return 0
 
 
@@ -157,6 +162,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_lint.add_argument("file", help="이슈 초안 마크다운 파일")
     p_lint.add_argument("--repo", help="저장소 경로(선택)")
     p_lint.set_defaults(func=_cmd_issue_lint)
+
+    p_template = issue_sub.add_parser("template", help="이슈 본문 양식 출력(형식 검사와 같은 기준)")
+    p_template.set_defaults(func=_cmd_issue_template)
 
     p_create = issue_sub.add_parser("create", help="형식 검사 후 GitHub 이슈 등록")
     p_create.add_argument("--repo", required=True, help="저장소 경로 또는 owner/name")

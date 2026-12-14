@@ -11,7 +11,19 @@ from baton.github import GitHubClient, IssueRef
 VALID_KINDS = ("bug", "feature", "chore")
 VALID_SIZES = ("S", "M", "L")
 REQUIRED_SECTIONS = ("종류", "목표", "수락 기준", "크기", "위험")
-KNOWN_SECTIONS = ("종류", "목표", "수락 기준", "결정", "범위 밖", "관련 위치", "재현", "크기", "위험")
+REPRO_PLACEHOLDER = "(bug만 필수. 재현 절차를 적는다. 절차를 모르면 '재현 전: 근거와 의심 조건', 재현이 필요 없으면 '재현 불필요: 이유와 고친 뒤 확인 방법')"
+TEMPLATE_SECTIONS: tuple[tuple[str, str], ...] = (
+    ("종류", " | ".join(VALID_KINDS)),
+    ("목표", "무엇이 잘못됐는지, 또는 무엇을 원하는지 한두 문장"),
+    ("수락 기준", "- [ ] 남이 예/아니오로 판정할 수 있는 기준 — 증거: 통과로 칠 명령 출력, 전후 수치, 동작 확인 결과"),
+    ("아는 정보와 제약", "(선택) 로그, 관련 이슈, \"repro first\"·\"동작 변화 없음\" 같은 제약. 쓰지 않으면 절을 지운다"),
+    ("결정", "(선택) 이미 정한 것. 쓰지 않으면 절을 지운다"),
+    ("범위 밖", "(선택) 하지 않을 것. 쓰지 않으면 절을 지운다"),
+    ("관련 위치", "(선택) 파일, 함수. 쓰지 않으면 절을 지운다"),
+    ("재현", REPRO_PLACEHOLDER),
+    ("크기", " | ".join(VALID_SIZES)),
+    ("위험", "없음"),
+)
 
 _CHECKBOX_RE = re.compile(r"^\s*[-*]\s+\[[ xX]\]\s+(.+?)\s*$")
 _FENCE_RE = re.compile(r"^\s*(```|~~~)")
@@ -119,7 +131,7 @@ def lint_issue(text: str, *, allowed_risks: Sequence[str] | None = None) -> Lint
     if kind == "bug":
         if "재현" not in sections:
             errors.append("'종류'가 bug일 때는 '## 재현' 절이 필수입니다")
-        elif not repro or repro == "(bug만 필수)":
+        elif not repro or repro.startswith("(bug만 필수"):
             errors.append("'종류'가 bug일 때는 '## 재현' 절이 비어 있으면 안 됩니다")
 
     size = sections.get("크기", "").strip()
@@ -151,6 +163,11 @@ def lint_issue(text: str, *, allowed_risks: Sequence[str] | None = None) -> Lint
         body=body.strip(),
     )
     return LintResult(ok=True, errors=[], issue=parsed)
+
+
+def render_issue_template() -> str:
+    blocks = ["# 제목", *(f"## {name}\n{guide}" for name, guide in TEMPLATE_SECTIONS)]
+    return "\n\n".join(blocks) + "\n"
 
 
 def _is_repo_slug(value: str) -> bool:

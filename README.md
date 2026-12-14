@@ -16,7 +16,7 @@ GitHub 이슈 티켓을 접수해 구현·검증·리뷰를 거쳐 "PR 준비됨
 - `baton/tick.py`: 감시 틱
 - `roles/`: 역할별 지시문 (`implementer.md`, `reviewer.md`, `poteto-rules.md`)
 - `models.toml`: 기본 에이전트·모델 설정
-- `issue-template.md`: 이슈 초안 형식
+- `bin/baton issue template`: 이슈 본문 양식. 형식 검사와 같은 상수에서 나온다
 
 ## 명령
 

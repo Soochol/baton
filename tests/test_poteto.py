@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 import baton.config as baton_config
+import baton.issue as baton_issue_mod
 import baton.lead as baton_lead
 import baton.tick as baton_tick
 from baton.cli import main as cli_main
@@ -2162,6 +2163,36 @@ class LeadLabelTest(IsolatedTickTestCase):
     def test_poteto_rules_tell_session_to_close_issue_after_merge(self) -> None:
         issue = Issue(number=5, title="t", body=VALID_FEATURE, author="o", labels=["h:ready"], state="OPEN", url="")
         self.assertIn("gh issue close 5 -R o/r", build_poteto_prompt(repo_slug="o/r", issue=issue))
+
+
+    def test_issue_template_fails_lint_until_placeholders_are_filled(self) -> None:
+        from baton.issue import REQUIRED_SECTIONS, lint_issue, render_issue_template
+
+        template = render_issue_template()
+        for name in (*REQUIRED_SECTIONS, "재현", "아는 정보와 제약"):
+            self.assertIn(f"## {name}\n", template)
+        errors = lint_issue(template).errors
+        self.assertTrue(any("'종류'" in e for e in errors))
+        self.assertTrue(any("'크기'" in e for e in errors))
+        filled = (
+            template.replace("bug | feature | chore", "bug")
+            .replace("S | M | L", "S")
+        )
+        self.assertIn("'## 재현' 절이 비어 있으면 안 됩니다", lint_issue(filled).errors[0])
+        self.assertTrue(lint_issue(filled.replace(baton_issue_mod.REPRO_PLACEHOLDER, "재현 전: 코드 추적")).ok)
+
+    def test_cli_issue_template_prints_template(self) -> None:
+        from baton.issue import render_issue_template
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli_main(["issue", "template"]), 0)
+        self.assertEqual(out.getvalue(), render_issue_template())
+
+    def test_poteto_rules_point_followups_at_issue_template(self) -> None:
+        issue = Issue(number=5, title="t", body=VALID_FEATURE, author="o", labels=["h:ready"], state="OPEN", url="")
+        baton_bin = str(baton_tick.BATON_ROOT / "bin" / "baton")
+        self.assertIn(f"{baton_bin} issue template", build_poteto_prompt(repo_slug="o/r", issue=issue))
 
 
 if __name__ == "__main__":
