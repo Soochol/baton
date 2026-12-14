@@ -501,8 +501,8 @@ class TicketLead:
         git: GitClient | None = None,
         hc: HcClient | None = None,
         status_reporter: Callable[[str], bool] | None = None,
-        sleep_fn: Callable[[float], None] = time.sleep,
-        tab_rename_sleep_fn: Callable[[float], None] = time.sleep,
+        sleep_fn: Callable[[float], None] | None = None,
+        tab_rename_sleep_fn: Callable[[float], None] | None = None,
         now_fn: Callable[[], float] = time.time,
     ) -> None:
         self.ticket_ref = ticket_ref
@@ -511,7 +511,7 @@ class TicketLead:
         self.git = git or GitClient()
         self.hc = hc or HcClient()
         self._report_status = status_reporter or (lambda s: report_status(s))
-        self._sleep = sleep_fn
+        self._sleep = sleep_fn or (lambda sec: time.sleep(sec))
         self._tab_rename_sleep = tab_rename_sleep_fn
         self._now = now_fn
         self._herdr_space_checked = False

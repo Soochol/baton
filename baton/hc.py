@@ -346,10 +346,11 @@ class HcClient:
         space_id: str | None = None,
         attempts: int = 5,
         delay: float = 1.0,
-        sleep_fn: Callable[[float], None] = time.sleep,
+        sleep_fn: Callable[[float], None] | None = None,
     ) -> str | None:
         if not terminal_address:
             return None
+        sleep = sleep_fn or time.sleep
 
         for attempt in range(max(1, attempts)):
             try:
@@ -388,7 +389,7 @@ class HcClient:
                                     return str(tab["id"])
 
             if attempt + 1 < attempts and delay > 0:
-                sleep_fn(delay)
+                sleep(delay)
         return None
 
     def rename_herdr_tab(self, tab_id: str, name: str) -> bool:
@@ -415,7 +416,7 @@ class HcClient:
         space_id: str | None = None,
         attempts: int = 5,
         delay: float = 1.0,
-        sleep_fn: Callable[[float], None] = time.sleep,
+        sleep_fn: Callable[[float], None] | None = None,
     ) -> bool:
         tab_id = self.find_herdr_tab_id(
             terminal_address,
@@ -437,7 +438,7 @@ class HcClient:
         space_id: str | None = None,
         attempts: int = 5,
         delay: float = 1.0,
-        sleep_fn: Callable[[float], None] = time.sleep,
+        sleep_fn: Callable[[float], None] | None = None,
     ) -> bool:
         return self.rename_terminal_tab(
             terminal_address,

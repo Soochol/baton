@@ -21,7 +21,7 @@ GitHub 이슈 티켓을 접수해 구현·검증·리뷰를 거쳐 "PR 준비됨
 ## 명령
 
 ```sh
-bin/baton init <저장소 경로> [--dry-run] [--pr]
+bin/baton init <저장소 경로> [--dry-run] [--pr] [--no-trust]
 bin/baton issue lint <파일>
 bin/baton issue create --repo <경로> --file <파일>
 bin/baton labels ensure --repo <경로>
@@ -46,11 +46,12 @@ bin/baton models [--repo <경로>]
 6. `~/.config/baton/projects.toml` 등록
 7. `worktrees` 폴더 생성
 8. Herdr space 확인 및 생성(`herdr-app do space.new`)
-9. `agy` 신뢰 폴더 목록 확인
+9. Claude(`~/.claude.json`)·`agy`(`~/.gemini/antigravity-cli/settings.json`) 신뢰 폴더 등록(이미 등록됐으면 `이미 신뢰됨`, 설정 파일이 없거나 형식이 다르면 덮어쓰지 않고 안내)
 10. 해당 저장소 대상 `tick --dry-run` 미리보기
 
-- `--dry-run`: 1~3, 9는 그대로 확인하고 4~8은 변경 없이 예정 작업과 초안 전체만 출력합니다.
+- `--dry-run`: 1~3은 그대로 확인하고 4~9는 변경 없이 예정 작업과 초안 전체만 출력합니다.
 - `--pr`: `baton.toml`을 새로 쓸 때 기본 브랜치 기반 임시 worktree에서 `baton/setup` 브랜치로 커밋·push 후 PR을 엽니다(기존 checkout은 건드리지 않습니다).
+- `--no-trust`: 9단계 Claude·agy 신뢰 폴더 등록을 건너뜁니다.
 
 ### `baton step`
 
@@ -100,7 +101,6 @@ model = "gemini-4-neon-high"
 mode = "script" # "script" (기본) 또는 "poteto"
 agent = "claude" # "claude" (기본) 또는 "agy"
 model = "claude-opus-5-5" # 생략 시 claude는 claude-opus-5-5, agy는 gemini-4-neon-high
-permission_mode = "acceptEdits" # 생략 시 claude는 acceptEdits, agy는 accept-edits
 
 [merge]
 method = "queue" # "queue" (기본) 또는 "direct"
@@ -111,8 +111,8 @@ label = "queue" # method = "queue"일 때 PR에 붙일 라벨 (기본 "queue")
 
 `baton.toml`에 `[lead] mode = "poteto"`를 두면 `baton tick`이 스크립트 리드 대신 티켓마다 `/poteto-mode` 세션 하나를 띄웁니다. `mode`를 생략하거나 `"script"`로 두면 기존 스크립트 리드 동작과 같습니다.
 
-- `agent = "claude"` (기본): `claude --model <model> --permission-mode <permission_mode>` 로 실행하며 Anthropic 요금제에서 사용량이 차감됩니다.
-- `agent = "agy"`: `agy --model <model> --mode <permission_mode> -i` 로 실행하며(`permission_mode` 허용값: `accept-edits`, `auto`, `plan`) Antigravity 계정에서 사용량이 차감됩니다.
+- `agent = "claude"` (기본): `claude --model <model> --dangerously-skip-permissions "<지시문>"` 로 실행하며 Anthropic 요금제에서 사용량이 차감됩니다.
+- `agent = "agy"`: `agy --model <model> --mode auto --dangerously-skip-permissions -i "<지시문>"` 로 실행하며 Antigravity 계정에서 사용량이 차감됩니다.
 - 지시문과 규칙: 첫 줄 `/poteto-mode`, 저장소·이슈 번호·제목·본문 뒤에 `roles/poteto-rules.md` 규칙(새 브랜치 작업 및 `Closes #<이슈>`, 단계별 `gh issue comment`, 머지 방식, 배포 금지, `h:human`/`h:needs-you` 멈춤, 비밀값 금지)을 붙입니다. `[checks] required`가 있으면 필수 검사 이름도 규칙에 포함합니다.
 - 머지 방식(`[merge]`): `method = "queue"`(기본, `label = "queue"`)이면 필수 검사 통과·독립 검증·리뷰 후 `gh pr edit <PR> --add-label <label>`로 머지 큐에 올리고(`gh pr merge` 금지, 라벨 해제 시 원인 수정 후 재등록, 머지까지 대기), `method = "direct"`이면 `gh pr merge <PR> --squash --match-head-commit <검증한 HEAD>`로 머지합니다.
 - `h:ready`: `h:impl`이고 poteto 세션 터미널이 살아 있는 티켓 기준 동시 상한(2)을 지킨 뒤, 저장소 경로(`projects.toml` 경로)를 `cwd`로 `hc` 터미널을 먼저 띄우고 성공하면 `h:ready`를 떼고 `h:impl`을 붙입니다(라벨 변경 실패 시 터미널을 정리). worktree·브랜치 생성 및 단계 시간 상한 개입은 하지 않습니다.

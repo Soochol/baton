@@ -13,6 +13,12 @@ DEFAULT_MODELS_PATH = BATON_ROOT / "models.toml"
 DEFAULT_HANDOFFS_DIR = Path.home() / ".local" / "state" / "handoffs"
 
 
+def default_agy_settings_path() -> Path:
+    cli_home = os.environ.get("ANTIGRAVITY_CLI_HOME", "").strip()
+    base = Path(cli_home).expanduser() if cli_home else (Path.home() / ".gemini" / "antigravity-cli")
+    return base / "settings.json"
+
+
 class ConfigError(Exception):
     """Raised when a baton configuration file is invalid or inconsistent."""
 
@@ -59,16 +65,6 @@ DEFAULT_POTETO_MODELS: dict[str, str] = {
     "claude": "claude-opus-5-5",
     "agy": "gemini-4-neon-high",
 }
-DEFAULT_POTETO_PERMISSION_MODES: dict[str, str] = {
-    "claude": "acceptEdits",
-    "agy": "accept-edits",
-}
-VALID_CLAUDE_PERMISSION_MODES = ("acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan")
-VALID_AGY_PERMISSION_MODES = ("accept-edits", "auto", "plan")
-ALLOWED_POTETO_PERMISSION_MODES: dict[str, tuple[str, ...]] = {
-    "claude": VALID_CLAUDE_PERMISSION_MODES,
-    "agy": VALID_AGY_PERMISSION_MODES,
-}
 
 
 @dataclass(frozen=True)
@@ -82,7 +78,6 @@ class LeadConfig:
     mode: str = DEFAULT_LEAD_MODE
     agent: str = DEFAULT_LEAD_AGENT
     model: str = DEFAULT_POTETO_MODELS[DEFAULT_LEAD_AGENT]
-    permission_mode: str = DEFAULT_POTETO_PERMISSION_MODES[DEFAULT_LEAD_AGENT]
 
 
 @dataclass(frozen=True)
@@ -377,6 +372,12 @@ def _parse_repo_config_dict(repo_root: Path, data: dict[str, object], cfg_path: 
     lead_tbl = data.get("lead", {})
     if not isinstance(lead_tbl, dict):
         raise ConfigError(f"[lead]는 테이블이어야 합니다: {cfg_path}")
+    deprecated_lead_keys = [key for key in ("permission_mode", "allow") if key in lead_tbl]
+    if deprecated_lead_keys:
+        keys_str = ", ".join(f"lead.{key}" for key in deprecated_lead_keys)
+        raise ConfigError(
+            f"{keys_str}는 더는 쓰지 않는 설정입니다. 설정 파일에서 지워 주세요: {cfg_path}"
+        )
     lead_mode = lead_tbl.get("mode", DEFAULT_LEAD_MODE)
     if not isinstance(lead_mode, str) or lead_mode not in VALID_LEAD_MODES:
         raise ConfigError(f"lead.mode는 'script' 또는 'poteto'여야 합니다 (현재: {lead_mode!r}): {cfg_path}")
@@ -386,19 +387,10 @@ def _parse_repo_config_dict(repo_root: Path, data: dict[str, object], cfg_path: 
     lead_model = lead_tbl.get("model", DEFAULT_POTETO_MODELS[lead_agent])
     if not isinstance(lead_model, str) or not lead_model.strip():
         raise ConfigError(f"lead.model은 비어 있지 않은 문자열이어야 합니다: {cfg_path}")
-    lead_permission_mode = lead_tbl.get("permission_mode", DEFAULT_POTETO_PERMISSION_MODES[lead_agent])
-    allowed_perm = ALLOWED_POTETO_PERMISSION_MODES[lead_agent]
-    if not isinstance(lead_permission_mode, str) or lead_permission_mode not in allowed_perm:
-        allowed_str = ", ".join(allowed_perm)
-        raise ConfigError(
-            f"lead.permission_mode({lead_agent})는 {allowed_str} 중 하나여야 합니다 "
-            f"(현재: {lead_permission_mode!r}): {cfg_path}"
-        )
     lead_cfg = LeadConfig(
         mode=lead_mode,
         agent=lead_agent,
         model=lead_model.strip(),
-        permission_mode=lead_permission_mode,
     )
 
     merge_tbl = data.get("merge", {})

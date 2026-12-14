@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from baton.cli import main as cli_main
+from baton.cli import build_parser, main as cli_main
 from baton.config import load_projects, load_repo_config
 from baton.github import GitClient, GitHubClient, H_LABELS
 from baton.hc import HcClient
@@ -29,6 +30,7 @@ def _git_real_runner(cmd: list[str], cwd: Path | None = None) -> subprocess.Comp
 
 
 class InitTest(IsolatedTickTestCase):
+
     def _write_models_toml(self, path: Path) -> Path:
         path.write_text(
             """
@@ -273,7 +275,7 @@ herdr_space = "myrepo"
             self.assertIn("확인: 필수 검사 1개 발견 (ci-ok)", text)
             self.assertIn("건너뜀: baton.toml이 이미 있습니다", text)
             self.assertIn("주의: baton.toml의 [checks] required에 필수 검사가 없습니다: ci-ok", text)
-            self.assertIn("확인: agy 신뢰 폴더에 등록되어 있습니다", text)
+            self.assertIn("확인: agy 이미 신뢰됨", text)
 
     def test_dry_run_creates_nothing_and_prints_full_draft_and_scoped_tick(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -390,7 +392,7 @@ herdr_space = "myrepo"
             self.assertIn("만듦: [dry-run] worktree 폴더 생성 예정", text)
             self.assertIn("vallythevally-baton-wt", text)
             self.assertIn("만듦: [dry-run] Herdr space 'vallythevally-baton' 생성 예정", text)
-            self.assertIn("주의: 처음 한 번 agy를 이 폴더에서 띄워 신뢰를 눌러야 한다", text)
+            self.assertIn("만듦: [dry-run] agy 신뢰 폴더 등록 예정", text)
             self.assertIn("[dry-run] would_launch: Soochol/vallythevally#42 (h:ready) - h:ready 접수", text)
 
     def test_full_init_and_idempotent_rerun(self) -> None:
@@ -1506,6 +1508,384 @@ herdr_space = "myrepo"
         import baton.lead as lead_mod
 
         self.assertFalse(hasattr(lead_mod, "STAGE_TIMEOUTS_SECONDS"))
+
+    def _setup_minimal_repo_for_trust_test(self, root: Path, name: str = "trustrepo") -> tuple[Path, Path, Path, GitHubClient, GitClient, HcClient]:
+        models_path = self._write_models_toml(root / "models.toml")
+        repo = root / name
+        repo.mkdir(parents=True, exist_ok=True)
+        (repo / "baton.toml").write_text(
+            f'[workspace]\nworktrees = "../{name}-wt"\nherdr_space = "{name}-baton"\n',
+            encoding="utf-8",
+        )
+        (root / f"{name}-wt").mkdir(exist_ok=True)
+        projects_path = root / "projects.toml"
+
+        def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+            if cmd == ["gh", "auth", "status"]:
+                return FakeResult(0, "ok", "")
+            if cmd == ["git", "rev-parse", "--show-toplevel"]:
+                return FakeResult(0, str(repo), "")
+            if cmd == ["git", "remote", "get-url", "origin"]:
+                return FakeResult(0, f"https://github.com/Soochol/{name}.git", "")
+            if cmd == ["gh", "repo", "view", "--json", "nameWithOwner,defaultBranchRef,visibility"]:
+                return FakeResult(
+                    0,
+                    json.dumps(
+                        {
+                            "nameWithOwner": f"Soochol/{name}",
+                            "defaultBranchRef": {"name": "main"},
+                            "visibility": "PRIVATE",
+                        }
+                    ),
+                )
+            if cmd[:2] == ["gh", "api"]:
+                return FakeResult(1, "", "HTTP 404 Not Found")
+            if cmd[:3] == ["gh", "label", "list"]:
+                return FakeResult(0, json.dumps([{"name": lbl} for lbl, _, _ in H_LABELS]))
+            if cmd[:2] == ["herdr-app", "ls"]:
+                return FakeResult(0, json.dumps({"spaces": [{"id": "sp1", "name": f"{name}-baton", "tabs": []}]}))
+            if cmd[:3] == ["hc", "ls", "--json"]:
+                return FakeResult(0, "[]")
+            if cmd == ["gh", "repo", "view", "--json", "nameWithOwner"]:
+                return FakeResult(0, json.dumps({"nameWithOwner": f"Soochol/{name}"}))
+            if cmd[:3] == ["gh", "repo", "view"] and "owner" in cmd:
+                return FakeResult(0, json.dumps({"owner": {"login": "Soochol"}}))
+            if cmd[:3] == ["gh", "issue", "list"]:
+                return FakeResult(0, "[]")
+            return FakeResult(1, "", f"unexpected: {cmd}")
+
+        return (
+            repo,
+            models_path,
+            projects_path,
+            GitHubClient(runner=runner),
+            GitClient(runner=runner),
+            HcClient(runner=runner),
+        )
+
+    def test_trust_missing_files_do_not_create_and_guide_user(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, models_path, projects_path, gh, git, hc = self._setup_minimal_repo_for_trust_test(root)
+            claude_path = self.fake_home / ".claude.json"
+            agy_path = self.fake_home / ".gemini" / "antigravity-cli" / "settings.json"
+
+            out = io.StringIO()
+            rc = run_init(
+                str(repo),
+                models_path=models_path,
+                projects_path=projects_path,
+                gh=gh,
+                git=git,
+                hc=hc,
+                which_fn=lambda name: f"/usr/bin/{name}",
+                out=out,
+            )
+            self.assertEqual(rc, 0)
+            text = out.getvalue()
+            self.assertIn("주의: Claude 설정 파일을 찾지 못했습니다", text)
+            self.assertIn("탭에서 한 번 승인하세요", text)
+            self.assertIn("주의: agy 신뢰 폴더 목록을 찾지 못했습니다", text)
+            self.assertFalse(claude_path.exists())
+            self.assertFalse(agy_path.exists())
+
+    def test_trust_broken_json_and_wrong_schema_preserve_original_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, models_path, projects_path, gh, git, hc = self._setup_minimal_repo_for_trust_test(root)
+            claude_path = self.fake_home / ".claude.json"
+            agy_path = self.fake_home / ".gemini" / "antigravity-cli" / "settings.json"
+            agy_path.parent.mkdir(parents=True, exist_ok=True)
+
+            broken_claude = "{broken json"
+            broken_agy = "[not closed"
+            claude_path.write_text(broken_claude, encoding="utf-8")
+            agy_path.write_text(broken_agy, encoding="utf-8")
+
+            out1 = io.StringIO()
+            rc1 = run_init(
+                str(repo),
+                models_path=models_path,
+                projects_path=projects_path,
+                gh=gh,
+                git=git,
+                hc=hc,
+                which_fn=lambda name: f"/usr/bin/{name}",
+                out=out1,
+            )
+            self.assertEqual(rc1, 0)
+            self.assertIn("탭에서 한 번 승인하세요", out1.getvalue())
+            self.assertIn("주의: agy 설정 파일을 읽지 못했습니다", out1.getvalue())
+            self.assertEqual(claude_path.read_text(encoding="utf-8"), broken_claude)
+            self.assertEqual(agy_path.read_text(encoding="utf-8"), broken_agy)
+
+            wrong_claude = json.dumps({"numStartups": 3, "projects": ["bad"]})
+            wrong_agy = json.dumps({"model": "gemini", "trustedWorkspaces": {"bad": True}})
+            claude_path.write_text(wrong_claude, encoding="utf-8")
+            agy_path.write_text(wrong_agy, encoding="utf-8")
+
+            out2 = io.StringIO()
+            rc2 = run_init(
+                str(repo),
+                models_path=models_path,
+                projects_path=projects_path,
+                gh=gh,
+                git=git,
+                hc=hc,
+                which_fn=lambda name: f"/usr/bin/{name}",
+                out=out2,
+            )
+            self.assertEqual(rc2, 0)
+            self.assertIn("주의: Claude 설정 파일 형식이 예상과 다릅니다", out2.getvalue())
+            self.assertIn("탭에서 한 번 승인하세요", out2.getvalue())
+            self.assertIn("주의: agy 신뢰 폴더 목록(trustedWorkspaces)을 찾지 못했습니다", out2.getvalue())
+            self.assertEqual(claude_path.read_text(encoding="utf-8"), wrong_claude)
+            self.assertEqual(agy_path.read_text(encoding="utf-8"), wrong_agy)
+
+            invalid_utf8 = b"\xff\xfe\x00\x80"
+            claude_path.write_bytes(invalid_utf8)
+            agy_path.write_bytes(invalid_utf8)
+
+            out3 = io.StringIO()
+            rc3 = run_init(
+                str(repo),
+                models_path=models_path,
+                projects_path=projects_path,
+                gh=gh,
+                git=git,
+                hc=hc,
+                which_fn=lambda name: f"/usr/bin/{name}",
+                out=out3,
+            )
+            self.assertEqual(rc3, 0)
+            self.assertIn("주의: Claude 설정 파일을 읽지 못했습니다", out3.getvalue())
+            self.assertIn("탭에서 한 번 승인하세요", out3.getvalue())
+            self.assertIn("주의: agy 설정 파일을 읽지 못했습니다", out3.getvalue())
+            self.assertEqual(claude_path.read_bytes(), invalid_utf8)
+            self.assertEqual(agy_path.read_bytes(), invalid_utf8)
+
+    def test_trust_registers_atomically_preserves_other_keys_and_reports_already_trusted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, models_path, projects_path, gh, git, hc = self._setup_minimal_repo_for_trust_test(root)
+            resolved_repo = str(repo.resolve())
+            claude_path = self.fake_home / ".claude.json"
+            agy_path = self.fake_home / ".gemini" / "antigravity-cli" / "settings.json"
+            agy_path.parent.mkdir(parents=True, exist_ok=True)
+
+            claude_path.write_text(
+                json.dumps(
+                    {
+                        "numStartups": 42,
+                        "oauthAccount": {"email": "dev@example.com"},
+                        "projects": {
+                            "/other/repo": {"hasTrustDialogAccepted": False, "allowedTools": ["Read"]},
+                            resolved_repo: {
+                                "hasTrustDialogAccepted": False,
+                                "allowedTools": ["Bash"],
+                                "mcpServers": {"local": {"command": "echo"}},
+                            },
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            os.chmod(claude_path, 0o600)
+            agy_path.write_text(
+                json.dumps(
+                    {
+                        "model": "gemini-4-hydrogen-high",
+                        "allowNonWorkspaceAccess": False,
+                        "trustedWorkspaces": ["/other/repo"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            os.chmod(agy_path, 0o600)
+
+            out1 = io.StringIO()
+            rc1 = run_init(
+                str(repo),
+                models_path=models_path,
+                projects_path=projects_path,
+                gh=gh,
+                git=git,
+                hc=hc,
+                which_fn=lambda name: f"/usr/bin/{name}",
+                out=out1,
+            )
+            self.assertEqual(rc1, 0)
+            text1 = out1.getvalue()
+            self.assertIn(f"만듦: Claude 신뢰 폴더 등록 ({resolved_repo})", text1)
+            self.assertIn(f"만듦: agy 신뢰 폴더 등록 ({resolved_repo})", text1)
+
+            claude_after = json.loads(claude_path.read_text(encoding="utf-8"))
+            self.assertEqual(claude_after["numStartups"], 42)
+            self.assertEqual(claude_after["oauthAccount"], {"email": "dev@example.com"})
+            self.assertEqual(
+                claude_after["projects"]["/other/repo"],
+                {"hasTrustDialogAccepted": False, "allowedTools": ["Read"]},
+            )
+            self.assertEqual(
+                claude_after["projects"][resolved_repo],
+                {
+                    "hasTrustDialogAccepted": True,
+                    "allowedTools": ["Bash"],
+                    "mcpServers": {"local": {"command": "echo"}},
+                },
+            )
+            self.assertEqual(claude_path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual([p.name for p in self.fake_home.glob("*.tmp.*")], [])
+
+            agy_after = json.loads(agy_path.read_text(encoding="utf-8"))
+            self.assertEqual(agy_after["model"], "gemini-4-hydrogen-high")
+            self.assertIs(agy_after["allowNonWorkspaceAccess"], False)
+            self.assertEqual(agy_after["trustedWorkspaces"], ["/other/repo", resolved_repo])
+            self.assertEqual(agy_path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual([p.name for p in agy_path.parent.glob("*.tmp.*")], [])
+
+            # Re-run when already registered: reports "이미 신뢰됨" and leaves files untouched
+            claude_raw_before = claude_path.read_bytes()
+            agy_raw_before = agy_path.read_bytes()
+            out2 = io.StringIO()
+            rc2 = run_init(
+                str(repo),
+                models_path=models_path,
+                projects_path=projects_path,
+                gh=gh,
+                git=git,
+                hc=hc,
+                which_fn=lambda name: f"/usr/bin/{name}",
+                out=out2,
+            )
+            self.assertEqual(rc2, 0)
+            text2 = out2.getvalue()
+            self.assertIn(f"확인: Claude 이미 신뢰됨 ({resolved_repo})", text2)
+            self.assertIn(f"확인: agy 이미 신뢰됨 ({resolved_repo})", text2)
+            self.assertEqual(claude_path.read_bytes(), claude_raw_before)
+            self.assertEqual(agy_path.read_bytes(), agy_raw_before)
+
+    def test_trust_dry_run_and_no_trust_do_not_modify_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, models_path, projects_path, gh, git, hc = self._setup_minimal_repo_for_trust_test(root)
+            resolved_repo = str(repo.resolve())
+            claude_path = self.fake_home / ".claude.json"
+            agy_path = self.fake_home / ".gemini" / "antigravity-cli" / "settings.json"
+            agy_path.parent.mkdir(parents=True, exist_ok=True)
+
+            claude_raw = json.dumps({"keep": 1, "projects": {}})
+            agy_raw = json.dumps({"keep": 2, "trustedWorkspaces": []})
+            claude_path.write_text(claude_raw, encoding="utf-8")
+            agy_path.write_text(agy_raw, encoding="utf-8")
+
+            # dry-run: prints planned actions, does not write
+            out_dry = io.StringIO()
+            rc_dry = run_init(
+                str(repo),
+                dry_run=True,
+                models_path=models_path,
+                projects_path=projects_path,
+                gh=gh,
+                git=git,
+                hc=hc,
+                which_fn=lambda name: f"/usr/bin/{name}",
+                out=out_dry,
+            )
+            self.assertEqual(rc_dry, 0)
+            dry_text = out_dry.getvalue()
+            self.assertIn(f"만듦: [dry-run] Claude 신뢰 폴더 등록 예정 ({resolved_repo} -> {claude_path})", dry_text)
+            self.assertIn(f"만듦: [dry-run] agy 신뢰 폴더 등록 예정 ({resolved_repo} -> {agy_path})", dry_text)
+            self.assertEqual(claude_path.read_text(encoding="utf-8"), claude_raw)
+            self.assertEqual(agy_path.read_text(encoding="utf-8"), agy_raw)
+
+            # --no-trust CLI flag and run_init(no_trust=True): skips registration completely
+            parsed = build_parser().parse_args(["init", str(repo), "--no-trust"])
+            self.assertTrue(parsed.no_trust)
+
+            out_no_trust = io.StringIO()
+            rc_no_trust = run_init(
+                str(repo),
+                no_trust=True,
+                models_path=models_path,
+                projects_path=projects_path,
+                gh=gh,
+                git=git,
+                hc=hc,
+                which_fn=lambda name: f"/usr/bin/{name}",
+                out=out_no_trust,
+            )
+            self.assertEqual(rc_no_trust, 0)
+            self.assertIn("건너뜀: Claude·agy 신뢰 폴더 등록 생략 (--no-trust)", out_no_trust.getvalue())
+            self.assertEqual(claude_path.read_text(encoding="utf-8"), claude_raw)
+            self.assertEqual(agy_path.read_text(encoding="utf-8"), agy_raw)
+
+            # Without --no-trust and new repo key absent from projects: creates entry while preserving keep keys
+            out_apply = io.StringIO()
+            rc_apply = run_init(
+                str(repo),
+                models_path=models_path,
+                projects_path=projects_path,
+                gh=gh,
+                git=git,
+                hc=hc,
+                which_fn=lambda name: f"/usr/bin/{name}",
+                out=out_apply,
+            )
+            self.assertEqual(rc_apply, 0)
+            self.assertEqual(
+                json.loads(claude_path.read_text(encoding="utf-8")),
+                {"keep": 1, "projects": {resolved_repo: {"hasTrustDialogAccepted": True}}},
+            )
+            self.assertEqual(
+                json.loads(agy_path.read_text(encoding="utf-8")),
+                {"keep": 2, "trustedWorkspaces": [resolved_repo]},
+            )
+
+            # dry-run when already registered reports "이미 신뢰됨"
+            out_dry_done = io.StringIO()
+            rc_dry_done = run_init(
+                str(repo),
+                dry_run=True,
+                models_path=models_path,
+                projects_path=projects_path,
+                gh=gh,
+                git=git,
+                hc=hc,
+                which_fn=lambda name: f"/usr/bin/{name}",
+                out=out_dry_done,
+            )
+            self.assertEqual(rc_dry_done, 0)
+            self.assertIn(f"확인: Claude 이미 신뢰됨 ({resolved_repo})", out_dry_done.getvalue())
+            self.assertIn(f"확인: agy 이미 신뢰됨 ({resolved_repo})", out_dry_done.getvalue())
+
+    def test_trust_reports_warning_when_reread_verification_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, models_path, projects_path, gh, git, hc = self._setup_minimal_repo_for_trust_test(root)
+            claude_path = self.fake_home / ".claude.json"
+            agy_path = self.fake_home / ".gemini" / "antigravity-cli" / "settings.json"
+            agy_path.parent.mkdir(parents=True, exist_ok=True)
+            claude_path.write_text(json.dumps({"projects": {}}), encoding="utf-8")
+            agy_path.write_text(json.dumps({"trustedWorkspaces": []}), encoding="utf-8")
+
+            with mock.patch("baton.init._atomic_write_json", return_value=None):
+                out = io.StringIO()
+                rc = run_init(
+                    str(repo),
+                    models_path=models_path,
+                    projects_path=projects_path,
+                    gh=gh,
+                    git=git,
+                    hc=hc,
+                    which_fn=lambda name: f"/usr/bin/{name}",
+                    out=out,
+                )
+            self.assertEqual(rc, 0)
+            text = out.getvalue()
+            self.assertIn("주의: Claude 신뢰 폴더 등록 실패", text)
+            self.assertIn("탭에서 한 번 승인하세요", text)
+            self.assertIn("주의: agy 신뢰 폴더 등록 실패", text)
 
 
 if __name__ == "__main__":

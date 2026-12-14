@@ -126,23 +126,37 @@ class PotetoModeTest(IsolatedTickTestCase):
             env = dict(os.environ)
             env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
 
-            claude_cmd = build_poteto_command("claude", "claude-opus-5-5", "acceptEdits", prompt_file)
+            claude_cmd = build_poteto_command("claude", "claude-opus-5-5", prompt_file)
             subprocess.run(claude_cmd, cwd=str(tmp_path), env=env, capture_output=True, text=True, check=True)
             payload = json.loads(captured.read_text(encoding="utf-8"))
-            self.assertEqual(payload["argv"][:4], ["--model", "claude-opus-5-5", "--permission-mode", "acceptEdits"])
-            self.assertEqual(payload["argv"][4], prompt.rstrip("\n"))
+            self.assertEqual(
+                payload["argv"],
+                [
+                    "--model",
+                    "claude-opus-5-5",
+                    "--dangerously-skip-permissions",
+                    prompt.rstrip("\n"),
+                ],
+            )
 
-            agy_cmd = build_poteto_command("agy", "gemini-4-neon-high", "accept-edits", prompt_file)
+            agy_cmd = build_poteto_command("agy", "gemini-4-neon-high", prompt_file)
             subprocess.run(agy_cmd, cwd=str(tmp_path), env=env, capture_output=True, text=True, check=True)
             payload_agy = json.loads(captured.read_text(encoding="utf-8"))
             self.assertEqual(
-                payload_agy["argv"][:5],
-                ["--model", "gemini-4-neon-high", "--mode", "accept-edits", "-i"],
+                payload_agy["argv"],
+                [
+                    "--model",
+                    "gemini-4-neon-high",
+                    "--mode",
+                    "auto",
+                    "--dangerously-skip-permissions",
+                    "-i",
+                    prompt.rstrip("\n"),
+                ],
             )
-            self.assertEqual(payload_agy["argv"][5], prompt.rstrip("\n"))
 
             with self.assertRaises(ConfigError):
-                build_poteto_command("unknown", "m", "p", prompt_file)
+                build_poteto_command("unknown", "m", prompt_file)
 
     def test_tick_poteto_launches_in_repo_cwd_and_cap_counts_only_live_impl(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -150,7 +164,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             repo = root / "baton-sandbox"
             repo.mkdir()
             (repo / "baton.toml").write_text(
-                '[lead]\nmode = "poteto"\nmodel = "claude-opus-5-5"\npermission_mode = "acceptEdits"\n'
+                '[lead]\nmode = "poteto"\nmodel = "claude-opus-5-5"\n'
                 '[workspace]\nworktrees = "../wt"\nherdr_space = "sandbox"\n',
                 encoding="utf-8",
             )
@@ -299,8 +313,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             wrapped = hc_cmd[hc_cmd.index("--") + 1 :]
             self.assertEqual(wrapped[0:2], ["sh", "-c"])
             self.assertEqual(wrapped[4], "claude-opus-5-5")
-            self.assertEqual(wrapped[5], "acceptEdits")
-            prompt_file = Path(wrapped[6])
+            prompt_file = Path(wrapped[5])
             self.assertTrue(prompt_file.is_file())
             self.assertTrue(prompt_file.read_text(encoding="utf-8").startswith("/poteto-mode\n"))
             self.assertEqual(tab_renames, [{"id": "tb-1", "name": "#1 ready one"}])
@@ -569,9 +582,9 @@ class PotetoModeTest(IsolatedTickTestCase):
             self.assertEqual(wrapped[0], "sh")
             self.assertEqual(wrapped[1], "-c")
             self.assertIn("exec agy --model", wrapped[2])
+            self.assertIn("--mode auto --dangerously-skip-permissions -i", wrapped[2])
             self.assertEqual(wrapped[4], "gemini-4-neon-high")
-            self.assertEqual(wrapped[5], "accept-edits")
-            self.assertTrue(Path(wrapped[6]).read_text(encoding="utf-8").startswith("/poteto-mode\n"))
+            self.assertTrue(Path(wrapped[5]).read_text(encoding="utf-8").startswith("/poteto-mode\n"))
 
     def test_tick_poteto_launches_terminal_before_label_edit_and_handles_failures(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1171,7 +1184,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             self.assertEqual(issues[20]["labels"], [{"name": "h:impl"}])
             self.assertEqual(hc_rms, ["t-poteto-21"])
             self.assertEqual(len(hc_runs), 1)
-            prompt_file = Path(hc_runs[0][hc_runs[0].index("--") + 1 + 6])
+            prompt_file = Path(hc_runs[0][hc_runs[0].index("--") + 1 + 5])
             prompt_text = prompt_file.read_text(encoding="utf-8")
             self.assertIn("gh pr merge <PR> --squash --match-head-commit <검증한 HEAD>로 머지한다.", prompt_text)
             self.assertIn("(필수 검사: ci-ok)", prompt_text)
@@ -1800,6 +1813,134 @@ class PotetoModeTest(IsolatedTickTestCase):
             self.assertIn("timeline 조회 실패", err_buf.getvalue())
             self.assertEqual([d.action for d in decisions], ["resume"])
             self.assertEqual(hc_sends, [("t-7", POTETO_HUMAN_ANSWERED_MESSAGE)])
+
+    def test_tick_poteto_agy_and_claude_launch_skip_permissions_without_settings_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            agy_repo = root / "agy-repo"
+            agy_repo.mkdir()
+            (agy_repo / "baton.toml").write_text(
+                '[lead]\nmode = "poteto"\nagent = "agy"\nmodel = "gemini-custom"\n'
+                '[workspace]\nworktrees = "../agy-wt"\nherdr_space = "sp-agy"\n',
+                encoding="utf-8",
+            )
+            claude_repo = root / "claude-repo"
+            claude_repo.mkdir()
+            (claude_repo / "baton.toml").write_text(
+                '[lead]\nmode = "poteto"\nagent = "claude"\nmodel = "claude-custom"\n'
+                '[workspace]\nworktrees = "../claude-wt"\nherdr_space = "sp-claude"\n',
+                encoding="utf-8",
+            )
+            deprecated_repo = root / "deprecated-repo"
+            deprecated_repo.mkdir()
+            (deprecated_repo / "baton.toml").write_text(
+                '[lead]\nmode = "poteto"\npermission_mode = "skip"\nallow = ["gh"]\n',
+                encoding="utf-8",
+            )
+            projects = root / "projects.toml"
+            projects.write_text(
+                f'[[project]]\npath = "{agy_repo}"\n'
+                f'[[project]]\npath = "{claude_repo}"\n'
+                f'[[project]]\npath = "{deprecated_repo}"\n',
+                encoding="utf-8",
+            )
+            handoffs = root / "handoffs"
+            hc_runs: list[list[str]] = []
+
+            def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd[:2] == ["hc", "ls"]:
+                    return FakeResult(0, json.dumps({"terminals": []}))
+                if cmd[:2] == ["hc", "run"]:
+                    hc_runs.append(cmd)
+                    return FakeResult(0, json.dumps({"address": f"t-{len(hc_runs)}"}))
+                if cmd[:2] == ["herdr-app", "ls"]:
+                    return FakeResult(
+                        0,
+                        json.dumps(
+                            {
+                                "spaces": [
+                                    {
+                                        "id": "sp1",
+                                        "name": "sp-agy",
+                                        "tabs": [{"id": "tb-1", "terminals": [{"terminal": "t-1"}]}],
+                                    },
+                                    {
+                                        "id": "sp2",
+                                        "name": "sp-claude",
+                                        "tabs": [{"id": "tb-2", "terminals": [{"terminal": "t-2"}]}],
+                                    },
+                                ]
+                            }
+                        ),
+                    )
+                if cmd[:2] == ["herdr-app", "do"]:
+                    return FakeResult(0, json.dumps({"ok": True}))
+                if cmd[:3] == ["gh", "repo", "view"]:
+                    slug = "vally/agy-repo" if cwd == agy_repo else "vally/claude-repo"
+                    if "nameWithOwner" in cmd:
+                        return FakeResult(0, json.dumps({"nameWithOwner": slug}))
+                    return FakeResult(0, json.dumps({"owner": {"login": "vally"}}))
+                if cmd[:3] == ["gh", "issue", "list"]:
+                    lbl = cmd[cmd.index("--label") + 1]
+                    if lbl == "h:ready":
+                        return FakeResult(0, json.dumps([_make_issue(1, title="go", labels=["h:ready"])]))
+                    return FakeResult(0, "[]")
+                if cmd[:3] == ["gh", "issue", "edit"]:
+                    return FakeResult(0, "")
+                if cmd[:2] == ["gh", "api"] and any("/timeline" in tok for tok in cmd):
+                    return FakeResult(0, "[]")
+                return FakeResult(1, "", f"unexpected: {cmd}")
+
+            err_buf = io.StringIO()
+            decisions = run_tick(
+                projects_path=projects,
+                handoffs_root=handoffs,
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=io.StringIO(),
+                err=err_buf,
+                tab_rename_sleep_fn=lambda _: None,
+            )
+
+            self.assertEqual([d.action for d in decisions], ["launch", "launch"])
+            self.assertIn("더는 쓰지 않는 설정", err_buf.getvalue())
+            self.assertEqual(len(hc_runs), 2)
+            self.assertEqual(list(handoffs.rglob("poteto-agy-settings.json")), [])
+
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            captured = root / "argv.json"
+            for tool in ("claude", "agy"):
+                fake_bin = bin_dir / tool
+                fake_bin.write_text(
+                    "#!/usr/bin/env python3\n"
+                    "import json, sys\n"
+                    f"with open({str(captured)!r}, 'w', encoding='utf-8') as f:\n"
+                    "    json.dump({'bin': sys.argv[0].rsplit('/', 1)[-1], 'argv': sys.argv[1:]}, f, ensure_ascii=False)\n",
+                    encoding="utf-8",
+                )
+                fake_bin.chmod(fake_bin.stat().st_mode | stat.S_IEXEC)
+            env = {**os.environ, "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"}
+
+            agy_wrapped = hc_runs[0][hc_runs[0].index("--") + 1 :]
+            subprocess.run(agy_wrapped, env=env, check=True, capture_output=True)
+            agy_exec = json.loads(captured.read_text(encoding="utf-8"))
+            self.assertEqual(agy_exec["bin"], "agy")
+            self.assertEqual(
+                agy_exec["argv"][:-1],
+                ["--model", "gemini-custom", "--mode", "auto", "--dangerously-skip-permissions", "-i"],
+            )
+            self.assertTrue(agy_exec["argv"][-1].startswith("/poteto-mode\n"))
+
+            claude_wrapped = hc_runs[1][hc_runs[1].index("--") + 1 :]
+            subprocess.run(claude_wrapped, env=env, check=True, capture_output=True)
+            claude_exec = json.loads(captured.read_text(encoding="utf-8"))
+            self.assertEqual(claude_exec["bin"], "claude")
+            self.assertEqual(
+                claude_exec["argv"][:-1],
+                ["--model", "claude-custom", "--dangerously-skip-permissions"],
+            )
+            self.assertTrue(claude_exec["argv"][-1].startswith("/poteto-mode\n"))
 
 
 if __name__ == "__main__":
