@@ -32,7 +32,7 @@ def _baton_invocations(text: str) -> Iterator[tuple[str, list[str]]]:
 class SkillTest(unittest.TestCase):
     def test_skill_names_match_their_folders(self) -> None:
         paths = sorted(SKILLS_DIR.glob("*/SKILL.md"))
-        self.assertEqual({p.parent.name for p in paths}, {"baton", "ticket"})
+        self.assertEqual({p.parent.name for p in paths}, {"baton", "ticket", "setup-baton"})
         for path in paths:
             match = _NAME_RE.search(path.read_text(encoding="utf-8"))
             self.assertIsNotNone(match, path)

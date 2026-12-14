@@ -85,7 +85,7 @@ class PotetoModeTest(IsolatedTickTestCase):
         )
         prompt = build_poteto_prompt(repo_slug="vally/baton-sandbox", issue=issue)
         lines = prompt.splitlines()
-        self.assertEqual(lines[0], "/poteto-mode")
+        self.assertEqual(lines[0], "/pstack:poteto-mode")
         self.assertIn("vally/baton-sandbox", prompt)
         self.assertIn("#17", prompt)
 
@@ -321,7 +321,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             self.assertEqual(wrapped[4], "claude-opus-5-5")
             prompt_file = Path(wrapped[5])
             self.assertTrue(prompt_file.is_file())
-            self.assertTrue(prompt_file.read_text(encoding="utf-8").startswith("/poteto-mode\n"))
+            self.assertTrue(prompt_file.read_text(encoding="utf-8").startswith("/pstack:poteto-mode\n"))
             self.assertEqual(tab_renames, [{"id": "tb-1", "name": "#1 ready one"}])
 
     def test_tick_poteto_closed_issue_cleans_terminal_and_removes_h_impl(self) -> None:
@@ -1947,7 +1947,7 @@ class PotetoModeTest(IsolatedTickTestCase):
                 claude_exec["argv"][:-1],
                 ["--model", "claude-custom", "--dangerously-skip-permissions"],
             )
-            self.assertTrue(claude_exec["argv"][-1].startswith("/poteto-mode\n"))
+            self.assertTrue(claude_exec["argv"][-1].startswith("/pstack:poteto-mode\n"))
 
 class LeadLabelTest(IsolatedTickTestCase):
     def _launch_with_labels(self, baton_toml: str, labels: list[str]) -> tuple[list[object], list[list[str]]]:
@@ -2057,7 +2057,7 @@ class LeadLabelTest(IsolatedTickTestCase):
         self.assertEqual([d.action for d in decisions], ["launch"])
         self.assertIn("exec claude --model", runs[0][2])
         self.assertTrue(prompts[0].startswith("Matt Pocock 스킬(mattpocock-skills)로"))
-        self.assertNotIn("/poteto-mode", prompts[0])
+        self.assertNotIn("/pstack:poteto-mode", prompts[0])
         self.assertIn("ask-matt", prompts[0])
         self.assertIn("diagnosing-bugs", prompts[0])
         self.assertIn("code-review", prompts[0])
@@ -2078,7 +2078,7 @@ class LeadLabelTest(IsolatedTickTestCase):
 
     def test_poteto_prompt_unchanged_without_matt_label(self) -> None:
         _, _, prompts = self._launch_with_prompts('[lead]\nmode = "poteto"\n', ["h:ready"])
-        self.assertTrue(prompts[0].startswith("/poteto-mode\n"))
+        self.assertTrue(prompts[0].startswith("/pstack:poteto-mode\n"))
         self.assertNotIn("diagnosing-bugs", prompts[0])
 
     def test_issue_create_combines_matt_and_agent_and_rejects_two_agents(self) -> None:
@@ -2108,7 +2108,7 @@ class LeadLabelTest(IsolatedTickTestCase):
         self.assertEqual([d.action for d in decisions], ["launch"])
         self.assertIn("exec claude --model", runs[0][2])
         self.assertTrue(prompts[0].startswith("이 이슈를 끝까지 처리한다."))
-        self.assertNotIn("/poteto-mode", prompts[0])
+        self.assertNotIn("/pstack:poteto-mode", prompts[0])
         self.assertNotIn("Matt Pocock", prompts[0])
         self.assertIn("필수 검사가 통과하고 수락 기준의 증거를 확인하면", prompts[0])
         self.assertNotIn("독립 검증·리뷰", prompts[0])

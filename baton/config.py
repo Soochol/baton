@@ -6,7 +6,7 @@ import tomllib
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
-from typing import Sequence
+from typing import Mapping, Sequence
 
 BATON_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PROJECTS_PATH = Path.home() / ".config" / "baton" / "projects.toml"
@@ -80,6 +80,7 @@ class LeadConfig:
     mode: str = DEFAULT_LEAD_MODE
     agent: str = DEFAULT_LEAD_AGENT
     model: str = DEFAULT_POTETO_MODELS[DEFAULT_LEAD_AGENT]
+    models: Mapping[str, str] = field(default_factory=dict)
 
 
 LEAD_LABEL_PREFIX = "lead:"
@@ -104,7 +105,7 @@ def lead_for_labels(lead: LeadConfig, labels: Sequence[str]) -> LeadConfig:
         raise ConfigError(f"흐름 라벨이 둘 이상입니다: {', '.join(lead_label(flow) for flow in flows)}")
     mode = flows[0] if flows else lead.mode
     agent = agents[0] if agents else lead.agent
-    model = lead.model if agent == lead.agent else DEFAULT_POTETO_MODELS[agent]
+    model = lead.model if agent == lead.agent else lead.models.get(agent, DEFAULT_POTETO_MODELS[agent])
     return replace(lead, mode=mode, agent=agent, model=model)
 
 
@@ -477,3 +478,64 @@ def resolve_models(
 
 def render_agent_command(agent_spec: AgentSpec, model: str, task: str) -> list[str]:
     return [part.replace("{model}", model).replace("{task}", task) for part in agent_spec.command]
+
+
+@dataclass(frozen=True)
+class LeadSettings:
+    agent: str | None = None
+    models: Mapping[str, str] = field(default_factory=dict)
+
+
+def resolve_lead_settings_path(path: Path | None = None) -> Path:
+    if path is not None:
+        return path
+    env_path = os.environ.get("BATON_LEAD_FILE")
+    return Path(env_path).expanduser() if env_path else Path.home() / ".config" / "baton" / "lead.toml"
+
+
+def load_lead_settings(path: Path | None = None) -> LeadSettings:
+    path = resolve_lead_settings_path(path)
+    if not path.exists():
+        return LeadSettings()
+    data = _read_toml(path)
+    agent = data.get("agent")
+    if agent is not None and agent not in VALID_LEAD_AGENTS:
+        raise ConfigError(f"agent는 {', '.join(VALID_LEAD_AGENTS)} 중 하나여야 합니다 (현재: {agent!r}): {path}")
+    raw_models = data.get("models", {})
+    if not isinstance(raw_models, dict):
+        raise ConfigError(f"[models]는 테이블이어야 합니다: {path}")
+    models: dict[str, str] = {}
+    for name, model in raw_models.items():
+        if name not in VALID_LEAD_AGENTS:
+            raise ConfigError(f"models의 키는 {', '.join(VALID_LEAD_AGENTS)} 중 하나여야 합니다 (현재: {name!r}): {path}")
+        if not isinstance(model, str) or not model.strip():
+            raise ConfigError(f"models.{name}은 비어 있지 않은 문자열이어야 합니다: {path}")
+        models[name] = model.strip()
+    return LeadSettings(agent=agent, models=models)
+
+
+def write_lead_settings(settings: LeadSettings, path: Path | None = None) -> Path:
+    path = resolve_lead_settings_path(path)
+    lines: list[str] = []
+    if settings.agent is not None:
+        lines.append(f"agent = {repr_toml_string(settings.agent)}")
+    if settings.models:
+        if lines:
+            lines.append("")
+        lines.append("[models]")
+        lines.extend(f"{name} = {repr_toml_string(model)}" for name, model in sorted(settings.models.items()))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n" if lines else "", encoding="utf-8")
+    return path
+
+
+def apply_lead_settings(lead: LeadConfig, settings: LeadSettings) -> LeadConfig:
+    models = {lead.agent: lead.model, **settings.models}
+    agent = settings.agent or lead.agent
+    return replace(lead, agent=agent, model=models.get(agent, DEFAULT_POTETO_MODELS[agent]), models=models)
+
+
+def load_effective_repo_config(repo_path: Path, settings: LeadSettings | None = None) -> RepoConfig:
+    repo_cfg = load_repo_config(repo_path)
+    lead_settings = settings if settings is not None else load_lead_settings()
+    return replace(repo_cfg, lead=apply_lead_settings(repo_cfg.lead, lead_settings))

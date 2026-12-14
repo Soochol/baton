@@ -5,7 +5,23 @@ import sys
 from pathlib import Path
 from typing import Sequence
 
-from baton.config import LEAD_LABEL_CHOICES, SESSION_LEAD_MODES, ConfigError, load_models_config, load_repo_config, resolve_models
+from dataclasses import replace
+
+from baton.config import (
+    LEAD_LABEL_CHOICES,
+    SESSION_LEAD_MODES,
+    VALID_LEAD_AGENTS,
+    ConfigError,
+    LeadSettings,
+    load_effective_repo_config,
+    load_lead_settings,
+    load_models_config,
+    load_projects,
+    load_repo_config,
+    resolve_lead_settings_path,
+    resolve_models,
+    write_lead_settings,
+)
 from baton.github import ExternalCommandError, GitHubClient
 from baton.init import run_init
 from baton.issue import render_issue_template, create_issue_from_file, lint_issue, resolve_repo_target
@@ -92,7 +108,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
 
 def _cmd_models(args: argparse.Namespace) -> int:
     models_cfg = load_models_config()
-    repo_cfg = load_repo_config(Path(args.repo)) if args.repo else None
+    repo_cfg = load_effective_repo_config(Path(args.repo)) if args.repo else None
     resolved, warnings = resolve_models(models_cfg, repo_cfg)
     if repo_cfg is not None and repo_cfg.lead.mode in SESSION_LEAD_MODES:
         sys.stdout.write(f"lead ({repo_cfg.lead.mode}): {repo_cfg.lead.agent} / {repo_cfg.lead.model}\n")
@@ -100,6 +116,58 @@ def _cmd_models(args: argparse.Namespace) -> int:
         sys.stdout.write(f"{role}: {rm.agent} / {rm.model}\n")
     for w in warnings:
         sys.stderr.write(f"{w}\n")
+    return 0
+
+
+def _write_setup_summary(settings: LeadSettings) -> None:
+    path = resolve_lead_settings_path()
+    sys.stdout.write(f"설정 파일: {path}{'' if path.exists() else ' (없음)'}\n")
+    sys.stdout.write(f"기본 에이전트: {settings.agent or '저장소 baton.toml 값'}\n")
+    for name in VALID_LEAD_AGENTS:
+        sys.stdout.write(f"{name} 모델: {settings.models.get(name, '저장소 baton.toml 값 또는 기본값')}\n")
+    for entry in load_projects():
+        if not (entry.path / "baton.toml").exists():
+            continue
+        try:
+            lead = load_effective_repo_config(entry.path, settings).lead
+        except ConfigError as exc:
+            sys.stdout.write(f"{entry.path}: 오류 {exc}\n")
+            continue
+        if lead.mode not in SESSION_LEAD_MODES:
+            sys.stdout.write(f"{entry.path}: 리드 모드 {lead.mode} (세션 리드 아님)\n")
+            continue
+        sys.stdout.write(f"{entry.path}: {lead.mode} · {lead.agent} / {lead.model}\n")
+
+
+def _cmd_setup_show(args: argparse.Namespace) -> int:
+    _write_setup_summary(load_lead_settings())
+    return 0
+
+
+def _cmd_setup_lead(args: argparse.Namespace) -> int:
+    settings = load_lead_settings()
+    models = dict(settings.models)
+    if args.model:
+        models[args.agent] = args.model.strip()
+    updated = replace(settings, agent=args.agent, models=models)
+    write_lead_settings(updated)
+    _write_setup_summary(updated)
+    return 0
+
+
+def _cmd_setup_model(args: argparse.Namespace) -> int:
+    settings = load_lead_settings()
+    updated = replace(settings, models={**settings.models, args.agent: args.model.strip()})
+    write_lead_settings(updated)
+    _write_setup_summary(updated)
+    return 0
+
+
+def _cmd_setup_reset(args: argparse.Namespace) -> int:
+    path = resolve_lead_settings_path()
+    if path.exists():
+        path.unlink()
+    _write_setup_summary(LeadSettings())
     return 0
 
 
@@ -198,6 +266,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_models = sub.add_parser("models", help="역할별 에이전트와 모델 확인")
     p_models.add_argument("--repo", help="저장소 경로(선택)")
     p_models.set_defaults(func=_cmd_models)
+
+    p_setup = sub.add_parser("setup", help="리드 에이전트와 모델을 사용자 설정으로 바꾸기")
+    setup_sub = p_setup.add_subparsers(dest="setup_command", required=True)
+    p_setup_show = setup_sub.add_parser("show", help="리드 설정과 등록 저장소별 실제 리드 확인")
+    p_setup_show.set_defaults(func=_cmd_setup_show)
+    p_setup_lead = setup_sub.add_parser("lead", help="기본 리드 에이전트를 정하고, 주면 그 에이전트의 모델도 정한다")
+    p_setup_lead.add_argument("--agent", required=True, choices=VALID_LEAD_AGENTS, help="기본 리드 에이전트")
+    p_setup_lead.add_argument("--model", help="그 에이전트의 모델")
+    p_setup_lead.set_defaults(func=_cmd_setup_lead)
+    p_setup_model = setup_sub.add_parser("model", help="기본 에이전트는 두고 한 에이전트의 모델만 정한다")
+    p_setup_model.add_argument("--agent", required=True, choices=VALID_LEAD_AGENTS, help="모델을 바꿀 에이전트")
+    p_setup_model.add_argument("--model", required=True, help="모델 이름")
+    p_setup_model.set_defaults(func=_cmd_setup_model)
+    p_setup_reset = setup_sub.add_parser("reset", help="사용자 리드 설정을 지우고 저장소 baton.toml 값으로 돌아간다")
+    p_setup_reset.set_defaults(func=_cmd_setup_reset)
 
     p_init = sub.add_parser("init", help="저장소에 baton 설정 초기화")
     p_init.add_argument("repo_path", help="대상 git 저장소 경로")

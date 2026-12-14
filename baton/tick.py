@@ -27,8 +27,8 @@ from baton.config import (
     ProjectEntry,
     RepoConfig,
     lead_for_labels,
+    load_effective_repo_config,
     load_projects,
-    load_repo_config,
 )
 from baton.flow import ACTIVE_STAGES, STAGE_LABELS, current_stage
 from baton.github import ExternalCommandError, GitHubClient, Issue, parse_iso_utc
@@ -44,7 +44,8 @@ POTETO_RULES_PATH = BATON_ROOT / "roles" / "poteto-rules.md"
 MATT_FLOW_PATH = BATON_ROOT / "roles" / "matt-flow.md"
 MATT_HEADER = "Matt Pocock 스킬(mattpocock-skills)로 이 이슈를 끝까지 처리한다."
 PLAIN_HEADER = "이 이슈를 끝까지 처리한다. 방법론 스킬 없이 이슈 본문과 아래 규칙을 따른다."
-SESSION_HEADERS = {"poteto": "/poteto-mode", MATT_MODE: MATT_HEADER, PLAIN_MODE: PLAIN_HEADER}
+SESSION_HEADERS = {MATT_MODE: MATT_HEADER, PLAIN_MODE: PLAIN_HEADER}
+POTETO_HEADERS = {"claude": "/pstack:poteto-mode", "agy": "/poteto-mode"}
 POTETO_HUMAN_ANSWERED_MESSAGE = "사람이 답했다. 이슈 댓글을 읽고 이어서 진행하라"
 POTETO_RESUME_NOTE = "이어서 진행, 이슈 댓글과 PR 상태부터 확인"
 _POTETO_PLACEHOLDER_RE = re.compile(r"\{(issue|repo|merge_rule|baton)\}")
@@ -195,6 +196,7 @@ def build_poteto_prompt(
     rules_path: Path | None = None,
     resume: bool = False,
     mode: str = "poteto",
+    agent: str = "claude",
 ) -> str:
     safe_title = redact_secrets(issue.title)
     safe_body = redact_secrets(issue.body).strip()
@@ -208,7 +210,7 @@ def build_poteto_prompt(
     )
     flow = [MATT_FLOW_PATH.read_text(encoding="utf-8").strip(), ""] if mode == MATT_MODE else []
     lines = [
-        SESSION_HEADERS.get(mode, "/poteto-mode"),
+        SESSION_HEADERS.get(mode) or POTETO_HEADERS[agent],
         "",
         f"저장소: {repo_slug}",
         f"이슈: #{issue.number} {safe_title}",
@@ -376,7 +378,7 @@ def _launch_poteto_session(
 ) -> str:
     ticket_id = f"{repo_slug}#{issue.number}"
     handoff_dir = find_or_create_handoff_dir(repo_path.name, issue.number, handoffs_root=handoffs_root)
-    prompt_text = build_poteto_prompt(repo_slug=repo_slug, issue=issue, repo_cfg=repo_cfg, resume=resume, mode=lead.mode)
+    prompt_text = build_poteto_prompt(repo_slug=repo_slug, issue=issue, repo_cfg=repo_cfg, resume=resume, mode=lead.mode, agent=lead.agent)
     prompt_path = handoff_dir / "poteto-prompt.md"
     prompt_path.write_text(prompt_text, encoding="utf-8")
 
@@ -526,7 +528,7 @@ def _run_tick_locked(
             if repo_configs_override and repo_path in repo_configs_override:
                 repo_cfg = repo_configs_override[repo_path]
             else:
-                repo_cfg = load_repo_config(repo_path)
+                repo_cfg = load_effective_repo_config(repo_path)
         except ConfigError as exc:
             err.write(f"경고: {exc}\n")
             continue
@@ -1065,7 +1067,7 @@ def collect_status(
         repo_cfg: RepoConfig | None = None
         if (entry.path / "baton.toml").exists():
             try:
-                repo_cfg = load_repo_config(entry.path)
+                repo_cfg = load_effective_repo_config(entry.path)
             except ConfigError:
                 repo_cfg = None
         repo_slug = gh.resolve_repo_slug(entry.path)
