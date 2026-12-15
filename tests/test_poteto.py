@@ -92,7 +92,7 @@ class PotetoModeTest(IsolatedTickTestCase):
 
         # Rules from roles/poteto-rules.md are rendered and appended
         for expected in (
-            '작업은 새 브랜치에서 하고 main에 직접 push하지 않는다. PR 본문에 "Closes #17".',
+            '작업은 `git fetch origin` 뒤 `origin/main`에서 만든 새 브랜치에서 하고 main에 직접 push하지 않는다. PR 본문에 "Closes #17".',
             "진행 내용과 결과를 이슈(vally/baton-sandbox#17)에 gh issue comment로 단계마다 짧게 남긴다.",
             "gh pr edit <PR> --add-label queue로 머지 큐에 올린다.",
             "gh pr merge는 쓰지 않는다.",
@@ -324,6 +324,75 @@ class PotetoModeTest(IsolatedTickTestCase):
             self.assertTrue(prompt_file.is_file())
             self.assertTrue(prompt_file.read_text(encoding="utf-8").startswith("/pstack:poteto-mode\n"))
             self.assertEqual(tab_renames, [{"id": "tb-1", "name": "#1 ready one"}])
+
+    def test_tick_poteto_waits_for_predecessors_until_they_merge(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "baton-sandbox"
+            repo.mkdir()
+            (repo / "baton.toml").write_text('[lead]\nmode = "poteto"\nmodel = "claude-opus-5-5"\n', encoding="utf-8")
+            projects = root / "projects.toml"
+            projects.write_text(f'[[project]]\npath = "{repo}"\n', encoding="utf-8")
+
+            def after(*numbers: int) -> str:
+                return VALID_FEATURE + "\n## 선행\n" + "".join(f"- #{n}\n" for n in numbers)
+
+            issues = [
+                _make_issue(20, body=after(5)),
+                _make_issue(21, body=after(6, 7)),
+                _make_issue(22, body=after(8)),
+                _make_issue(23, body=after(9)),
+                _make_issue(24, body=after(24)),
+            ]
+            predecessors = {
+                5: {"state": "OPEN", "stateReason": "", "labels": [{"name": "h:impl"}]},
+                6: {"state": "CLOSED", "stateReason": "COMPLETED", "labels": []},
+                7: {"state": "OPEN", "stateReason": "", "labels": [{"name": "h:merged"}]},
+                8: {"state": "CLOSED", "stateReason": "NOT_PLANNED", "labels": []},
+            }
+            issue_views: list[int] = []
+
+            def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd[:2] == ["hc", "ls"]:
+                    return FakeResult(0, json.dumps({"terminals": []}))
+                if cmd[:3] == ["gh", "repo", "view"]:
+                    if "nameWithOwner" in cmd:
+                        return FakeResult(0, json.dumps({"nameWithOwner": "vally/baton-sandbox"}))
+                    return FakeResult(0, json.dumps({"owner": {"login": "vally"}}))
+                if cmd[:3] == ["gh", "issue", "list"]:
+                    lbl = cmd[cmd.index("--label") + 1]
+                    return FakeResult(0, json.dumps([i for i in issues if any(x["name"] == lbl for x in i["labels"])]))  # type: ignore[attr-defined]
+                if cmd[:3] == ["gh", "issue", "view"]:
+                    number = int(cmd[3])
+                    issue_views.append(number)
+                    if number in predecessors:
+                        return FakeResult(0, json.dumps(predecessors[number]))
+                    return FakeResult(1, "", "Could not resolve to an issue")
+                return FakeResult(1, "", f"unexpected: {cmd}")
+
+            decisions = run_tick(
+                dry_run=True,
+                projects_path=projects,
+                handoffs_root=root / "handoffs",
+                gh=GitHubClient(runner=runner),
+                hc=HcClient(runner=runner),
+                out=io.StringIO(),
+                err=io.StringIO(),
+                tab_rename_sleep_fn=lambda _: None,
+            )
+            by_num = {d.issue_number: d for d in decisions}
+            self.assertEqual((by_num[20].action, by_num[20].reason), ("skip", "선행 #5 머지 대기"))
+            self.assertEqual(by_num[21].action, "would_launch", "완료로 닫혔거나 h:merged인 선행만 있으면 받는다")
+            self.assertEqual(by_num[22].action, "skip")
+            self.assertIn("완료 없이 닫힘", by_num[22].reason)
+            self.assertEqual(by_num[23].action, "skip")
+            self.assertIn("읽지 못함", by_num[23].reason)
+            self.assertEqual(by_num[24].action, "skip")
+            self.assertIn("자기 자신", by_num[24].reason)
+
+            status_out = io.StringIO()
+            collect_status(projects_path=projects, handoffs_root=root / "handoffs", gh=GitHubClient(runner=runner), hc=HcClient(runner=runner), out=status_out)
+            self.assertIn("선행 #5 머지 대기", status_out.getvalue())
 
     def test_tick_poteto_closed_issue_cleans_terminal_and_removes_h_impl(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

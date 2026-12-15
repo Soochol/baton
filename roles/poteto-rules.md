@@ -1,5 +1,5 @@
 규칙:
-- 작업은 새 브랜치에서 하고 main에 직접 push하지 않는다. PR 본문에 "Closes #{issue}".
+- 작업은 `git fetch origin` 뒤 `origin/main`에서 만든 새 브랜치에서 하고 main에 직접 push하지 않는다. PR 본문에 "Closes #{issue}".
 - 진행 내용과 결과를 이슈({repo}#{issue})에 gh issue comment로 단계마다 짧게 남긴다.
 - {merge_rule}
 - 머지된 뒤 이슈가 열려 있으면 gh issue close {issue} -R {repo}로 닫는다. 원격·로컬 작업 브랜치와 만든 작업 폴더를 지운다.
