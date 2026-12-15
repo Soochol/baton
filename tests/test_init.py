@@ -478,7 +478,7 @@ herdr_space = "myrepo"
             self.assertIn("주의: 브랜치 보호를 읽을 권한이 없다", text1)
             self.assertIn("만듦: baton.toml 초안 작성", text1)
             self.assertIn("주의: 커밋하지 않았다", text1)
-            self.assertIn("만듦: baton 라벨 13개 생성", text1)
+            self.assertIn("만듦: baton 라벨 14개 생성", text1)
             self.assertIn("만듦: projects.toml에 저장소 등록", text1)
             self.assertIn("만듦: worktree 폴더 생성", text1)
             self.assertIn("만듦: Herdr space 'sandbox-baton' 생성", text1)
