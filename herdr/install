@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Herdr 사이드바에 baton 티켓 링크를 붙인다: 사이드바의 space·에이전트 줄을 Ctrl+클릭하면 GitHub 이슈를 연다.
+# Herdr 기본 sheet-side를 my-sheet-side로 새로 복제하고 이 폴더의 파일과 patch를 얹은 뒤, 레이아웃 my-main이 그 사이드바를 쓰게 한다.
+# Herdr 업데이트 뒤 다시 돌리면 된다. patch가 맞지 않으면 아무것도 바꾸지 않고 실패한다.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+app="${HERDR_APP_DIR:-$HOME/.config/herdr-app}"
+mod="my-sheet-side"
+layout="my-main"
+
+staging="$(mktemp -d)"
+trap 'rm -rf "$staging"' EXIT
+cp -r "$app/mods/sheet-side/." "$staging/"
+cp "$here/ticket.js" "$here/link.svg" "$staging/"
+patch --dry-run --quiet -d "$staging" -p1 < "$here/sidebar.patch" >/dev/null \
+  || { echo "sidebar.patch가 지금 Herdr sheet-side에 맞지 않습니다. patch를 새로 만들어야 합니다." >&2; exit 1; }
+
+rm -rf "${app:?}/mods/$mod"
+herdr-app do mod.clone "{\"name\":\"sheet-side\",\"as\":\"$mod\"}" >/dev/null
+cp "$here/ticket.js" "$here/link.svg" "$app/mods/$mod/"
+patch --quiet -d "$app/mods/$mod" -p1 < "$here/sidebar.patch"
+herdr-app check "$app/mods/$mod"
+
+if [ ! -f "$app/layouts/$layout.json" ]; then
+  herdr-app do layout.clone "{\"name\":\"main\",\"as\":\"$layout\"}" >/dev/null
+fi
+sed -i 's/"mod": "sheet-side"/"mod": "'"$mod"'"/g' "$app/layouts/$layout.json"
+herdr-app do layout.switch "{\"name\":\"$layout\"}" >/dev/null
+echo "설치했습니다: 레이아웃 $layout, 사이드바 $mod"

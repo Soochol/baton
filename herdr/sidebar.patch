@@ -1,0 +1,93 @@
+diff -ruN a/agents.js b/agents.js
+--- a/agents.js
++++ b/agents.js
+@@ -1,5 +1,6 @@
+ import { div, image, svg } from "gpui-kit";
+ import { h_flex } from "gpui-base";
++import { LINK_ICON, openSpaceTicket, trackLinkHover } from "./ticket.js";
+ import { agents, terminals, panes, focused, spaces, hc, run, shared, setAgentOrder, window, layoutOptions } from "herdr";
+ 
+ const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
+@@ -203,13 +204,16 @@
+       .on_hover((over, cx) => {
+         if (over) this.hovered = a.address;
+         else if (this.hovered === a.address) this.hovered = null;
++        if (!over) trackLinkHover(this, a.address, false, cx);
+         cx.notify();
+       })
+-      .on_click(() => run("pane.focus", { pane: a.pane }))
++      .on_mouse_move((e, cx) => trackLinkHover(this, a.address, Boolean(e.modifiers?.control), cx))
++      .on_click((e) => e.modifiers?.control ? openSpaceTicket(a.space, a.address) : run("pane.focus", { pane: a.pane }))
+       .when(Boolean(pic), el => el.child(div().id(`agent-icon-${a.address}`).flex_none().child(pic)
+         .when(members.length > 0 && !forced, icon => icon.on_click(toggle))))
+       .child(h_flex().flex_1().min_w(0).items_center().gap(5)
+-        .child(div().min_w(0).max_w(full && detail ? 112 : 200).truncate().text_color(a.status === "idle" && !a.focused ? t.muted : t.foreground).child(title))
++        .child(div().min_w(0).max_w(full && detail ? 112 : 200).truncate().text_color(a.status === "idle" && !a.focused ? t.muted : t.foreground).when(this.linkHot === a.address && /#\d+/.test(a.space_name ?? ""), el => el.underline().text_color(t.accent)).child(title))
++        .when(this.linkHot === a.address && /#\d+/.test(a.space_name ?? ""), el => el.child(svg(LINK_ICON).size(12).flex_none().text_color(t.accent)))
+         .when(full && Boolean(detail), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`· ${detail}`))))
+       .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
+       .when(members.length > 0, el => el.child(h_flex().id(`helper-fold-${a.address}`).gap(2).flex_none().items_center()
+@@ -291,7 +295,7 @@
+     // A fixed cell centered in the rail: the rail is wider where window buttons sit above it.
+     if (rail) return ordered.map(({ agent: a }, i) => h_flex().flex_none().justify_center().child(h_flex().id(`agent-${a.address}`).w(36).h(26).px(1).gap(3)
+       .rounded(6).flex_none().items_center().when(a.focused, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
+-      .tooltip(`${a.space_name} · ${a.tab_name}`).on_click(() => run("pane.focus", { pane: a.pane }))
++      .tooltip(`${a.space_name} · ${a.tab_name}`).on_click((e) => e.modifiers?.control ? openSpaceTicket(a.space, a.address) : run("pane.focus", { pane: a.pane }))
+       .child(h_flex().flex_1().min_w(0).justify_end().child(appIcon(a.program, 15, t) ?? div().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1))))
+       .child(mark(t, a.status, true))));
+ 
+diff -ruN a/spaces.js b/spaces.js
+--- a/spaces.js
++++ b/spaces.js
+@@ -5,6 +5,7 @@
+ 
+ import { div, svg } from "gpui-kit";
+ import { v_flex, h_flex } from "gpui-base";
++import { LINK_ICON, openSpaceTicket, trackLinkHover } from "./ticket.js";
+ import { spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";
+ 
+ // Where a space is now: its first terminal's live folder, else where it was made.
+@@ -543,11 +544,14 @@
+           .when(fromIndex < i, line => line.bottom(0))
+           .when(fromIndex > i, line => line.top(0)),
+       ))
+-      .on_mouse_down("left", () => {
++      .on_mouse_down("left", (e) => {
++        if (e.modifiers?.control) { this.linked = w.id; openSpaceTicket(w.id); return; }
+         this.pressed = w.id;
+         this.over = w.id;
+       })
+-      .on_mouse_move((_e, cx) => {
++      .on_hover((over, cx) => { if (!over) trackLinkHover(this, w.id, false, cx); })
++      .on_mouse_move((e, cx) => {
++        trackLinkHover(this, w.id, Boolean(e.modifiers?.control), cx);
+         if (this.pressed === null) return;
+         const source = sp.find(s => s.id === this.pressed);
+         const over = source && (source.machine ?? null) === (w.machine ?? null) ? w.id : null;
+@@ -557,6 +561,7 @@
+         }
+       })
+       .on_mouse_up("left", (_e, cx) => {
++        if (this.linked === w.id) { this.linked = null; return; }
+         const from = this.pressed;
+         const over = this.over;
+         this.pressed = null;
+@@ -576,7 +581,8 @@
+           .when(!tree && letters, el => el.child(letterMark(w.name, fill, 18, 10.5)))
+           .when(!tree && !letters, el => el.child(h_flex().w(15).flex_none().items_center().justify_center()
+             .child(emoji ? div().text_size(13).child(emoji) : div().size(9).rounded(3).bg(fill))))
+-          .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(on ? t.foreground : t.muted).child(emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name))
++          .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(on ? t.foreground : t.muted).when(this.linkHot === w.id && /#\d+/.test(w.name), el => el.underline().text_color(t.accent)).child(emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name))
++          .when(this.linkHot === w.id && /#\d+/.test(w.name), el => el.child(svg(LINK_ICON).size(12).flex_none().ml(-4).text_color(t.accent)))
+           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),
+       );
+   }
+@@ -593,7 +599,7 @@
+       .items_center()
+       .when(w.active, (el) => el.bg(t.selected))
+       .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
+-      .on_click(() => run("space.select", { id: w.id }))
++      .on_click((e) => e.modifiers?.control ? openSpaceTicket(w.id) : run("space.select", { id: w.id }))
+       .on_mouse_down("right", () => this.menu(w))
+       .tooltip(w.name)
+       // The same mark as the open list (the color dot a size up), so a folded space is still recognised.
