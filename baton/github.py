@@ -49,6 +49,7 @@ H_LABELS: list[tuple[str, str, str]] = [
     ("h:followup", "C5DEF5", "baton: 리뷰 후속 개선"),
     ("h:needs-you", "D93F0B", "baton: 사람 차례"),
     ("h:human", "B60205", "baton: 사람 개입 필요"),
+    ("h:notes", "FEF2C0", "baton: 사람이 알 것이 있음, 확인하면 뗀다"),
 ]
 
 LEAD_LABELS: list[tuple[str, str, str]] = [
@@ -65,6 +66,7 @@ BATON_LABELS: list[tuple[str, str, str]] = [*H_LABELS, *LEAD_LABELS]
 class IssueRef:
     number: int
     url: str
+    held_reason: str = ""
 
 
 @dataclass(frozen=True)

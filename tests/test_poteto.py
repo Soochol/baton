@@ -98,6 +98,10 @@ class PotetoModeTest(IsolatedTickTestCase):
             "gh pr merge는 쓰지 않는다.",
             "배포하지 않는다.",
             "이 이슈의 PR이 머지된 뒤에야 할 수 있으면 --after 17 옵션을 붙이고, 이 변경과 상관없이 따로 할 수 있으면 붙이지 않는다.",
+            "--file <파일> --from 17로 올리면 바로 실행된다.",
+            baton_tick.HUMAN_NOTES_MARKER,
+            "## 사람이 알 것",
+            "이 이슈에 h:notes 라벨을 붙인다.",
             "혼자 풀 수 없으면 이슈에 구체적인 질문을 댓글로 남기고 h:human, h:needs-you 라벨을 붙이고 멈춘다.",
             "비밀값은 이슈·PR·댓글에 쓰지 않는다.",
             "리터럴 {issue} {repo} {merge_rule} 유지",
@@ -394,6 +398,66 @@ class PotetoModeTest(IsolatedTickTestCase):
             status_out = io.StringIO()
             collect_status(projects_path=projects, handoffs_root=root / "handoffs", gh=GitHubClient(runner=runner), hc=HcClient(runner=runner), out=status_out)
             self.assertIn("선행 #5 머지 대기", status_out.getvalue())
+
+    def test_closed_ticket_without_human_notes_is_flagged_once_and_listed_in_status(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "baton-sandbox"
+            repo.mkdir()
+            (repo / "baton.toml").write_text('[lead]\nmode = "poteto"\n', encoding="utf-8")
+            projects = root / "projects.toml"
+            projects.write_text(f'[[project]]\npath = "{repo}"\n', encoding="utf-8")
+            issues = {
+                30: _make_issue(30, title="left notes", labels=["h:impl"], state="CLOSED"),
+                31: _make_issue(31, title="left nothing", labels=["h:impl"], state="CLOSED"),
+            }
+            comments = {30: [f"{baton_tick.HUMAN_NOTES_MARKER}\n## 사람이 알 것\n- 배포 때 할 일: 없음"], 31: ["진행 기록"]}
+
+            def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd[:2] == ["hc", "ls"]:
+                    return FakeResult(0, json.dumps({"terminals": []}))
+                if cmd[:3] == ["gh", "repo", "view"]:
+                    if "nameWithOwner" in cmd:
+                        return FakeResult(0, json.dumps({"nameWithOwner": "vally/baton-sandbox"}))
+                    return FakeResult(0, json.dumps({"owner": {"login": "vally"}}))
+                if cmd[:3] == ["gh", "issue", "list"]:
+                    state = cmd[cmd.index("--state") + 1]
+                    lbl = cmd[cmd.index("--label") + 1]
+                    return FakeResult(0, json.dumps([
+                        i for i in issues.values()
+                        if state in ("all", str(i["state"]).lower()) and any(x["name"] == lbl for x in i["labels"])  # type: ignore[attr-defined]
+                    ]))
+                if cmd[:3] == ["gh", "issue", "edit"]:
+                    number = int(cmd[3])
+                    names = [x["name"] for x in issues[number]["labels"]]  # type: ignore[attr-defined]
+                    names = [n for n in names if n not in _extract_flag_values(cmd, "--remove-label")] + _extract_flag_values(cmd, "--add-label")
+                    issues[number]["labels"] = [{"name": n} for n in names]
+                    return FakeResult(0, "")
+                if cmd[:2] == ["gh", "api"] and cmd[4].endswith("/comments"):
+                    number = int(cmd[4].split("/")[-2])
+                    if cmd[3] == "POST":
+                        comments[number].append(cmd[cmd.index("-f") + 1].removeprefix("body="))
+                        return FakeResult(0, json.dumps({"id": 1}))
+                    return FakeResult(0, json.dumps([{"id": i, "body": b, "user": {"login": "vally"}} for i, b in enumerate(comments[number])]))
+                return FakeResult(1, "", f"unexpected: {cmd}")
+
+            def tick() -> None:
+                run_tick(dry_run=False, projects_path=projects, handoffs_root=root / "handoffs", gh=GitHubClient(runner=runner), hc=HcClient(runner=runner), out=io.StringIO(), err=io.StringIO(), tab_rename_sleep_fn=lambda _: None)
+
+            tick()
+            self.assertNotIn("h:notes", [x["name"] for x in issues[30]["labels"]])  # type: ignore[attr-defined]
+            self.assertIn("h:notes", [x["name"] for x in issues[31]["labels"]])  # type: ignore[attr-defined]
+            self.assertTrue(comments[31][-1].startswith(baton_tick.NOTES_MISSING_MARKER))
+            self.assertEqual(len(comments[30]), 1)
+
+            issues[31]["labels"] = [{"name": "h:impl"}, {"name": "h:notes"}]
+            tick()
+            self.assertEqual(sum(baton_tick.NOTES_MISSING_MARKER in c for c in comments[31]), 1, "같은 이슈에 두 번 알리지 않는다")
+
+            status_out = io.StringIO()
+            collect_status(projects_path=projects, handoffs_root=root / "handoffs", gh=GitHubClient(runner=runner), hc=HcClient(runner=runner), out=status_out)
+            self.assertIn("사람이 알 것", status_out.getvalue())
+            self.assertIn("vally/baton-sandbox#31", status_out.getvalue())
 
     def test_tick_poteto_closed_issue_cleans_terminal_and_removes_h_impl(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -2237,12 +2301,12 @@ class LeadLabelTest(IsolatedTickTestCase):
         self.assertTrue(result.ok)
         self.assertEqual(_extract_flag_values(created[0], "--label"), ["h:followup", "lead:matt"])
 
-    def test_poteto_rules_tell_session_to_file_followups_on_hold(self) -> None:
+    def test_poteto_rules_tell_session_to_file_followups_from_this_issue(self) -> None:
         issue = Issue(number=5, title="t", body=VALID_FEATURE, author="o", labels=["h:ready"], state="OPEN", url="")
         prompt = build_poteto_prompt(repo_slug="o/r", issue=issue)
         baton_bin = str(baton_tick.BATON_ROOT / "bin" / "baton")
-        self.assertIn(f"{baton_bin} issue create --repo o/r --file <파일> --hold", prompt)
-        self.assertIn("#5에서 나옴", prompt)
+        self.assertIn(f"{baton_bin} issue create --repo o/r --file <파일> --from 5로 올리면 바로 실행된다", prompt)
+        self.assertIn("--hold를 붙여 보류로 올린다", prompt)
         self.assertNotIn("{baton}", prompt)
 
 
