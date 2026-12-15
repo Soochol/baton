@@ -27,6 +27,9 @@ class ConfigError(Exception):
 @dataclass(frozen=True)
 class ProjectEntry:
     path: Path
+    worktrees: Path | None = None
+    herdr_space: str | None = None
+    ticket_space: str | None = None
 
 
 @dataclass(frozen=True)
@@ -234,8 +237,38 @@ def load_projects(path: Path | None = None) -> list[ProjectEntry]:
     for idx, item in enumerate(raw_projects):
         if not isinstance(item, dict) or not isinstance(item.get("path"), str) or not item["path"].strip():
             raise ConfigError(f"project[{idx}]에 유효한 'path' 문자열이 없습니다: {path}")
-        entries.append(ProjectEntry(path=_resolve_path(item["path"], path.parent)))
+        repo_path = _resolve_path(item["path"], path.parent)
+        raw_wt = item.get("worktrees")
+        if raw_wt is not None and (not isinstance(raw_wt, str) or not raw_wt.strip()):
+            raise ConfigError(f"project[{idx}].worktrees는 비어 있지 않은 문자열이어야 합니다: {path}")
+        herdr_space = item.get("herdr_space")
+        if herdr_space is not None and (not isinstance(herdr_space, str) or not herdr_space.strip()):
+            raise ConfigError(f"project[{idx}].herdr_space는 비어 있지 않은 문자열이어야 합니다: {path}")
+        entries.append(
+            ProjectEntry(
+                path=repo_path,
+                worktrees=_resolve_path(raw_wt, repo_path) if raw_wt is not None else None,
+                herdr_space=herdr_space,
+                ticket_space=_parse_ticket_space(item.get("ticket_space"), path),
+            )
+        )
     return entries
+
+
+def find_project_entry(repo_path: Path, projects_path: Path | None = None) -> ProjectEntry | None:
+    resolved = repo_path.expanduser().resolve()
+    return next((entry for entry in load_projects(projects_path) if entry.path.resolve() == resolved), None)
+
+
+def apply_project_overrides(repo_cfg: RepoConfig, project: ProjectEntry | None) -> RepoConfig:
+    if project is None:
+        return repo_cfg
+    return replace(
+        repo_cfg,
+        worktrees=project.worktrees or repo_cfg.worktrees,
+        herdr_space=project.herdr_space or repo_cfg.herdr_space,
+        ticket_space=project.ticket_space or repo_cfg.ticket_space,
+    )
 
 
 def add_project_entry(repo_path: Path, path: Path | None = None) -> bool:
@@ -553,7 +586,7 @@ def apply_lead_settings(lead: LeadConfig, settings: LeadSettings) -> LeadConfig:
     return replace(lead, agent=agent, model=models.get(agent, DEFAULT_POTETO_MODELS[agent]), models=models)
 
 
-def load_effective_repo_config(repo_path: Path, settings: LeadSettings | None = None) -> RepoConfig:
-    repo_cfg = load_repo_config(repo_path)
+def load_effective_repo_config(repo_path: Path, settings: LeadSettings | None = None, project: ProjectEntry | None = None) -> RepoConfig:
+    repo_cfg = apply_project_overrides(load_repo_config(repo_path), project or find_project_entry(repo_path))
     lead_settings = settings if settings is not None else load_lead_settings()
     return replace(repo_cfg, lead=apply_lead_settings(repo_cfg.lead, lead_settings))

@@ -112,6 +112,16 @@ method = "queue" # "queue" (기본) 또는 "direct"
 label = "queue" # method = "queue"일 때 PR에 붙일 라벨 (기본 "queue")
 ```
 
+`[workspace]`의 `worktrees`, `herdr_space`, `ticket_space`는 내 PC와 화면 설정이라 저장소에 커밋하지 않고 `~/.config/baton/projects.toml`의 그 저장소 항목에 적어도 됩니다. 적은 값이 저장소 `baton.toml`보다 앞서고, `worktrees`는 저장소 경로 기준입니다. 저장소 `baton.toml`에는 `[checks]`, `[merge]`, `[[verify.step]]`, `[lead] mode`처럼 저장소 규칙만 남깁니다.
+
+```toml
+[[project]]
+path = "/home/dev/code/vallythevally"
+worktrees = "../vallythevally-baton-wt"
+herdr_space = "vallythevally-baton"
+ticket_space = "vally #{number}"
+```
+
 ### 간단 모드 (`[lead] mode = "poteto"`)
 
 `baton.toml`에 `[lead] mode = "poteto"`를 두면 `baton tick`이 스크립트 리드 대신 티켓마다 poteto-mode 세션 하나를 띄웁니다. `mode`를 생략하거나 `"script"`로 두면 기존 스크립트 리드 동작과 같습니다.

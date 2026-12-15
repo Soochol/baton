@@ -652,7 +652,7 @@ def _run_tick_locked(
             if repo_configs_override and repo_path in repo_configs_override:
                 repo_cfg = repo_configs_override[repo_path]
             else:
-                repo_cfg = load_effective_repo_config(repo_path)
+                repo_cfg = load_effective_repo_config(repo_path, project=entry)
         except ConfigError as exc:
             err.write(f"경고: {exc}\n")
             continue
@@ -1199,7 +1199,7 @@ def collect_status(
         repo_cfg: RepoConfig | None = None
         if (entry.path / "baton.toml").exists():
             try:
-                repo_cfg = load_effective_repo_config(entry.path)
+                repo_cfg = load_effective_repo_config(entry.path, project=entry)
             except ConfigError:
                 repo_cfg = None
         repo_slug = gh.resolve_repo_slug(entry.path)
