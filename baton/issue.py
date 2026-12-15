@@ -1,18 +1,20 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Sequence
 
 from baton.config import PLAIN_MODE, ConfigError, LeadConfig, lead_for_labels, lead_label, load_repo_config
-from baton.github import GitHubClient, IssueRef
+from baton.github import ExternalCommandError, GitHubClient, IssueRef
 
 VALID_KINDS = ("bug", "feature", "chore")
 PLAIN_KINDS = ("chore",)
 VALID_SIZES = ("S", "M", "L")
 REQUIRED_SECTIONS = ("종류", "목표", "수락 기준", "크기", "위험")
 PREDECESSOR_SECTION = "선행"
+ORIGIN_SECTION = "출처"
+ORIGIN_PLACEHOLDER = "(선택) 이 이슈를 남긴 이슈 '- #번호' 한 줄. 세션이 issue create --from으로 채운다. 쓰지 않으면 절을 지운다"
 PREDECESSOR_PLACEHOLDER = "(선택) 먼저 머지돼야 하는 같은 저장소 이슈를 한 줄에 '- #번호' 하나씩. baton은 이 이슈들이 머지되기 전에는 받지 않는다. 쓰지 않으면 절을 지운다"
 REPRO_PLACEHOLDER = "(bug만 필수. 재현 절차를 적는다. 절차를 모르면 '재현 전: 근거와 의심 조건', 재현이 필요 없으면 '재현 불필요: 이유와 고친 뒤 확인 방법')"
 TEMPLATE_SECTIONS: tuple[tuple[str, str], ...] = (
@@ -24,6 +26,7 @@ TEMPLATE_SECTIONS: tuple[tuple[str, str], ...] = (
     ("범위 밖", "(선택) 하지 않을 것. 쓰지 않으면 절을 지운다"),
     ("관련 위치", "(선택) 파일, 함수. 쓰지 않으면 절을 지운다"),
     (PREDECESSOR_SECTION, PREDECESSOR_PLACEHOLDER),
+    (ORIGIN_SECTION, ORIGIN_PLACEHOLDER),
     ("재현", REPRO_PLACEHOLDER),
     ("크기", " | ".join(VALID_SIZES)),
     ("위험", "없음"),
@@ -48,6 +51,7 @@ class ParsedIssue:
     risk: str
     body: str
     predecessors: tuple[int, ...] = ()
+    origin: int | None = None
 
 
 @dataclass(frozen=True)
@@ -105,6 +109,27 @@ def _parse_markdown(text: str) -> tuple[str | None, dict[str, str], list[str], s
     return title, joined, duplicates, body
 
 
+def _issue_numbers(sections: dict[str, str], name: str, placeholder: str, errors: list[str]) -> list[int]:
+    if name not in sections or sections[name] == placeholder:
+        return []
+    lines = [line for line in sections[name].splitlines() if line.strip()]
+    if not lines:
+        errors.append(f"'{name}' 절이 비어 있습니다. 쓰지 않으면 절을 지웁니다")
+    numbers: list[int] = []
+    for line in lines:
+        m = _PREDECESSOR_RE.match(line)
+        if m:
+            numbers.append(int(m.group(1)))
+        else:
+            errors.append(f"'{name}'은 한 줄에 '- #번호' 하나씩 적습니다 (현재: {line.strip()!r})")
+    return numbers
+
+
+def origin_of(text: str) -> int | None:
+    origins = _issue_numbers(_parse_markdown(text)[1], ORIGIN_SECTION, ORIGIN_PLACEHOLDER, [])
+    return origins[0] if origins else None
+
+
 def lint_issue(text: str, *, allowed_risks: Sequence[str] | None = None) -> LintResult:
     title, sections, duplicates, body = _parse_markdown(text)
     errors: list[str] = []
@@ -152,17 +177,10 @@ def lint_issue(text: str, *, allowed_risks: Sequence[str] | None = None) -> Lint
             allowed_str = ", ".join(["없음", *allowed_risks])
             errors.append(f"'위험'은 {allowed_str} 중 하나여야 합니다 (현재: {risk!r})")
 
-    predecessors: list[int] = []
-    if PREDECESSOR_SECTION in sections and sections[PREDECESSOR_SECTION] != PREDECESSOR_PLACEHOLDER:
-        predecessor_lines = [line for line in sections[PREDECESSOR_SECTION].splitlines() if line.strip()]
-        if not predecessor_lines:
-            errors.append(f"'{PREDECESSOR_SECTION}' 절이 비어 있습니다. 쓰지 않으면 절을 지웁니다")
-        for line in predecessor_lines:
-            m = _PREDECESSOR_RE.match(line)
-            if m:
-                predecessors.append(int(m.group(1)))
-            else:
-                errors.append(f"'{PREDECESSOR_SECTION}'은 한 줄에 '- #번호' 하나씩 적습니다 (현재: {line.strip()!r})")
+    predecessors = _issue_numbers(sections, PREDECESSOR_SECTION, PREDECESSOR_PLACEHOLDER, errors)
+    origins = _issue_numbers(sections, ORIGIN_SECTION, ORIGIN_PLACEHOLDER, errors)
+    if len(origins) > 1:
+        errors.append(f"'{ORIGIN_SECTION}'에는 이슈 하나만 적습니다 (현재: {len(origins)}개)")
 
     if errors:
         return LintResult(ok=False, errors=errors, issue=None)
@@ -180,6 +198,7 @@ def lint_issue(text: str, *, allowed_risks: Sequence[str] | None = None) -> Lint
         risk=risk,
         body=body.strip(),
         predecessors=tuple(dict.fromkeys(predecessors)),
+        origin=origins[0] if origins else None,
     )
     return LintResult(ok=True, errors=[], issue=parsed)
 
@@ -190,9 +209,9 @@ def plain_kind_error(mode: str, kind: str) -> str | None:
     return f"plain 흐름은 종류 {', '.join(PLAIN_KINDS)}만 받습니다 (현재: {kind!r})"
 
 
-def with_predecessors(text: str, numbers: Sequence[int]) -> str:
+def with_issue_section(text: str, name: str, numbers: Sequence[int]) -> str:
     listed = "\n".join(f"- #{number}" for number in dict.fromkeys(numbers))
-    return f"{text.rstrip()}\n\n## {PREDECESSOR_SECTION}\n{listed}\n"
+    return f"{text.rstrip()}\n\n## {name}\n{listed}\n"
 
 
 def render_issue_template() -> str:
@@ -230,15 +249,18 @@ def create_issue_from_file(
     lead: Sequence[str] = (),
     hold: bool = False,
     after: Sequence[int] = (),
+    origin: int | None = None,
 ) -> tuple[IssueRef, LintResult]:
     text = file_path.read_text(encoding="utf-8")
-    if after:
-        if PREDECESSOR_SECTION in _parse_markdown(text)[1]:
+    for name, flag, numbers in ((PREDECESSOR_SECTION, "--after", list(after)), (ORIGIN_SECTION, "--from", [origin] if origin else [])):
+        if not numbers:
+            continue
+        if name in _parse_markdown(text)[1]:
             return (
                 IssueRef(number=0, url=""),
-                LintResult(ok=False, errors=[f"파일에 '## {PREDECESSOR_SECTION}' 절이 있으면 --after를 함께 쓰지 않습니다"]),
+                LintResult(ok=False, errors=[f"파일에 '## {name}' 절이 있으면 {flag}를 함께 쓰지 않습니다"]),
             )
-        text = with_predecessors(text, after)
+        text = with_issue_section(text, name, numbers)
     repo_slug, allowed_risks = resolve_repo_target(gh, repo_arg)
     result = lint_issue(text, allowed_risks=allowed_risks)
     if not result.ok or result.issue is None:
@@ -251,6 +273,10 @@ def create_issue_from_file(
             LintResult(ok=False, errors=["이슈 제목이 없습니다. 파일 첫 줄 '# 제목' 또는 --title을 지정하세요."]),
         )
 
+    held_reason = ""
+    if not hold and result.issue.origin is not None:
+        held_reason = chained_followup_reason(gh, repo_slug, result.issue.origin)
+        hold = bool(held_reason)
     labels = ["h:followup" if hold else "h:ready", *(lead_label(value) for value in lead)]
     try:
         lead = lead_for_labels(LeadConfig(), labels)
@@ -260,4 +286,14 @@ def create_issue_from_file(
     if kind_error:
         return IssueRef(number=0, url=""), LintResult(ok=False, errors=[kind_error])
     ref = gh.create_issue(repo_slug, effective_title, result.issue.body, labels=labels)
-    return ref, result
+    return replace(ref, held_reason=held_reason), result
+
+
+def chained_followup_reason(gh: GitHubClient, repo_slug: str, origin: int) -> str:
+    try:
+        origin_issue = gh.get_issue(repo_slug, origin)
+    except ExternalCommandError as exc:
+        return f"출처 #{origin}을 읽지 못해 자동 실행하지 않고 보류로 올렸습니다: {exc}"
+    if origin_of(origin_issue.body) is not None:
+        return f"출처 #{origin}도 후속 이슈라 자동 실행하지 않고 보류로 올렸습니다"
+    return ""

@@ -14,7 +14,8 @@ baton은 `/home/dev/code/baton/bin/baton`에 있는 CLI다. Hermes cron이 1분�
 | `h:ready` | baton이 받을 차례. 다음 tick이 세션을 띄운다 |
 | `h:impl` | 세션 진행 중 |
 | `h:human`, `h:needs-you` | 세션이 질문을 남기고 멈춤. 사람이 답한 뒤 `h:human`을 떼면 이어간다 |
-| `h:followup` | 세션이 남긴 후속 이슈. 사람이 `h:ready`를 붙이기 전에는 실행되지 않는다 |
+| `h:followup` | 보류된 이슈. 사람이 `h:ready`를 붙이기 전에는 실행되지 않는다. 세션은 후속 이슈를 보통 바로 실행(`h:ready`)으로 올리고, 결정·위험이 필요한 일과 후속의 후속만 보류한다 |
+| `h:notes` | 사람이 알 것이 있다(배포 때 할 일, 에이전트가 대신 정한 것, 또는 세션이 알림 댓글을 남기지 않음). 이슈 마지막 댓글을 확인하고 사람이 뗀다 |
 | `lead:claude`, `lead:agy` | 세션 에이전트. 없으면 저장소 `[lead] agent` |
 | `lead:matt`, `lead:plain` | 흐름. matt는 Matt Pocock 스킬 세션, plain은 방법론 없는 세션(종류 chore만). 없으면 저장소 `[lead] mode` |
 
@@ -47,7 +48,7 @@ matt 흐름은 제안하지 않는다. 사용자가 직접 고를 때만 쓴다.
 
 ## 상태와 안 받히는 이유
 
-- `baton status`: 진행 중인 티켓(단계, 경과, 사람 차례, 리드)과 기다리는 후속 이슈.
+- `baton status`: 진행 중인 티켓(단계, 경과, 사람 차례, 리드), 기다리는 후속 이슈, 사람이 알 것(`h:notes`). 배포 전에는 "사람이 알 것" 목록의 이슈 마지막 댓글에서 배포 때 할 일을 확인한다.
 - `baton tick --dry-run`: 이번 tick이 무엇을 할지와 건너뛰는 이유. 실제로는 아무것도 하지 않는다.
 
 `h:ready`인데 안 받히면 `--dry-run`의 이유를 보고, 흔한 원인을 확인한다.

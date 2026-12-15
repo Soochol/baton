@@ -38,6 +38,9 @@ from baton.lead import _load_json, cleanup_ticket_terminals, find_or_create_hand
 from baton.statusboard import redact_secrets
 
 MAX_CONCURRENT_LEADS = 20
+HUMAN_NOTES_MARKER = "<!-- baton:human-notes -->"
+NOTES_MISSING_MARKER = "<!-- baton:human-notes-missing -->"
+NOTES_MISSING_MESSAGE = f"{NOTES_MISSING_MARKER}\n세션이 '사람이 알 것' 댓글을 남기지 않고 끝났습니다. 배포 때 할 일, 바뀐 동작, 확인하지 못한 것을 PR과 댓글에서 직접 확인하고 h:notes를 뗍니다."
 TICKET_SPACE_TITLE_LIMIT = 20
 LEAD_TAB_IN_TICKET_SPACE = "리드"
 TICK_STAGES = ("h:ready", *ACTIVE_STAGES, "h:ship-wait")
@@ -551,6 +554,17 @@ def _collect_poteto_closed_targets(
     return sorted(targets.items())
 
 
+def _flag_missing_human_notes(gh: GitHubClient, repo_slug: str, issue_number: int, err: TextIO) -> None:
+    try:
+        bodies = [comment.body for comment in gh.list_comments(repo_slug, issue_number)]
+        if any(HUMAN_NOTES_MARKER in body or NOTES_MISSING_MARKER in body for body in bodies):
+            return
+        gh.edit_issue_labels(repo_slug, issue_number, add=["h:notes"])
+        gh.add_comment(repo_slug, issue_number, NOTES_MISSING_MESSAGE)
+    except ExternalCommandError as exc:
+        err.write(f"경고: {repo_slug}#{issue_number}의 '사람이 알 것' 확인 실패: {exc}\n")
+
+
 def run_tick(
     *,
     dry_run: bool = False,
@@ -686,6 +700,7 @@ def _run_tick_locked(
                     if has_impl_label:
                         gh.edit_issue_labels(repo_slug, issue_num, remove=["h:impl"])
                     _set_poteto_human_blocked(repo_path.name, issue_num, False, handoffs_root=handoffs_root)
+                    _flag_missing_human_notes(gh, repo_slug, issue_num, err)
                     live_tickets.discard(ticket_id)
                     live_lead_details.pop(ticket_id, None)
                     decisions.append(
@@ -1171,6 +1186,7 @@ def collect_status(
 
     rows: list[dict[str, str]] = []
     followups: list[tuple[str, str]] = []
+    notes: list[tuple[str, str]] = []
     for entry in projects:
         if not entry.path.exists():
             continue
@@ -1181,6 +1197,8 @@ def collect_status(
             except ConfigError:
                 repo_cfg = None
         repo_slug = gh.resolve_repo_slug(entry.path)
+        for issue in gh.list_issues(repo_slug, labels=["h:notes"], state="all"):
+            notes.append((f"{repo_slug}#{issue.number}", issue.title))
         for issue in gh.list_issues(repo_slug, labels=["h:followup"], state="open"):
             if current_stage(issue.labels) is None and "h:human" not in issue.labels:
                 followups.append((f"{repo_slug}#{issue.number}", issue.title))
@@ -1252,5 +1270,9 @@ def collect_status(
     if followups:
         out.write("\n기다리는 후속 이슈 (h:ready를 붙이면 실행):\n")
         for ticket_id, title in followups:
+            out.write(f"{ticket_id:<32} {title}\n")
+    if notes:
+        out.write("\n사람이 알 것 (이슈 마지막 댓글을 확인하고 h:notes를 뗀다):\n")
+        for ticket_id, title in notes:
             out.write(f"{ticket_id:<32} {title}\n")
     return rows

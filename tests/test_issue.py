@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -173,6 +174,51 @@ class IssueTest(unittest.TestCase):
         self.assertEqual(lint_issue(bodies[0]).issue.predecessors, (5, 6))  # type: ignore[union-attr]
         self.assertFalse(both.ok)
         self.assertEqual(len(bodies), 1)
+
+    def test_origin_takes_a_single_issue_number(self) -> None:
+        res = lint_issue(VALID_FEATURE + "\n## 출처\n- #40\n")
+        self.assertTrue(res.ok, res.errors)
+        self.assertEqual(res.issue.origin, 40)  # type: ignore[union-attr]
+        self.assertFalse(lint_issue(VALID_FEATURE + "\n## 출처\n- #40\n- #41\n").ok)
+
+    def _create_from(self, origin_body: str | None) -> tuple[list[list[str]], object]:
+        calls: list[list[str]] = []
+
+        def fake_runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+            calls.append(cmd)
+            if cmd[:3] == ["gh", "issue", "view"]:
+                if origin_body is None:
+                    return FakeResult(1, "", "Could not resolve to an issue")
+                return FakeResult(0, json.dumps({"number": 40, "title": "o", "body": origin_body, "author": {"login": "vally"}, "labels": [], "state": "OPEN", "url": ""}))
+            if cmd[:3] == ["gh", "issue", "create"]:
+                return FakeResult(0, "https://github.com/vally/baton-sandbox/issues/41\n")
+            return FakeResult(1, "", "unexpected command")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            draft = Path(tmp) / "draft.md"
+            draft.write_text(VALID_FEATURE, encoding="utf-8")
+            ref, lint = create_issue_from_file(GitHubClient(runner=fake_runner), "vally/baton-sandbox", draft, origin=40)
+        self.assertTrue(lint.ok, lint.errors)
+        created = [c for c in calls if c[:3] == ["gh", "issue", "create"]]
+        self.assertEqual(len(created), 1)
+        self.assertEqual(lint_issue(created[0][created[0].index("--body") + 1]).issue.origin, 40)  # type: ignore[union-attr]
+        return created, ref
+
+    def test_followup_of_a_first_hand_issue_is_ready(self) -> None:
+        created, ref = self._create_from(VALID_FEATURE)
+        self.assertIn("h:ready", created[0])
+        self.assertEqual(ref.held_reason, "")  # type: ignore[attr-defined]
+
+    def test_followup_of_a_followup_is_held(self) -> None:
+        created, ref = self._create_from(VALID_FEATURE + "\n## 출처\n- #39\n")
+        self.assertIn("h:followup", created[0])
+        self.assertNotIn("h:ready", created[0])
+        self.assertIn("후속 이슈라", ref.held_reason)  # type: ignore[attr-defined]
+
+    def test_followup_whose_origin_cannot_be_read_is_held(self) -> None:
+        created, ref = self._create_from(None)
+        self.assertIn("h:followup", created[0])
+        self.assertIn("읽지 못해", ref.held_reason)  # type: ignore[attr-defined]
 
 
 if __name__ == "__main__":
