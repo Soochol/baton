@@ -55,12 +55,12 @@ baton 방식이다. direct는 1번까지 같고 그 뒤는 "direct로 하기"를
 
 초안을 lint에 통과시켜 보여 주고 승인받은 뒤 시작한다. 리드는 정하지 않는다. 사용자의 direct 승인은 이 이슈의 PR을 머지하는 것까지 포함한다. 배포는 포함하지 않는다. 사용자가 PR까지만 하라고 하면 4번에서 멈춘다.
 
-1. **등록**: `/home/dev/code/baton/bin/baton issue create --repo <저장소 경로> --file <issue.md> --hold`로 올리고, `gh issue edit <번호> -R <owner/name> --remove-label h:followup --add-label h:direct --add-assignee @me`로 이 세션이 직접 하는 중임을 표시한다. `h:direct`가 없는 저장소면 `/home/dev/code/baton/bin/baton labels ensure`로 만든다. baton은 `h:direct`만 있는 이슈를 받지 않는다. 이어서 브랜치 이름을 이슈 댓글로 남긴다.
+1. **등록**: `/home/dev/code/baton/bin/baton issue create --repo <저장소 경로> --file <issue.md> --hold`로 올리고, `gh issue edit <번호> -R <owner/name> --remove-label h:followup --add-label h:direct --add-assignee @me`로 이 세션이 직접 하는 중임을 표시한다. `h:direct`가 없는 저장소면 `/home/dev/code/baton/bin/baton labels ensure`로 만든다. baton은 `h:direct`만 있는 이슈를 받지 않는다. 이어서 브랜치 이름을 이슈 댓글로 남긴다. 그리고 `python3 /home/dev/code/baton/skills/ticket/move_to_ticket_space.py --repo <저장소 경로> --number <번호> --title '<이슈 제목>'`을 돌려 이 세션을 티켓 space(예: `vally #1893`)로 옮기고 탭 이름을 이슈 제목(20자 이내 명사형)으로 바꾼다. 이 터미널만 옮기고 같은 space의 다른 세션은 건드리지 않는다. 실패해도 작업은 계속한다.
 2. **작업 폴더**: `git fetch origin` 뒤 `origin/main`에서 새 브랜치와 worktree를 만든다. 사용자의 checkout은 고치지 않는다.
 3. **구현**: 저장소 규칙(`AGENTS.md`와 거기서 가리키는 문서)을 따른다. bug는 고치기 전에 실패하는 시험을 먼저 만든다. 저장소 `baton.toml`의 `[[verify.step]]` 가운데 바뀐 파일에 걸리는 검사와 관련 e2e를 돌린다.
 4. **PR**: 본문에 `Closes #<번호>`를 넣고, 수락 기준마다 증거를 이슈 댓글로 남긴다. 확인하지 못한 기준은 통과로 적지 않는다.
 5. **머지**: 모든 기준이 통과했을 때만 `baton.toml`의 `[merge]` 방식대로 머지한다. `queue`면 그 라벨을 붙이고 머지될 때까지 확인한다. 라벨이 떨어지면 원인을 고친 뒤 다시 붙인다. main에 직접 push하지 않는다.
-6. **마무리**: `/home/dev/code/baton/roles/poteto-rules.md`의 "사람이 알 것" 양식을 이슈 마지막 댓글로 남기고(`h:notes` 조건도 그대로 따른다), 이슈가 닫혔는지 확인한 뒤 `h:direct`를 떼고 자기가 만든 브랜치와 worktree를 지운다.
+6. **마무리**: `/home/dev/code/baton/roles/poteto-rules.md`의 "사람이 알 것" 양식을 이슈 마지막 댓글로 남기고(`h:notes` 조건도 그대로 따른다), 이슈가 닫혔는지 확인한 뒤 `h:direct`를 떼고 자기가 만든 브랜치와 worktree를 지운다. 티켓 space와 탭은 그대로 둔다.
 
 여러 건이면 하나가 머지된 뒤 다음을 시작한다.
 
