@@ -45,6 +45,7 @@ TICKET_SPACE_TITLE_LIMIT = 20
 TICK_STAGES = ("h:ready", *ACTIVE_STAGES, "h:ship-wait")
 POTETO_TICK_STAGES = ("h:ready", "h:impl")
 POTETO_RULES_PATH = BATON_ROOT / "roles" / "poteto-rules.md"
+WAIT_FOR_MERGE_PATH = BATON_ROOT / "skills" / "ticket" / "wait_for_merge.py"
 MATT_FLOW_PATH = BATON_ROOT / "roles" / "matt-flow.md"
 POTETO_PLAYBOOK_RULES_PATH = BATON_ROOT / "roles" / "poteto-playbook-rules.md"
 MATT_HEADER = "Matt Pocock 스킬(mattpocock-skills)로 이 이슈를 끝까지 처리한다."
@@ -171,7 +172,7 @@ def load_poteto_rules_template(rules_path: Path | None = None) -> str:
     return path.read_text(encoding="utf-8").strip()
 
 
-def build_poteto_merge_rule(repo_cfg: RepoConfig | None = None, *, mode: str = "poteto") -> str:
+def build_poteto_merge_rule(repo_cfg: RepoConfig | None = None, *, repo_slug: str, mode: str = "poteto") -> str:
     merge_cfg = repo_cfg.merge if repo_cfg is not None else MergeConfig()
     required_checks = repo_cfg.checks.required if repo_cfg is not None else []
     ready = (
@@ -183,7 +184,11 @@ def build_poteto_merge_rule(repo_cfg: RepoConfig | None = None, *, mode: str = "
         label_arg = shlex.quote(merge_cfg.label)
         rule = (
             f"{ready} gh pr edit <PR> --add-label {label_arg}로 머지 큐에 올린다. "
-            "gh pr merge는 쓰지 않는다. 큐가 라벨을 떼면(충돌·CI 실패) 원인을 고쳐 다시 올린다. 머지될 때까지 지켜본다."
+            "gh pr merge는 쓰지 않는다. 올린 뒤에는 "
+            f"python3 {WAIT_FOR_MERGE_PATH} --repo {repo_slug} --pr <PR> --label {label_arg}를 백그라운드로 하나만 돌리고 바로 턴을 끝낸다. "
+            "타이머를 걸거나 중간에 상태를 조회하지 않고, 그 명령이 끝났을 때만 이어서 한다. "
+            "출력이 merged면 머지된 뒤 할 일을 한다. label-removed면(충돌·CI 실패) 원인을 고쳐 다시 올리고 다시 돌린다. "
+            "closed나 timeout이면 이슈에 상황을 댓글로 남기고 h:human, h:needs-you 라벨을 붙이고 멈춘다."
         )
     elif merge_cfg.method == "direct":
         rule = (
@@ -222,7 +227,7 @@ def build_poteto_prompt(
     safe_title = redact_secrets(issue.title)
     safe_body = redact_secrets(issue.body).strip()
     rules_template = load_poteto_rules_template(rules_path)
-    merge_rule = build_poteto_merge_rule(repo_cfg, mode=mode)
+    merge_rule = build_poteto_merge_rule(repo_cfg, repo_slug=repo_slug, mode=mode)
     rendered_rules = _render_poteto_rules(
         rules_template,
         issue_number=issue.number,
