@@ -97,6 +97,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             "gh pr edit <PR> --add-label queue로 머지 큐에 올린다.",
             "gh pr merge는 쓰지 않는다.",
             "배포하지 않는다.",
+            "이 이슈의 PR이 머지된 뒤에야 할 수 있으면 --after 17 옵션을 붙이고, 이 변경과 상관없이 따로 할 수 있으면 붙이지 않는다.",
             "혼자 풀 수 없으면 이슈에 구체적인 질문을 댓글로 남기고 h:human, h:needs-you 라벨을 붙이고 멈춘다.",
             "비밀값은 이슈·PR·댓글에 쓰지 않는다.",
             "리터럴 {issue} {repo} {merge_rule} 유지",
