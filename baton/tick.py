@@ -107,6 +107,22 @@ def _list_issues_by_labels(gh: GitHubClient, repo_slug: str, stage_labels: tuple
     return issues
 
 
+def predecessor_wait_reason(gh: GitHubClient, repo_slug: str, issue_number: int, predecessors: Sequence[int]) -> str | None:
+    for number in predecessors:
+        if number == issue_number:
+            return f"선행에 자기 자신(#{number})이 있음"
+        try:
+            progress = gh.get_issue_progress(repo_slug, number)
+        except ExternalCommandError as exc:
+            return f"선행 #{number}을 읽지 못함: {exc}"
+        if "h:merged" in progress.labels or (progress.state == "CLOSED" and progress.state_reason == "COMPLETED"):
+            continue
+        if progress.state == "CLOSED":
+            return f"선행 #{number}이 완료 없이 닫힘: 선행 절을 고치거나 그 이슈를 다시 연다"
+        return f"선행 #{number} 머지 대기"
+    return None
+
+
 def _collect_live_lead_details(
     hc: HcClient,
     *,
@@ -876,6 +892,11 @@ def _run_tick_locked(
                     )
                     continue
 
+                predecessor_wait = predecessor_wait_reason(gh, repo_slug, issue.number, lint.issue.predecessors if lint.issue else ())
+                if predecessor_wait:
+                    decisions.append(TickDecision(ticket_id, "skip", predecessor_wait, repo_path, issue.number, stage))
+                    continue
+
                 if active_impl_count >= MAX_CONCURRENT_LEADS:
                     decisions.append(
                         TickDecision(
@@ -1017,6 +1038,11 @@ def _run_tick_locked(
                             stage,
                         )
                     )
+                    continue
+
+                predecessor_wait = predecessor_wait_reason(gh, repo_slug, issue.number, lint.issue.predecessors if lint.issue else ())
+                if predecessor_wait:
+                    decisions.append(TickDecision(ticket_id, "skip", predecessor_wait, repo_path, issue.number, stage))
                     continue
 
                 if active_impl_count >= MAX_CONCURRENT_LEADS:
@@ -1191,6 +1217,11 @@ def collect_status(
                 lead_status = f"{raw_lead_status} checks"
             else:
                 lead_status = raw_lead_status
+            if stage == "h:ready":
+                ready_lint = lint_issue(issue.body, allowed_risks=repo_cfg.issue_risks if repo_cfg else None)
+                waiting = predecessor_wait_reason(gh, repo_slug, issue.number, ready_lint.issue.predecessors) if ready_lint.issue else None
+                if waiting:
+                    lead_status = f"{lead_status} · {waiting}"
             human_turn = (
                 "예"
                 if (

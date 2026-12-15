@@ -12,6 +12,8 @@ VALID_KINDS = ("bug", "feature", "chore")
 PLAIN_KINDS = ("chore",)
 VALID_SIZES = ("S", "M", "L")
 REQUIRED_SECTIONS = ("종류", "목표", "수락 기준", "크기", "위험")
+PREDECESSOR_SECTION = "선행"
+PREDECESSOR_PLACEHOLDER = "(선택) 먼저 머지돼야 하는 같은 저장소 이슈를 한 줄에 '- #번호' 하나씩. baton은 이 이슈들이 머지되기 전에는 받지 않는다. 쓰지 않으면 절을 지운다"
 REPRO_PLACEHOLDER = "(bug만 필수. 재현 절차를 적는다. 절차를 모르면 '재현 전: 근거와 의심 조건', 재현이 필요 없으면 '재현 불필요: 이유와 고친 뒤 확인 방법')"
 TEMPLATE_SECTIONS: tuple[tuple[str, str], ...] = (
     ("종류", " | ".join(VALID_KINDS)),
@@ -21,6 +23,7 @@ TEMPLATE_SECTIONS: tuple[tuple[str, str], ...] = (
     ("결정", "(선택) 이미 정한 것. 쓰지 않으면 절을 지운다"),
     ("범위 밖", "(선택) 하지 않을 것. 쓰지 않으면 절을 지운다"),
     ("관련 위치", "(선택) 파일, 함수. 쓰지 않으면 절을 지운다"),
+    (PREDECESSOR_SECTION, PREDECESSOR_PLACEHOLDER),
     ("재현", REPRO_PLACEHOLDER),
     ("크기", " | ".join(VALID_SIZES)),
     ("위험", "없음"),
@@ -28,6 +31,7 @@ TEMPLATE_SECTIONS: tuple[tuple[str, str], ...] = (
 
 _CHECKBOX_RE = re.compile(r"^\s*[-*]\s+\[[ xX]\]\s+(.+?)\s*$")
 _FENCE_RE = re.compile(r"^\s*(```|~~~)")
+_PREDECESSOR_RE = re.compile(r"^\s*[-*]\s+#(\d+)\s*$")
 
 
 @dataclass(frozen=True)
@@ -43,6 +47,7 @@ class ParsedIssue:
     size: str
     risk: str
     body: str
+    predecessors: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -147,6 +152,18 @@ def lint_issue(text: str, *, allowed_risks: Sequence[str] | None = None) -> Lint
             allowed_str = ", ".join(["없음", *allowed_risks])
             errors.append(f"'위험'은 {allowed_str} 중 하나여야 합니다 (현재: {risk!r})")
 
+    predecessors: list[int] = []
+    if PREDECESSOR_SECTION in sections and sections[PREDECESSOR_SECTION] != PREDECESSOR_PLACEHOLDER:
+        predecessor_lines = [line for line in sections[PREDECESSOR_SECTION].splitlines() if line.strip()]
+        if not predecessor_lines:
+            errors.append(f"'{PREDECESSOR_SECTION}' 절이 비어 있습니다. 쓰지 않으면 절을 지웁니다")
+        for line in predecessor_lines:
+            m = _PREDECESSOR_RE.match(line)
+            if m:
+                predecessors.append(int(m.group(1)))
+            else:
+                errors.append(f"'{PREDECESSOR_SECTION}'은 한 줄에 '- #번호' 하나씩 적습니다 (현재: {line.strip()!r})")
+
     if errors:
         return LintResult(ok=False, errors=errors, issue=None)
 
@@ -162,6 +179,7 @@ def lint_issue(text: str, *, allowed_risks: Sequence[str] | None = None) -> Lint
         size=size,
         risk=risk,
         body=body.strip(),
+        predecessors=tuple(dict.fromkeys(predecessors)),
     )
     return LintResult(ok=True, errors=[], issue=parsed)
 
@@ -170,6 +188,11 @@ def plain_kind_error(mode: str, kind: str) -> str | None:
     if mode != PLAIN_MODE or kind in PLAIN_KINDS:
         return None
     return f"plain 흐름은 종류 {', '.join(PLAIN_KINDS)}만 받습니다 (현재: {kind!r})"
+
+
+def with_predecessors(text: str, numbers: Sequence[int]) -> str:
+    listed = "\n".join(f"- #{number}" for number in dict.fromkeys(numbers))
+    return f"{text.rstrip()}\n\n## {PREDECESSOR_SECTION}\n{listed}\n"
 
 
 def render_issue_template() -> str:
@@ -206,8 +229,16 @@ def create_issue_from_file(
     title: str | None = None,
     lead: Sequence[str] = (),
     hold: bool = False,
+    after: Sequence[int] = (),
 ) -> tuple[IssueRef, LintResult]:
     text = file_path.read_text(encoding="utf-8")
+    if after:
+        if PREDECESSOR_SECTION in _parse_markdown(text)[1]:
+            return (
+                IssueRef(number=0, url=""),
+                LintResult(ok=False, errors=[f"파일에 '## {PREDECESSOR_SECTION}' 절이 있으면 --after를 함께 쓰지 않습니다"]),
+            )
+        text = with_predecessors(text, after)
     repo_slug, allowed_risks = resolve_repo_target(gh, repo_arg)
     result = lint_issue(text, allowed_risks=allowed_risks)
     if not result.ok or result.issue is None:

@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from baton.github import GitHubClient
-from baton.issue import create_issue_from_file, lint_issue
+from baton.issue import create_issue_from_file, lint_issue, render_issue_template
 
 
 VALID_FEATURE = """# 새 기능 추가
@@ -129,6 +129,50 @@ class IssueTest(unittest.TestCase):
         self.assertFalse(lint.ok)
         self.assertEqual(ref.number, 0)
         self.assertEqual(calls, [])
+
+    def test_predecessors_are_read_as_issue_numbers(self) -> None:
+        res = lint_issue(VALID_FEATURE + "\n## 선행\n- #12\n- #9\n- #12\n")
+        self.assertTrue(res.ok, res.errors)
+        assert res.issue is not None
+        self.assertEqual(res.issue.predecessors, (12, 9))
+        self.assertEqual(lint_issue(VALID_FEATURE).issue.predecessors, ())  # type: ignore[union-attr]
+
+    def test_predecessor_lines_other_than_issue_numbers_are_rejected(self) -> None:
+        for section in ("## 선행\n#12 머지 뒤\n", "## 선행\n- Soochol/other#3\n", "## 선행\n"):
+            res = lint_issue(VALID_FEATURE + "\n" + section)
+            self.assertFalse(res.ok, section)
+            self.assertTrue(any("선행" in e for e in res.errors), res.errors)
+
+    def test_template_offers_the_predecessor_section_and_its_untouched_guide_means_none(self) -> None:
+        template = render_issue_template()
+        self.assertIn("## 선행\n", template)
+        guide = template.split("## 선행\n", 1)[1].split("\n", 1)[0]
+        res = lint_issue(VALID_FEATURE + "\n## 선행\n" + guide + "\n")
+        self.assertTrue(res.ok, res.errors)
+        self.assertEqual(res.issue.predecessors, ())  # type: ignore[union-attr]
+
+    def test_create_with_after_adds_the_predecessor_section(self) -> None:
+        bodies: list[str] = []
+
+        def fake_runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+            if cmd[:3] == ["gh", "issue", "create"]:
+                bodies.append(cmd[cmd.index("--body") + 1])
+                return FakeResult(0, "https://github.com/vally/baton-sandbox/issues/8\n")
+            return FakeResult(1, "", "unexpected command")
+
+        gh = GitHubClient(runner=fake_runner)
+        with tempfile.TemporaryDirectory() as tmp:
+            draft = Path(tmp) / "draft.md"
+            draft.write_text(VALID_FEATURE, encoding="utf-8")
+            ref, lint = create_issue_from_file(gh, "vally/baton-sandbox", draft, after=[5, 6])
+            draft.write_text(VALID_FEATURE + "\n## 선행\n- #5\n", encoding="utf-8")
+            _, both = create_issue_from_file(gh, "vally/baton-sandbox", draft, after=[6])
+
+        self.assertTrue(lint.ok, lint.errors)
+        self.assertEqual(ref.number, 8)
+        self.assertEqual(lint_issue(bodies[0]).issue.predecessors, (5, 6))  # type: ignore[union-attr]
+        self.assertFalse(both.ok)
+        self.assertEqual(len(bodies), 1)
 
 
 if __name__ == "__main__":

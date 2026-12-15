@@ -24,7 +24,7 @@ GitHub 이슈 티켓을 접수해 구현·검증·리뷰를 거쳐 "PR 준비됨
 ```sh
 bin/baton init <저장소 경로> [--dry-run] [--pr] [--no-trust]
 bin/baton issue lint <파일>
-bin/baton issue create --repo <경로> --file <파일> [--lead claude|agy|matt ...] [--hold]
+bin/baton issue create --repo <경로> --file <파일> [--lead claude|agy|matt ...] [--hold] [--after <번호> ...]
 bin/baton labels ensure --repo <경로>
 bin/baton tick [--dry-run]
 bin/baton lead <owner/name>#<번호>
@@ -127,6 +127,7 @@ label = "queue" # method = "queue"일 때 PR에 붙일 라벨 (기본 "queue")
 - 티켓별 리드(`lead:claude`, `lead:agy`, `lead:matt`, `lead:plain` 라벨): 세션 모드(`poteto`, `matt`) 저장소에서 이슈 라벨이 `[lead]`보다 앞섭니다. `lead:claude`·`lead:agy`는 에이전트를 고르고, 고른 에이전트가 `[lead] agent`와 같으면 `[lead] model`을, 다르면 `lead.toml`에 적힌 그 에이전트의 모델, 없으면 기본 모델(claude는 `claude-opus-5-5`, agy는 `gemini-4-neon-high`)을 씁니다. `lead:matt`·`lead:plain`은 흐름을 바꾸고 에이전트 라벨과 함께 쓸 수 있습니다. 에이전트 라벨 둘, 또는 흐름 라벨 둘이 함께 있으면 접수·재시작하지 않고 건너뜁니다. 세션 재시작(`h:human` 해제)도 같은 규칙이고, `baton status`의 리드 칸에 고른 흐름·에이전트·모델이 나옵니다. `baton issue create --lead <값>`(여러 번 가능)이 `h:ready`와 함께 라벨을 붙이고, `baton labels ensure`·`baton init`이 네 라벨을 만듭니다. 스크립트 모드 저장소에서는 라벨을 읽지 않습니다.
 - Matt 흐름(`[lead] mode = "matt"` 또는 `lead:matt`): 지시문 첫 줄이 poteto-mode 명령 대신 Matt Pocock 스킬 안내이고, `roles/matt-flow.md`를 `roles/poteto-rules.md` 규칙 앞에 붙입니다. 세션은 `ask-matt`로 흐름을 골라 이슈 댓글로 남긴 뒤 그 흐름의 스킬 `SKILL.md`를 읽고 따릅니다. `/ticket`을 거친 이슈라 `implement`나 `diagnosing-bugs`부터 시작하고, 사람과의 대화가 필요한 흐름(`grill-with-docs`, `prototype`, `wayfinder` 등)이면 시작하지 않고 `h:human`으로 멈춥니다. 세션 실행·라벨 전이·`h:human` 처리·정리는 poteto와 같습니다.
 - Plain 흐름(`[lead] mode = "plain"` 또는 `lead:plain`): 지시문 첫 줄이 방법론 스킬 없이 이슈 본문과 규칙만 따르라는 안내이고, 머지 규칙의 조건이 "독립 검증·리뷰" 대신 "수락 기준의 증거 확인"입니다. 종류가 chore인 이슈만 받습니다. `baton issue create --lead plain`은 chore가 아니면 올리지 않고, tick은 chore가 아닌 `h:ready` 이슈를 접수하지 않고 건너뜁니다. 세션 실행·라벨 전이·`h:human` 처리·정리는 poteto와 같습니다.
+- 선행 이슈: 본문의 `## 선행` 절(한 줄에 `- #번호`)이나 `baton issue create --after <번호>`로 먼저 머지돼야 하는 같은 저장소 이슈를 적습니다. tick은 `h:ready`여도 선행 이슈가 `h:merged`이거나 완료(`COMPLETED`)로 닫히기 전에는 받지 않고, `tick --dry-run`과 `baton status` 리드 칸에 `선행 #N 머지 대기`를 보입니다. 선행이 완료 없이 닫혔거나 읽지 못하면 이유를 보이고 받지 않습니다. 순서 있는 묶음도 모두 `h:ready`로 올리면 앞 티켓이 머지된 다음 tick에 뒤 티켓이 시작됩니다. poteto 세션은 `git fetch origin` 뒤 `origin/main`에서 브랜치를 만들어 선행의 변경 위에서 시작합니다.
 - 후속 이슈: 세션(poteto, matt, plain)이 이 이슈 밖의 할 일을 찾으면 고치지 않고 `baton issue create --hold`로 후속 이슈를 올립니다. 양식 검사를 통과해야 올라가고, `h:ready` 대신 `h:followup`이 붙어 바로 실행되지 않습니다. 실행하려면 사람이 이슈에 `h:ready`를 붙입니다(필요하면 `lead:` 라벨도). 세션은 원래 이슈 번호와 확인한 정도를 본문에 적고, 후속 이슈 번호를 원래 이슈에 댓글로 남깁니다. `baton status`가 아직 `h:ready`를 받지 않은 후속 이슈를 "기다리는 후속 이슈"로 따로 보여 줍니다.
 - 세션은 머지된 뒤 이슈가 열려 있으면 직접 닫습니다. 닫힌 이슈의 세션 터미널과 `h:` 단계 라벨은 다음 tick이 정리합니다.
 
