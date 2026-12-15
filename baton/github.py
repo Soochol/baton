@@ -42,6 +42,7 @@ def default_runner(cmd: list[str], cwd: Path | None = None) -> subprocess.Comple
 H_LABELS: list[tuple[str, str, str]] = [
     ("h:ready", "0E8A16", "baton: 접수 대기"),
     ("h:impl", "1D76DB", "baton: 구현 진행"),
+    ("h:direct", "0052CC", "baton 밖: 대화 중인 세션이 직접 구현 중"),
     ("h:verify", "5319E7", "baton: 검증 진행"),
     ("h:review", "FBCA04", "baton: 리뷰 진행"),
     ("h:ship-wait", "006B75", "baton: PR 준비됨, 사람 머지 대기"),
