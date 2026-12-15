@@ -2423,6 +2423,7 @@ class TicketSpaceTest(IsolatedTickTestCase):
         space_news: list[dict[str, object]] = []
         tab_renames: list[dict[str, object]] = []
         tab_closes: list[dict[str, object]] = []
+        self.pane_renames: list[dict[str, object]] = []
 
         def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
             if cmd[:2] == ["hc", "ls"]:
@@ -2435,7 +2436,7 @@ class TicketSpaceTest(IsolatedTickTestCase):
                 target = space_label.split("=", 1)[1]
                 for space in spaces:
                     if space["id"] == target:
-                        space["tabs"] = [*space["tabs"], {"id": "tb-lead", "terminals": [{"terminal": "t-lead"}]}]  # type: ignore[misc]
+                        space["tabs"] = [*space["tabs"], {"id": "tb-lead", "terminals": [{"terminal": "t-lead", "pane": "p-lead"}]}]  # type: ignore[misc]
                 return FakeResult(0, json.dumps({"address": "t-lead"}))
             if cmd[:2] == ["herdr-app", "ls"]:
                 return FakeResult(0, json.dumps({"spaces": spaces}))
@@ -2452,6 +2453,9 @@ class TicketSpaceTest(IsolatedTickTestCase):
                 return FakeResult(0, json.dumps({"space": "sp-new", "tab": "tb-placeholder", "terminal": "t-shell"}))
             if cmd[:3] == ["herdr-app", "do", "tab.rename"]:
                 tab_renames.append(json.loads(cmd[3]))
+                return FakeResult(0, json.dumps({"ok": True}))
+            if cmd[:3] == ["herdr-app", "do", "pane.rename"]:
+                self.pane_renames.append(json.loads(cmd[3]))
                 return FakeResult(0, json.dumps({"ok": True}))
             if cmd[:3] == ["herdr-app", "do", "tab.close"]:
                 tab_closes.append(json.loads(cmd[3]))
@@ -2497,6 +2501,7 @@ class TicketSpaceTest(IsolatedTickTestCase):
         self.assertIn("herdr.space=sp-new", _extract_flag_values(hc_runs[0], "--label"))
         self.assertEqual(tab_renames, [{"id": "tb-lead", "name": "리드"}])
         self.assertEqual(tab_closes, [{"id": "tb-placeholder", "confirmed": True}])
+        self.assertEqual(self.pane_renames, [{"pane": "p-lead", "name": "e2e: win-ranking 폭…"}], "리드 판 이름은 20자 이내 제목")
 
     def test_tick_reuses_the_ticket_space_found_by_number_even_after_a_title_change(self) -> None:
         hc_runs, space_news, tab_renames, tab_closes, _ = self._run_ticket_space_tick(

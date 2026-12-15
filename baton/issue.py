@@ -9,6 +9,7 @@ from baton.config import PLAIN_MODE, ConfigError, LeadConfig, lead_for_labels, l
 from baton.github import ExternalCommandError, GitHubClient, IssueRef
 
 VALID_KINDS = ("bug", "feature", "chore")
+TITLE_LIMIT = 20
 PLAIN_KINDS = ("chore",)
 VALID_SIZES = ("S", "M", "L")
 REQUIRED_SECTIONS = ("종류", "목표", "수락 기준", "크기", "위험")
@@ -109,6 +110,13 @@ def _parse_markdown(text: str) -> tuple[str | None, dict[str, str], list[str], s
     return title, joined, duplicates, body
 
 
+def title_errors(title: str) -> list[str]:
+    length = len(" ".join(title.split()))
+    if length <= TITLE_LIMIT:
+        return []
+    return [f"제목은 {TITLE_LIMIT}자 이내 명사형으로 짓습니다 (현재 {length}자). 할 일은 '## 목표'에 적습니다"]
+
+
 def _issue_numbers(sections: dict[str, str], name: str, placeholder: str, errors: list[str]) -> list[int]:
     if name not in sections or sections[name] == placeholder:
         return []
@@ -136,6 +144,9 @@ def lint_issue(text: str, *, allowed_risks: Sequence[str] | None = None) -> Lint
 
     for dup in duplicates:
         errors.append(f"중복된 절이 있습니다: '## {dup}'")
+
+    if title is not None:
+        errors.extend(title_errors(title))
 
     for sec in REQUIRED_SECTIONS:
         if sec not in sections:
@@ -267,6 +278,8 @@ def create_issue_from_file(
         return IssueRef(number=0, url=""), result
 
     effective_title = (title or result.issue.title or "").strip()
+    if title and title_errors(title):
+        return IssueRef(number=0, url=""), LintResult(ok=False, errors=title_errors(title))
     if not effective_title:
         return (
             IssueRef(number=0, url=""),

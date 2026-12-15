@@ -63,6 +63,12 @@ def format_lead_tab_name(issue_number: int, title: str) -> str:
 
 
 @dataclass(frozen=True)
+class TerminalPlace:
+    tab_id: str
+    pane_id: str | None
+
+
+@dataclass(frozen=True)
 class SpaceCreation:
     ok: bool
     id: str | None = None
@@ -375,6 +381,18 @@ class HcClient:
         delay: float = 1.0,
         sleep_fn: Callable[[float], None] | None = None,
     ) -> str | None:
+        place = self.find_herdr_terminal_place(terminal_address, space_id=space_id, attempts=attempts, delay=delay, sleep_fn=sleep_fn)
+        return place.tab_id if place else None
+
+    def find_herdr_terminal_place(
+        self,
+        terminal_address: str,
+        *,
+        space_id: str | None = None,
+        attempts: int = 5,
+        delay: float = 1.0,
+        sleep_fn: Callable[[float], None] | None = None,
+    ) -> TerminalPlace | None:
         if not terminal_address:
             return None
         sleep = sleep_fn or time.sleep
@@ -407,13 +425,17 @@ class HcClient:
                                 terms = tab.get("terminals", [])
                                 if not isinstance(terms, list):
                                     continue
-                                matched = any(
-                                    (isinstance(t, dict) and t.get("terminal") == terminal_address)
-                                    or t == terminal_address
-                                    for t in terms
+                                matched = next(
+                                    (
+                                        t
+                                        for t in terms
+                                        if (isinstance(t, dict) and t.get("terminal") == terminal_address) or t == terminal_address
+                                    ),
+                                    None,
                                 )
-                                if matched and tab.get("id"):
-                                    return str(tab["id"])
+                                if matched is not None and tab.get("id"):
+                                    pane = matched.get("pane") if isinstance(matched, dict) else None
+                                    return TerminalPlace(tab_id=str(tab["id"]), pane_id=str(pane) if pane else None)
 
             if attempt + 1 < attempts and delay > 0:
                 sleep(delay)
@@ -434,6 +456,37 @@ class HcClient:
         except json.JSONDecodeError:
             return True
         return bool(data.get("ok")) if isinstance(data, dict) else True
+
+    def rename_herdr_pane(self, pane_id: str, name: str) -> bool:
+        payload = json.dumps({"pane": pane_id, "name": name}, ensure_ascii=False)
+        try:
+            res = self._runner(["herdr-app", "do", "pane.rename", payload], None)
+        except OSError:
+            return False
+        if res.returncode != 0:
+            return False
+        if not res.stdout.strip():
+            return True
+        try:
+            data = json.loads(res.stdout)
+        except json.JSONDecodeError:
+            return True
+        return bool(data.get("ok")) if isinstance(data, dict) else True
+
+    def rename_terminal_pane(
+        self,
+        terminal_address: str,
+        pane_name: str,
+        *,
+        space_id: str | None = None,
+        attempts: int = 5,
+        delay: float = 1.0,
+        sleep_fn: Callable[[float], None] | None = None,
+    ) -> bool:
+        place = self.find_herdr_terminal_place(terminal_address, space_id=space_id, attempts=attempts, delay=delay, sleep_fn=sleep_fn)
+        if not place or not place.pane_id:
+            return False
+        return self.rename_herdr_pane(place.pane_id, pane_name)
 
     def rename_terminal_tab(
         self,
