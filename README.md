@@ -148,3 +148,11 @@ ticket_space = "vally #{number}"
 ```sh
 python3 -m unittest discover -s tests
 ```
+
+## Herdr 사이드바 이슈 링크
+
+`herdr/install`을 돌리면 Herdr 사이드바의 space·에이전트 줄을 Ctrl+클릭할 때 그 티켓의 GitHub 이슈가 브라우저로 열립니다. Ctrl을 누른 채 올리면 이름에 밑줄과 링크 아이콘이 붙습니다. 이슈는 리드 터미널의 `harness.ticket` 라벨에서, 없으면 space 이름의 `#번호`와 space 폴더의 origin에서 찾습니다.
+
+- 설치 스크립트는 Herdr 기본 `sheet-side`를 `my-sheet-side`로 새로 복제하고 `herdr/ticket.js`, `herdr/link.svg`, `herdr/sidebar.patch`를 얹은 뒤, 레이아웃 `my-main`(없으면 `main` 복제)이 그 사이드바를 쓰게 합니다.
+- Herdr 업데이트 뒤 다시 돌립니다. patch가 맞지 않으면 아무것도 바꾸지 않고 실패합니다.
+- 되돌리기: `herdr-app do layout.switch '{"name":"main"}'`
