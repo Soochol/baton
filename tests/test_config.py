@@ -258,5 +258,33 @@ timeout_minutes = 45
                     load_repo_config(repo)
 
 
+class ProjectWorkspaceOverrideTest(unittest.TestCase):
+    def test_project_entry_workspace_values_override_the_repo_baton_toml(self) -> None:
+        from baton.config import load_effective_repo_config, load_lead_settings, load_projects
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            (repo / "baton.toml").write_text(
+                '[workspace]\nworktrees = "../repo-wt"\nherdr_space = "repo-space"\nticket_space = "repo #{number} {title}"\n',
+                encoding="utf-8",
+            )
+            projects = root / "projects.toml"
+            projects.write_text(
+                f'[[project]]\npath = "{repo}"\nticket_space = "vally #{{number}}"\nworktrees = "../vally-wt"\n',
+                encoding="utf-8",
+            )
+            entry = load_projects(projects)[0]
+            cfg = load_effective_repo_config(repo, load_lead_settings(root / "none.toml"), project=entry)
+            self.assertEqual(cfg.ticket_space, "vally #{number}")
+            self.assertEqual(cfg.worktrees, (root / "vally-wt").resolve())
+            self.assertEqual(cfg.herdr_space, "repo-space", "적지 않은 값은 저장소 값을 쓴다")
+
+            projects.write_text(f'[[project]]\npath = "{repo}"\nticket_space = "{{title}} #{{number}}"\n', encoding="utf-8")
+            with self.assertRaises(ConfigError):
+                load_projects(projects)
+
+
 if __name__ == "__main__":
     unittest.main()

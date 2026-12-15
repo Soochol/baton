@@ -16,6 +16,8 @@ from baton.config import (
     ConfigError,
     ModelsConfig,
     RepoConfig,
+    apply_project_overrides,
+    find_project_entry,
     load_models_config,
     load_projects,
     load_repo_config,
@@ -523,7 +525,7 @@ class TicketLead:
             explicit_path=repo_path,
             projects_path=projects_path,
         )
-        self.repo_cfg: RepoConfig = load_repo_config(self.repo_path)
+        self.repo_cfg: RepoConfig = apply_project_overrides(load_repo_config(self.repo_path), find_project_entry(self.repo_path, projects_path))
         self.models_cfg: ModelsConfig = load_models_config(models_path)
         self.resolved_models, _ = resolve_models(self.models_cfg, self.repo_cfg)
         self.handoff_dir = find_or_create_handoff_dir(
