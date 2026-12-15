@@ -409,6 +409,10 @@ def ticket_space_name(template: str, issue_number: int, title: str) -> str:
     return " ".join(template.format(number=issue_number, title=_short_title(title)).split())
 
 
+def ticket_pane_name(title: str) -> str:
+    return _short_title(title, TICKET_SPACE_TITLE_LIMIT)
+
+
 def _ticket_space_prefix(template: str, issue_number: int) -> str:
     head = template.split("{title}", 1)[0]
     return " ".join(head.format(number=issue_number).split())
@@ -476,6 +480,8 @@ def _start_lead_terminal(
         err.write(f"경고: {ticket_id} 리드 탭 이름을 바꾸지 못했습니다.\n")
     elif space.placeholder_tab and not hc.close_herdr_tab(space.placeholder_tab):
         err.write(f"경고: {ticket_id} 티켓 스페이스의 빈 탭을 닫지 못했습니다.\n")
+    if renamed and space.per_ticket and not hc.rename_terminal_pane(lead_addr, ticket_pane_name(issue.title), space_id=space.id, attempts=1, sleep_fn=sleep_fn):
+        err.write(f"경고: {ticket_id} 리드 판 이름을 바꾸지 못했습니다.\n")
     return lead_addr
 
 

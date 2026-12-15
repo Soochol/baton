@@ -89,9 +89,10 @@ timeout_minutes = 30
 [workspace]
 worktrees = "../repo-wt"
 herdr_space = "my-space"
-# 티켓마다 Herdr space를 따로 만든다. {number}는 이슈 번호, {title}은 20자 안쪽으로 줄인 제목.
+# 티켓마다 Herdr space를 따로 만든다. {number}는 이슈 번호, {title}(선택)은 20자 안쪽으로 줄인 제목.
 # 같은 번호로 시작하는 space가 있으면 다시 쓴다. 없으면 herdr_space를 쓴다.
-ticket_space = "vally #{number} {title}"
+# 티켓 space의 리드 판(pane) 이름은 20자 이내 이슈 제목이다. 이슈 제목은 lint가 20자로 제한한다.
+ticket_space = "vally #{number}"
 
 [models.implementer]
 agent = "agy"

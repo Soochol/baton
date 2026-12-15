@@ -220,6 +220,13 @@ class IssueTest(unittest.TestCase):
         self.assertIn("h:followup", created[0])
         self.assertIn("읽지 못해", ref.held_reason)  # type: ignore[attr-defined]
 
+    def test_title_must_fit_twenty_characters(self) -> None:
+        self.assertTrue(lint_issue(VALID_FEATURE.replace("# 새 기능 추가", "# " + "가" * 20)).ok)
+        res = lint_issue(VALID_FEATURE.replace("# 새 기능 추가", "# " + "가" * 21))
+        self.assertFalse(res.ok)
+        self.assertTrue(any("20자" in e for e in res.errors), res.errors)
+        self.assertTrue(lint_issue(VALID_FEATURE.split("\n", 1)[1]).ok, "제목 없는 본문(tick이 읽는 이슈 본문)은 길이를 보지 않는다")
+
 
 if __name__ == "__main__":
     unittest.main()
