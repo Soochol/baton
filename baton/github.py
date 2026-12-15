@@ -56,7 +56,7 @@ LEAD_LABELS: list[tuple[str, str, str]] = [
     (lead_label("claude"), "D4C5F9", "baton: poteto 리드를 claude로"),
     (lead_label("agy"), "BFD4F2", "baton: poteto 리드를 agy로"),
     (lead_label(MATT_MODE), "C2E0C6", "baton: Matt Pocock 스킬 세션으로"),
-    (lead_label(PLAIN_MODE), "EDEDED", "baton: 방법론 없는 세션으로 (chore만)"),
+    (lead_label(PLAIN_MODE), "EDEDED", "baton: 방법론 없는 세션으로"),
 ]
 
 BATON_LABELS: list[tuple[str, str, str]] = [*H_LABELS, *LEAD_LABELS]

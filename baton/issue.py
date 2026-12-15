@@ -5,12 +5,11 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Sequence
 
-from baton.config import PLAIN_MODE, ConfigError, LeadConfig, lead_for_labels, lead_label, load_repo_config
+from baton.config import ConfigError, LeadConfig, lead_for_labels, lead_label, load_repo_config
 from baton.github import ExternalCommandError, GitHubClient, IssueRef
 
 VALID_KINDS = ("bug", "feature", "chore")
 TITLE_LIMIT = 20
-PLAIN_KINDS = ("chore",)
 VALID_SIZES = ("S", "M", "L")
 REQUIRED_SECTIONS = ("종류", "목표", "수락 기준", "크기", "위험")
 PREDECESSOR_SECTION = "선행"
@@ -214,12 +213,6 @@ def lint_issue(text: str, *, allowed_risks: Sequence[str] | None = None) -> Lint
     return LintResult(ok=True, errors=[], issue=parsed)
 
 
-def plain_kind_error(mode: str, kind: str) -> str | None:
-    if mode != PLAIN_MODE or kind in PLAIN_KINDS:
-        return None
-    return f"plain 흐름은 종류 {', '.join(PLAIN_KINDS)}만 받습니다 (현재: {kind!r})"
-
-
 def with_issue_section(text: str, name: str, numbers: Sequence[int]) -> str:
     listed = "\n".join(f"- #{number}" for number in dict.fromkeys(numbers))
     return f"{text.rstrip()}\n\n## {name}\n{listed}\n"
@@ -292,12 +285,9 @@ def create_issue_from_file(
         hold = bool(held_reason)
     labels = ["h:followup" if hold else "h:ready", *(lead_label(value) for value in lead)]
     try:
-        lead = lead_for_labels(LeadConfig(), labels)
+        lead_for_labels(LeadConfig(), labels)
     except ConfigError as exc:
         return IssueRef(number=0, url=""), LintResult(ok=False, errors=[str(exc)])
-    kind_error = plain_kind_error(lead.mode, result.issue.kind)
-    if kind_error:
-        return IssueRef(number=0, url=""), LintResult(ok=False, errors=[kind_error])
     ref = gh.create_issue(repo_slug, effective_title, result.issue.body, labels=labels)
     return replace(ref, held_reason=held_reason), result
 

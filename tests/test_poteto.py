@@ -2249,11 +2249,18 @@ class LeadLabelTest(IsolatedTickTestCase):
         self.assertNotIn("독립 검증·리뷰", prompts[0])
         self.assertIn("gh issue comment", prompts[0])
 
-    def test_plain_label_skips_non_chore_without_launching(self) -> None:
-        decisions, runs = self._launch_with_labels('[lead]\nmode = "poteto"\n', ["h:ready", "lead:plain"])
-        self.assertEqual([d.action for d in decisions], ["skip"])
-        self.assertIn("plain 흐름은 종류 chore만", decisions[0].reason)
-        self.assertEqual(runs, [])
+    def test_plain_label_launches_any_kind_and_size(self) -> None:
+        bug = VALID_FEATURE.replace("## 종류\nfeature", "## 종류\nbug").replace("## 재현\n", "## 재현\n재현 불필요: 시험용 이슈\n")
+        large = VALID_FEATURE.replace("## 크기\nS", "## 크기\nL")
+        self.assertIn("## 크기\nL", large)
+        for body in (bug, large):
+            with self.subTest(body=body):
+                decisions, runs, prompts = self._launch_with_prompts(
+                    '[lead]\nmode = "poteto"\n', ["h:ready", "lead:plain"], body=body
+                )
+                self.assertEqual([d.action for d in decisions], ["launch"])
+                self.assertEqual(len(runs), 1)
+                self.assertTrue(prompts[0].startswith("이 이슈를 끝까지 처리한다."))
 
     def test_matt_and_plain_labels_skip_without_launching(self) -> None:
         decisions, runs, _ = self._launch_with_prompts(
@@ -2263,7 +2270,7 @@ class LeadLabelTest(IsolatedTickTestCase):
         self.assertIn("흐름 라벨이 둘 이상", decisions[0].reason)
         self.assertEqual(runs, [])
 
-    def test_issue_create_plain_accepts_chore_and_rejects_other_kinds(self) -> None:
+    def test_issue_create_plain_accepts_any_kind(self) -> None:
         created: list[list[str]] = []
 
         def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
@@ -2278,12 +2285,11 @@ class LeadLabelTest(IsolatedTickTestCase):
             feature = Path(tmp) / "feature.md"
             feature.write_text(VALID_FEATURE, encoding="utf-8")
             _, ok = create_issue_from_file(GitHubClient(runner=runner), "o/r", chore, lead=["plain", "claude"])
-            _, bad = create_issue_from_file(GitHubClient(runner=runner), "o/r", feature, lead=["plain"])
+            _, other = create_issue_from_file(GitHubClient(runner=runner), "o/r", feature, lead=["plain"])
         self.assertTrue(ok.ok)
         self.assertEqual(_extract_flag_values(created[0], "--label"), ["h:ready", "lead:plain", "lead:claude"])
-        self.assertFalse(bad.ok)
-        self.assertIn("plain 흐름은 종류 chore만", bad.errors[0])
-        self.assertEqual(len(created), 1)
+        self.assertTrue(other.ok)
+        self.assertEqual(_extract_flag_values(created[1], "--label"), ["h:ready", "lead:plain"])
 
     def test_issue_create_hold_uses_followup_instead_of_ready(self) -> None:
         created: list[list[str]] = []
