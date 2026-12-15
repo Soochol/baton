@@ -5,6 +5,7 @@ import fcntl
 import io
 import json
 import os
+import re
 import stat
 import subprocess
 import tempfile
@@ -1116,9 +1117,15 @@ class PotetoModeTest(IsolatedTickTestCase):
         )
         self.assertIn(
             "필수 검사가 통과하고 독립 검증·리뷰가 끝나면 gh pr edit <PR> --add-label merge-queue로 머지 큐에 올린다. "
-            "gh pr merge는 쓰지 않는다. 큐가 라벨을 떼면(충돌·CI 실패) 원인을 고쳐 다시 올린다. 머지될 때까지 지켜본다.",
+            "gh pr merge는 쓰지 않는다.",
             p_queue_no_req,
         )
+        wait_command = re.search(
+            r"python3 (\S+/wait_for_merge\.py) --repo vally/baton-sandbox --pr <PR> --label merge-queue", p_queue_no_req
+        )
+        self.assertIsNotNone(wait_command)
+        self.assertTrue(Path(wait_command.group(1)).is_file())
+        self.assertNotIn("지켜본다", p_queue_no_req)
         self.assertNotIn("필수 검사:", p_queue_no_req)
 
         # 2. queue with required checks
