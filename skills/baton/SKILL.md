@@ -17,7 +17,7 @@ baton은 `/home/dev/code/baton/bin/baton`에 있는 CLI다. Hermes cron이 1분�
 | `h:followup` | 보류된 이슈. 사람이 `h:ready`를 붙이기 전에는 실행되지 않는다. 세션은 후속 이슈를 보통 바로 실행(`h:ready`)으로 올리고, 결정·위험이 필요한 일과 후속의 후속만 보류한다 |
 | `h:notes` | 사람이 알 것이 있다(배포 때 할 일, 에이전트가 대신 정한 것, 또는 세션이 알림 댓글을 남기지 않음). 이슈 마지막 댓글을 확인하고 사람이 뗀다 |
 | `lead:claude`, `lead:agy` | 세션 에이전트. 없으면 저장소 `[lead] agent` |
-| `lead:matt`, `lead:plain` | 흐름. matt는 Matt Pocock 스킬 세션, plain은 방법론 없는 세션(종류 chore만). 없으면 저장소 `[lead] mode` |
+| `lead:matt`, `lead:plain` | 흐름. matt는 Matt Pocock 스킬 세션, plain은 방법론 없는 세션. 없으면 저장소 `[lead] mode` |
 
 ## 리드 정하기
 
@@ -29,9 +29,11 @@ baton은 `/home/dev/code/baton/bin/baton`에 있는 CLI다. Hermes cron이 1분�
 
 | 티켓 | 제안 | 이유 |
 |---|---|---|
-| 종류 chore | plain · `claude` | 판단이 적은 일이라 방법론 없이 바로 처리한다. baton은 chore가 아닌 이슈를 plain으로 받지 않는다 |
-| 종류 bug, 또는 수락 기준이 명령 출력으로 판정되는 크기 M 이하 | poteto · `claude` | pstack의 재현·검증·독립 리뷰를 거친다 |
+| 종류 chore, 또는 크기 S(주문·돈·인증이 걸리지 않은 일) | plain · `claude` | 작은 일이라 방법론 없이 바로 처리한다 |
+| 크기 M, 또는 주문·돈·인증이 걸린 일 | poteto · `claude` | pstack의 재현·검증·독립 리뷰를 거친다 |
 | 원인·범위가 넓은 일, 크기 L | poteto · `claude` | pstack의 조사·병렬 서브에이전트가 필요하다 |
+
+baton은 plain을 종류·크기·위험으로 막지 않는다. 크기 M·L이거나 주문·돈·인증이 걸린 이슈에는 사용자가 정했을 때만 `lead:plain`을 붙인다. plain은 독립 리뷰 없이 머지된다.
 
 matt 흐름은 제안하지 않는다. 사용자가 직접 고를 때만 쓴다.
 
@@ -60,7 +62,6 @@ matt 흐름은 제안하지 않는다. 사용자가 직접 고를 때만 쓴다.
 - 동시 실행 상한(20)이 찼다.
 - 에이전트 라벨이 둘이다(`lead:claude`와 `lead:agy`).
 - 흐름 라벨이 둘이다(`lead:matt`와 `lead:plain`).
-- `lead:plain`인데 종류가 chore가 아니다.
 
 ## 후속 이슈 실행
 

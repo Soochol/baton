@@ -33,7 +33,7 @@ from baton.config import (
 from baton.flow import ACTIVE_STAGES, STAGE_LABELS, current_stage
 from baton.github import ExternalCommandError, GitHubClient, Issue, parse_iso_utc
 from baton.hc import HcClient, TerminalInfo, format_lead_tab_name, sanitize_terminal_name
-from baton.issue import lint_issue, plain_kind_error
+from baton.issue import lint_issue
 from baton.lead import _load_json, cleanup_ticket_terminals, find_or_create_handoff_dir
 from baton.statusboard import redact_secrets
 
@@ -933,13 +933,6 @@ def _run_tick_locked(
                 except ConfigError as exc:
                     decisions.append(
                         TickDecision(ticket_id, "skip", str(exc), repo_path, issue.number, stage)
-                    )
-                    continue
-
-                kind_error = plain_kind_error(lead.mode, lint.issue.kind if lint.issue is not None else "")
-                if kind_error:
-                    decisions.append(
-                        TickDecision(ticket_id, "skip", kind_error, repo_path, issue.number, stage)
                     )
                     continue
 
