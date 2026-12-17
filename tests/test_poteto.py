@@ -10,6 +10,7 @@ import stat
 import subprocess
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -459,6 +460,111 @@ class PotetoModeTest(IsolatedTickTestCase):
             collect_status(projects_path=projects, handoffs_root=root / "handoffs", gh=GitHubClient(runner=runner), hc=HcClient(runner=runner), out=status_out)
             self.assertIn("사람이 알 것", status_out.getvalue())
             self.assertIn("vally/baton-sandbox#31", status_out.getvalue())
+
+    def test_tick_waits_for_live_session_to_wrap_up_after_issue_closes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "baton-sandbox"
+            repo.mkdir()
+            (repo / "baton.toml").write_text('[lead]\nmode = "poteto"\n', encoding="utf-8")
+            projects = root / "projects.toml"
+            projects.write_text(f'[[project]]\npath = "{repo}"\n', encoding="utf-8")
+
+            now = datetime.now(timezone.utc)
+            just_now = now.isoformat()
+            long_ago = (now - baton_tick.WRAP_UP_GRACE - timedelta(minutes=1)).isoformat()
+            notes = f"{baton_tick.HUMAN_NOTES_MARKER}\n## 사람이 알 것"
+
+            def closed(number: int, closed_at: str, reason: str = "COMPLETED") -> dict[str, object]:
+                return {**_make_issue(number, labels=["h:impl"], state="CLOSED"), "closedAt": closed_at, "stateReason": reason}
+
+            issues = {
+                40: closed(40, just_now),
+                41: closed(41, just_now),
+                42: closed(42, long_ago),
+                43: closed(43, just_now, "NOT_PLANNED"),
+                44: closed(44, just_now),
+                45: closed(45, just_now),
+            }
+            comments: dict[int, list[str]] = {n: ["진행 기록"] for n in issues}
+            comments[41].append(notes)
+            unreadable = {45}
+            terminals = [
+                {
+                    "address": f"t-{n}",
+                    "name": f"baton-sandbox-{n}",
+                    "state": "finished" if n == 44 else "live",
+                    "status": {"state": "idle"},
+                    "labels": {"harness.ticket": f"vally/baton-sandbox#{n}", "harness.role": "lead", "harness.mode": "poteto"},
+                }
+                for n in issues
+            ]
+            killed: list[str] = []
+
+            def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+                if cmd[:2] == ["hc", "ls"]:
+                    return FakeResult(0, json.dumps({"terminals": [_hc_ls_item(t) for t in terminals]}))
+                if cmd[:2] == ["hc", "get"]:
+                    for t in terminals:
+                        if cmd[3] in (t["address"], t["name"]):
+                            return FakeResult(0, json.dumps(_hc_get_item(t)))
+                    return FakeResult(3, "", "not_found")
+                if cmd[:2] == ["hc", "kill"]:
+                    killed.append(cmd[3])
+                    return FakeResult(0, "")
+                if cmd[:2] == ["hc", "rm"]:
+                    terminals[:] = [t for t in terminals if t["address"] != cmd[3]]
+                    return FakeResult(0, "")
+                if cmd[:3] == ["gh", "repo", "view"]:
+                    if "nameWithOwner" in cmd:
+                        return FakeResult(0, json.dumps({"nameWithOwner": "vally/baton-sandbox"}))
+                    return FakeResult(0, json.dumps({"owner": {"login": "vally"}}))
+                if cmd[:3] == ["gh", "issue", "list"]:
+                    state = cmd[cmd.index("--state") + 1]
+                    lbl = cmd[cmd.index("--label") + 1]
+                    return FakeResult(0, json.dumps([
+                        i for i in issues.values()
+                        if str(i["state"]).lower() == state and any(x["name"] == lbl for x in i["labels"])  # type: ignore[attr-defined]
+                    ]))
+                if cmd[:3] == ["gh", "issue", "view"]:
+                    if int(cmd[3]) in unreadable:
+                        return FakeResult(1, "", "Something went wrong")
+                    return FakeResult(0, json.dumps(issues[int(cmd[3])]))
+                if cmd[:3] == ["gh", "issue", "edit"]:
+                    number = int(cmd[3])
+                    names = [x["name"] for x in issues[number]["labels"]]  # type: ignore[attr-defined]
+                    names = [n for n in names if n not in _extract_flag_values(cmd, "--remove-label")] + _extract_flag_values(cmd, "--add-label")
+                    issues[number]["labels"] = [{"name": n} for n in names]
+                    return FakeResult(0, "")
+                if cmd[:2] == ["gh", "api"] and cmd[4].endswith("/comments"):
+                    number = int(cmd[4].split("/")[-2])
+                    if cmd[3] == "POST":
+                        comments[number].append(cmd[cmd.index("-f") + 1].removeprefix("body="))
+                        return FakeResult(0, json.dumps({"id": 1}))
+                    return FakeResult(0, json.dumps([{"id": i, "body": b, "user": {"login": "vally"}} for i, b in enumerate(comments[number])]))
+                return FakeResult(1, "", f"unexpected: {cmd}")
+
+            def tick(*, dry_run: bool = False) -> dict[int, str]:
+                decisions = run_tick(dry_run=dry_run, projects_path=projects, handoffs_root=root / "handoffs", gh=GitHubClient(runner=runner), hc=HcClient(runner=runner), out=io.StringIO(), err=io.StringIO())
+                return {d.issue_number: d.action for d in decisions}
+
+            self.assertEqual(
+                tick(dry_run=True),
+                {40: "skip", 41: "would_cleanup", 42: "would_cleanup", 43: "would_cleanup", 44: "would_cleanup", 45: "skip"},
+            )
+            self.assertEqual(killed, [])
+
+            self.assertEqual(tick(), {40: "skip", 41: "cleanup", 42: "cleanup", 43: "cleanup", 44: "cleanup", 45: "skip"})
+            self.assertEqual(killed, ["t-41", "t-42", "t-43"])
+            self.assertEqual(issues[40]["labels"], [{"name": "h:impl"}])
+            self.assertEqual(comments[40], ["진행 기록"], "마무리 중인 세션에는 댓글 누락 알림을 달지 않는다")
+            self.assertTrue(comments[42][-1].startswith(baton_tick.NOTES_MISSING_MARKER))
+
+            comments[40].append(notes)
+            unreadable.clear()
+            self.assertEqual(tick(), {40: "cleanup", 45: "skip"})
+            self.assertEqual(killed[-1], "t-40")
+            self.assertEqual(issues[40]["labels"], [])
 
     def test_tick_poteto_closed_issue_cleans_terminal_and_removes_h_impl(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
