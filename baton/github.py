@@ -88,6 +88,7 @@ class IssueProgress:
     state: str
     state_reason: str
     labels: list[str]
+    closed_at: str = ""
 
 
 @dataclass(frozen=True)
@@ -450,11 +451,16 @@ class GitHubClient:
         return self._parse_issue(data)
 
     def get_issue_progress(self, repo: str, number: int) -> IssueProgress:
-        data = self._run_json(["issue", "view", str(number), "-R", repo, "--json", "state,stateReason,labels"])
+        data = self._run_json(["issue", "view", str(number), "-R", repo, "--json", "state,stateReason,labels,closedAt"])
         if not isinstance(data, dict):
             raise ExternalCommandError(["gh", "issue", "view"], 1, f"이슈 #{number} 정보를 읽을 수 없습니다")
         labels = [str(label.get("name", "")) for label in data.get("labels") or [] if isinstance(label, dict)]
-        return IssueProgress(state=str(data.get("state") or ""), state_reason=str(data.get("stateReason") or ""), labels=labels)
+        return IssueProgress(
+            state=str(data.get("state") or ""),
+            state_reason=str(data.get("stateReason") or ""),
+            labels=labels,
+            closed_at=str(data.get("closedAt") or ""),
+        )
 
     def edit_issue_labels(
         self,

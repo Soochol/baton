@@ -11,7 +11,7 @@ import shutil
 import sys
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence, TextIO
 
@@ -38,6 +38,7 @@ from baton.lead import _load_json, cleanup_ticket_terminals, find_or_create_hand
 from baton.statusboard import redact_secrets
 
 MAX_CONCURRENT_LEADS = 20
+WRAP_UP_GRACE = timedelta(minutes=30)
 HUMAN_NOTES_MARKER = "<!-- baton:human-notes -->"
 NOTES_MISSING_MARKER = "<!-- baton:human-notes-missing -->"
 NOTES_MISSING_MESSAGE = f"{NOTES_MISSING_MARKER}\n세션이 '사람이 알 것' 댓글을 남기지 않고 끝났습니다. 배포 때 할 일, 바뀐 동작, 확인하지 못한 것을 PR과 댓글에서 직접 확인하고 h:notes를 뗍니다."
@@ -562,6 +563,21 @@ def _collect_poteto_closed_targets(
     return sorted(targets.items())
 
 
+def _is_wrapping_up(gh: GitHubClient, repo_slug: str, issue_number: int, err: TextIO) -> bool:
+    """Return whether a live session may still be finishing its work after the merge closed its issue."""
+    try:
+        progress = gh.get_issue_progress(repo_slug, issue_number)
+        closed_at = parse_iso_utc(progress.closed_at)
+        if closed_at is None or progress.state_reason == "NOT_PLANNED":
+            return False
+        if datetime.now(timezone.utc) - closed_at >= WRAP_UP_GRACE:
+            return False
+        return not any(HUMAN_NOTES_MARKER in comment.body for comment in gh.list_comments(repo_slug, issue_number))
+    except ExternalCommandError as exc:
+        err.write(f"경고: {repo_slug}#{issue_number}의 마무리 상태 확인 실패: {exc}\n")
+        return True
+
+
 def _flag_missing_human_notes(gh: GitHubClient, repo_slug: str, issue_number: int, err: TextIO) -> None:
     try:
         bodies = [comment.body for comment in gh.list_comments(repo_slug, issue_number)]
@@ -691,6 +707,11 @@ def _run_tick_locked(
         if repo_cfg.lead.mode in SESSION_LEAD_MODES:
             for issue_num, has_impl_label in closed_targets:
                 ticket_id = f"{repo_slug}#{issue_num}"
+                if ticket_id in live_tickets and _is_wrapping_up(gh, repo_slug, issue_num, err):
+                    decisions.append(
+                        TickDecision(ticket_id, "skip", "이슈 닫힘, 세션 마무리 대기", repo_path, issue_num, "h:impl")
+                    )
+                    continue
                 if dry_run:
                     decisions.append(
                         TickDecision(
