@@ -103,7 +103,9 @@ class PotetoModeTest(IsolatedTickTestCase):
             "--file <파일> --from 17로 올리면 바로 실행된다.",
             baton_tick.HUMAN_NOTES_MARKER,
             "## 사람이 알 것",
-            "이 이슈에 h:notes 라벨을 붙인다.",
+            "notes post vally/baton-sandbox#17 --file <파일>로 이 이슈의 마지막 댓글로 남긴다.",
+            "구현 방법의 선택은 PR 본문에 적는다.",
+            "bug면 ## 재현 첫 줄을 재현함:, 재현 전:, 재현 불필요: 중 하나로 시작해",
             "혼자 풀 수 없으면 이슈에 구체적인 질문을 댓글로 남기고 h:human, h:needs-you 라벨을 붙이고 멈춘다.",
             "비밀값은 이슈·PR·댓글에 쓰지 않는다.",
             "리터럴 {issue} {repo} {merge_rule} 유지",
@@ -458,8 +460,8 @@ class PotetoModeTest(IsolatedTickTestCase):
 
             status_out = io.StringIO()
             collect_status(projects_path=projects, handoffs_root=root / "handoffs", gh=GitHubClient(runner=runner), hc=HcClient(runner=runner), out=status_out)
-            self.assertIn("사람이 알 것", status_out.getvalue())
-            self.assertIn("vally/baton-sandbox#31", status_out.getvalue())
+            self.assertIn("사람이 알 것: 1건", status_out.getvalue())
+            self.assertNotIn("vally/baton-sandbox#31", status_out.getvalue())
 
     def test_tick_waits_for_live_session_to_wrap_up_after_issue_closes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,6 +1,6 @@
 ---
 name: baton
-description: baton CLI(/home/dev/code/baton/bin/baton)로 이슈를 baton에 올리고, 리드(흐름·에이전트)를 고르고, 진행 상태와 안 받히는 이유를 확인하고, 후속 이슈를 실행시키고, 저장소를 등록한다. "baton에 올려", "baton 상태", "왜 baton이 안 받아", "후속 이슈 실행해", "baton 등록", /baton에 쓴다. /ticket이 등록할 때도 쓴다.
+description: baton CLI(/home/dev/code/baton/bin/baton)로 이슈를 baton에 올리고, 리드(흐름·에이전트)를 고르고, 진행 상태와 안 받히는 이유를 확인하고, 배포 전 사람이 알 것을 모아 보고, 후속 이슈를 정리하고, 저장소를 등록한다. "baton에 올려", "baton 상태", "왜 baton이 안 받아", "배포 때 할 일 뭐 있어", "후속 이슈 실행해", "baton 등록", /baton에 쓴다. /ticket이 등록할 때도 쓴다.
 ---
 
 # baton
@@ -16,7 +16,7 @@ baton은 `/home/dev/code/baton/bin/baton`에 있는 CLI다. Hermes cron이 1분�
 | `h:direct` | baton이 아니라 사용자와 대화 중인 세션이 직접 구현 중(`/ticket direct`). baton은 받지 않는다 |
 | `h:human`, `h:needs-you` | 세션이 질문을 남기고 멈춤. 사람이 답한 뒤 `h:human`을 떼면 이어간다 |
 | `h:followup` | 보류된 이슈. 사람이 `h:ready`를 붙이기 전에는 실행되지 않는다. 세션은 후속 이슈를 보통 바로 실행(`h:ready`)으로 올리고, 결정·위험이 필요한 일과 후속의 후속만 보류한다 |
-| `h:notes` | 사람이 알 것이 있다(배포 때 할 일, 에이전트가 대신 정한 것, 또는 세션이 알림 댓글을 남기지 않음). 이슈 마지막 댓글을 확인하고 사람이 뗀다 |
+| `h:notes` | 사람이 알 것이 있다(배포 때 사람이 손으로 할 일, 이슈와 다르게 정한 것, 또는 세션이 마무리 댓글을 남기지 않음). 아래 "사람이 알 것" 절에서 모아 보고 뗀다 |
 | `lead:claude`, `lead:agy` | 세션 에이전트. 없으면 저장소 `[lead] agent` |
 | `lead:matt`, `lead:plain` | 흐름. matt는 Matt Pocock 스킬 세션, plain은 방법론 없는 세션. 없으면 저장소 `[lead] mode` |
 
@@ -24,39 +24,36 @@ baton은 `/home/dev/code/baton/bin/baton`에 있는 CLI다. Hermes cron이 1분�
 
 대상 저장소 `baton.toml`의 `[lead] mode`가 `poteto`나 `matt`일 때만 정한다. `script`면 건너뛰고 `--lead`를 쓰지 않는다.
 
-고르는 것은 둘이다. 흐름: `poteto`(pstack 한 세션), `plain`(방법론 스킬 없이 이슈와 규칙만 주는 세션, 독립 리뷰 없이 필수 검사와 수락 기준 증거로 머지), `matt`(Matt Pocock 스킬 한 세션). 에이전트: `claude` 또는 `agy`.
+제안하는 것은 흐름 하나다. 이유와 함께 제안하고 사용자가 고른 값을 쓴다. 사용자가 고르지 않으면 등록하지 않는다.
 
-리드 하나를 이유와 함께 제안하고, 사용자가 고른 값을 쓴다. 저장소 기본 에이전트와 모델을 바꾸는 일은 **setup-baton** 스킬이 맡는다. 사용자가 고르지 않으면 등록하지 않는다.
+| 티켓 | 제안 흐름 | 붙이는 옵션 | 이유 |
+|---|---|---|---|
+| 종류 chore이고 주문·돈·인증이 걸리지 않은 일 | plain | `--lead plain` | 방법론 스킬 없이 이슈와 규칙만으로 바로 처리한다. 독립 리뷰 없이 필수 검사와 수락 기준 증거로 머지된다 |
+| 그 밖 | 저장소 기본 흐름 | 없음 | 기본이 poteto면 pstack 한 세션이 재현·검증·독립 리뷰를 거친다 |
 
-| 티켓 | 제안 | 이유 |
-|---|---|---|
-| 종류 chore, 또는 크기 S(주문·돈·인증이 걸리지 않은 일) | plain · `claude` | 작은 일이라 방법론 없이 바로 처리한다 |
-| 크기 M, 또는 주문·돈·인증이 걸린 일 | poteto · `claude` | pstack의 재현·검증·독립 리뷰를 거친다 |
-| 원인·범위가 넓은 일, 크기 L | poteto · `claude` | pstack의 조사·병렬 서브에이전트가 필요하다 |
+사용자가 chore가 아닌 티켓에 plain을 고르면 그대로 붙인다. baton은 plain을 종류·크기·위험으로 막지 않는다. matt(Matt Pocock 스킬 한 세션)는 사용자가 직접 고를 때만 `--lead matt`로 붙인다.
 
-baton은 plain을 종류·크기·위험으로 막지 않는다. 크기 M·L이거나 주문·돈·인증이 걸린 이슈에는 사용자가 정했을 때만 `lead:plain`을 붙인다. plain은 독립 리뷰 없이 머지된다.
-
-matt 흐름은 제안하지 않는다. 사용자가 직접 고를 때만 쓴다.
+에이전트와 모델은 사용자가 정해 둔 기본값을 쓴다. `baton setup show`가 저장소별 실제 값을 보여 준다. 이슈의 `lead:claude`·`lead:agy` 라벨은 그 기본값보다 앞서므로, `--lead <claude|agy>`는 사용자가 이 티켓만 다른 에이전트로 하자고 할 때 붙인다. 기본값을 바꾸는 일은 **setup-baton** 스킬이 맡는다.
 
 ## 등록
 
 이슈 본문 양식은 `baton issue template` 출력이다. 형식 검사와 같은 상수에서 나오므로 다른 곳에 양식을 베껴 두지 않는다. 초안 파일이 있어야 한다.
 
-1. `baton issue lint <issue.md>`를 통과할 때까지 고친다. bug는 `## 재현` 절이 필수다. 절차를 모르면 "재현 전: 근거와 의심 조건", 필요 없으면 "재현 불필요: 이유"를 적는다. 재현 절차를 지어내지 않는다.
+1. `baton issue lint --repo <저장소 경로> <issue.md>`를 통과할 때까지 고친다. bug는 `## 재현` 첫 줄이 `재현함:`, `재현 전:`, `재현 불필요:` 중 하나로 시작해야 한다. `재현함:`은 `origin/main`에서 증상을 직접 본 경우에만 쓰고 본 곳(커밋, 명령·화면)을 적는다. 사용자 보고나 코드 추적만 있으면 `재현 전: 근거와 의심 조건`으로 적는다.
 2. 초안 전문과 제안 리드를 보여주고 등록 승인과 리드 선택을 받는다. 등록하면 `h:ready`가 붙어 baton이 바로 구현을 시작한다는 것, 대상 저장소가 `~/.config/baton/projects.toml`에 없으면 아무도 집어 가지 않는다는 것을 함께 알린다.
-3. 승인받으면 `baton issue create --repo <저장소 경로> --file <issue.md> --lead <claude|agy>`로 올린다. plain이나 matt 흐름이면 `--lead plain` 또는 `--lead matt`를 하나 더 붙인다. 저장소 기본값과 같은 값은 빼도 된다.
+3. 승인받으면 `baton issue create --repo <저장소 경로> --file <issue.md>`로 올린다. "리드 정하기"에서 정한 옵션이 있으면 붙인다(`--lead plain`, `--lead matt`, `--lead <claude|agy>`).
 4. 먼저 머지돼야 하는 티켓이 있으면 초안의 `## 선행` 절에 `- #번호`로 적거나 `--after <번호>`를 붙인다(둘 중 하나). 순서 있는 묶음도 모두 `h:ready`로 올린다. baton은 선행 이슈가 머지(`h:merged` 또는 완료로 닫힘)되기 전에는 받지 않고, 머지되면 다음 tick에 받는다. 앞 티켓부터 올려 번호를 받은 뒤 뒤 티켓에 적는다.
 5. 바로 실행하지 않고 사람이 나중에 정할 일이면 `--hold`를 붙인다. `h:ready` 대신 `h:followup`이 붙는다.
 6. 이슈 URL과 고른 흐름·에이전트, 선행이 있으면 그 순서를 보고한다.
 
 ## 상태와 안 받히는 이유
 
-- `baton status`: 진행 중인 티켓(단계, 경과, 사람 차례, 리드), 기다리는 후속 이슈, 사람이 알 것(`h:notes`). 배포 전에는 "사람이 알 것" 목록의 이슈 마지막 댓글에서 배포 때 할 일을 확인한다.
+- `baton status`: 진행 중인 티켓(단계, 경과, 사람 차례, 리드), 기다리는 후속 이슈, 사람이 알 것(`h:notes`) 건수.
 - `baton tick --dry-run`: 이번 tick이 무엇을 할지와 건너뛰는 이유. 실제로는 아무것도 하지 않는다.
 
 `h:ready`인데 안 받히면 `--dry-run`의 이유를 보고, 흔한 원인을 확인한다.
 
-- 형식 검사 실패: `gh issue view <n> --json body --jq .body`를 파일로 받아 `baton issue lint`로 오류를 본다. 고친 본문은 `gh issue edit <n> --body-file <파일>`로 넣는다.
+- 형식 검사 실패: `--dry-run`이 오류를 함께 보여 준다. `gh issue view <n> --json body --jq .body`를 파일로 받아 고치고 `gh issue edit <n> --body-file <파일>`로 넣는다.
 - 저장소가 `~/.config/baton/projects.toml`에 없다.
 - `## 선행`의 이슈가 아직 머지되지 않았다(`선행 #N 머지 대기`). 선행이 완료 없이 닫혔으면 절을 고치거나 그 이슈를 다시 연다.
 - 이슈 작성자가 저장소 주인이 아니다.
@@ -64,9 +61,19 @@ matt 흐름은 제안하지 않는다. 사용자가 직접 고를 때만 쓴다.
 - 에이전트 라벨이 둘이다(`lead:claude`와 `lead:agy`).
 - 흐름 라벨이 둘이다(`lead:matt`와 `lead:plain`).
 
-## 후속 이슈 실행
+## 사람이 알 것
 
-`baton status`의 "기다리는 후속 이슈"에서 고른다. 본문이 lint를 통과하는지 먼저 확인하고, 사용자가 실행을 정하면 `gh issue edit <n> -R <owner/name> --add-label h:ready`를 붙인다. 리드를 바꿀 때는 `--add-label lead:<값>`, `--remove-label lead:<값>`을 함께 쓴다.
+`baton notes list`가 `h:notes` 이슈의 마무리 댓글에서 "배포 때 할 일"과 "에이전트가 대신 정한 것"을 한 목록으로 모은다. 저장소 하나만 보려면 `--repo <저장소 경로>`. 배포 전에는 이 목록의 "배포 때 할 일"을 사용자에게 보고한다.
+
+사용자가 목록을 확인했다고 하면 `baton notes clear`로 뗀다. 이 명령은 떼는 이슈의 목록을 다시 출력하므로, 그 사이 새로 붙은 이슈가 있으면 그 내용도 보고한다.
+
+## 후속 이슈 정리
+
+`baton status`의 "기다리는 후속 이슈"를 사용자와 함께 셋으로 가른다.
+
+- **실행**: `gh issue view <n> --json body --jq .body`를 파일로 받아 `baton issue lint --repo <저장소 경로> <파일>`을 통과시킨다. 전에 올라온 bug는 `## 재현` 첫 줄이 없어 걸리므로 확인 정도를 채워 `gh issue edit <n> --body-file <파일>`로 고친다. 그 뒤 `gh issue edit <n> -R <owner/name> --add-label h:ready`를 붙인다. 리드를 바꿀 때는 `--add-label lead:<값>`, `--remove-label lead:<값>`을 함께 쓴다.
+- **둠**: 그대로 둔다.
+- **닫음**: 하지 않기로 한 일은 이유를 댓글로 남기고 `gh issue close <n> -R <owner/name> --reason "not planned"`로 닫는다.
 
 ## 저장소 등록
 
@@ -77,4 +84,5 @@ matt 흐름은 제안하지 않는다. 사용자가 직접 고를 때만 쓴다.
 - `baton tick`을 `--dry-run` 없이 직접 돌리지 않는다. cron이 돌린다.
 - `gh issue create`로 baton 이슈를 올리지 않는다. 양식 검사를 거치지 않는다.
 - 사용자가 정하지 않았는데 `h:ready`를 붙이지 않는다. 붙이는 순간 세션이 뜬다.
+- 사용자가 목록을 확인하기 전에 `baton notes clear`를 돌리지 않는다. 떼면 배포 때 할 일이 목록에서 사라진다.
 - 비밀값을 이슈·댓글에 쓰지 않는다.

@@ -16,7 +16,8 @@ PREDECESSOR_SECTION = "선행"
 ORIGIN_SECTION = "출처"
 ORIGIN_PLACEHOLDER = "(선택) 이 이슈를 남긴 이슈 '- #번호' 한 줄. 세션이 issue create --from으로 채운다. 쓰지 않으면 절을 지운다"
 PREDECESSOR_PLACEHOLDER = "(선택) 먼저 머지돼야 하는 같은 저장소 이슈를 한 줄에 '- #번호' 하나씩. baton은 이 이슈들이 머지되기 전에는 받지 않는다. 쓰지 않으면 절을 지운다"
-REPRO_PLACEHOLDER = "(bug만 필수. 재현 절차를 적는다. 절차를 모르면 '재현 전: 근거와 의심 조건', 재현이 필요 없으면 '재현 불필요: 이유와 고친 뒤 확인 방법')"
+REPRO_STATUSES = ("재현함:", "재현 전:", "재현 불필요:")
+REPRO_PLACEHOLDER = "(bug만 필수. 첫 줄은 증상을 직접 봤는지 밝힌다. '재현함: 본 곳(origin/main 커밋과 명령·화면)'이면 아래에 절차를 적는다. 직접 돌려 보지 않았으면 '재현 전: 근거(사용자 보고, 코드 추적)와 의심 조건', 재현이 필요 없으면 '재현 불필요: 이유와 고친 뒤 확인 방법')"
 TEMPLATE_SECTIONS: tuple[tuple[str, str], ...] = (
     ("종류", " | ".join(VALID_KINDS)),
     ("목표", "무엇이 잘못됐는지, 또는 무엇을 원하는지 한두 문장"),
@@ -137,7 +138,7 @@ def origin_of(text: str) -> int | None:
     return origins[0] if origins else None
 
 
-def lint_issue(text: str, *, allowed_risks: Sequence[str] | None = None) -> LintResult:
+def lint_issue(text: str, *, allowed_risks: Sequence[str] | None = None, require_repro_status: bool = False) -> LintResult:
     title, sections, duplicates, body = _parse_markdown(text)
     errors: list[str] = []
 
@@ -174,6 +175,8 @@ def lint_issue(text: str, *, allowed_risks: Sequence[str] | None = None) -> Lint
             errors.append("'종류'가 bug일 때는 '## 재현' 절이 필수입니다")
         elif not repro or repro.startswith("(bug만 필수"):
             errors.append("'종류'가 bug일 때는 '## 재현' 절이 비어 있으면 안 됩니다")
+        elif require_repro_status and not repro.startswith(REPRO_STATUSES):
+            errors.append(f"'## 재현' 첫 줄은 {', '.join(repr(status) for status in REPRO_STATUSES)} 중 하나로 시작해 증상을 직접 봤는지 밝힙니다. 직접 돌려 보지 않았으면 '재현 전:'으로 적습니다")
 
     size = sections.get("크기", "").strip()
     if "크기" in sections and size not in VALID_SIZES:
@@ -254,6 +257,7 @@ def create_issue_from_file(
     hold: bool = False,
     after: Sequence[int] = (),
     origin: int | None = None,
+    direct: bool = False,
 ) -> tuple[IssueRef, LintResult]:
     text = file_path.read_text(encoding="utf-8")
     for name, flag, numbers in ((PREDECESSOR_SECTION, "--after", list(after)), (ORIGIN_SECTION, "--from", [origin] if origin else [])):
@@ -266,7 +270,7 @@ def create_issue_from_file(
             )
         text = with_issue_section(text, name, numbers)
     repo_slug, allowed_risks = resolve_repo_target(gh, repo_arg)
-    result = lint_issue(text, allowed_risks=allowed_risks)
+    result = lint_issue(text, allowed_risks=allowed_risks, require_repro_status=True)
     if not result.ok or result.issue is None:
         return IssueRef(number=0, url=""), result
 
@@ -280,10 +284,10 @@ def create_issue_from_file(
         )
 
     held_reason = ""
-    if not hold and result.issue.origin is not None:
+    if not hold and not direct and result.issue.origin is not None:
         held_reason = chained_followup_reason(gh, repo_slug, result.issue.origin)
         hold = bool(held_reason)
-    labels = ["h:followup" if hold else "h:ready", *(lead_label(value) for value in lead)]
+    labels = ["h:direct"] if direct else ["h:followup" if hold else "h:ready", *(lead_label(value) for value in lead)]
     try:
         lead_for_labels(LeadConfig(), labels)
     except ConfigError as exc:

@@ -14,7 +14,13 @@ description: 사용자와 대화해 목표, 통과·실패 기준, 증거, 아�
 | baton | 크기 M 이상, 원인을 모르는 일, 주문·돈·인증이 걸린 일 | `/ticket <할 일>` |
 | direct | 크기 S이고 원인이 확정된 일 | `/ticket direct <할 일>`, 또는 초안 확인 때 사용자가 direct를 고름 |
 
-사용자가 정하지 않았으면 초안과 함께 하나를 이유와 같이 제안한다. `direct`로 불렀어도 위 표의 baton 쪽 일이면 그 이유를 알리고 사용자가 정하게 한다.
+| 크기 | 기준 |
+|---|---|
+| S | 원인과 고칠 곳이 확정됐고, 한 모듈 안에서 끝나며, 다른 모듈이 쓰는 계약(API·스키마·와이어 형식)이 바뀌지 않는다 |
+| M | 여러 모듈을 고치거나, 계약이나 마이그레이션이 바뀐다 |
+| L | 원인이나 범위를 조사로 먼저 정해야 하거나, PR 여러 개로 나뉜다 |
+
+사용자가 정하지 않았으면 초안과 함께 방식을 한 줄로 이유와 같이 제안한다. baton이면 baton 스킬 "리드 정하기"의 흐름까지 그 줄에 적는다(예: "baton, 기본 흐름", "baton, plain", "direct"). `direct`로 불렀어도 위 표의 baton 쪽 일이면 그 이유를 알리고 사용자가 정하게 한다.
 
 ## 채우는 것
 
@@ -27,6 +33,18 @@ description: 사용자와 대화해 목표, 통과·실패 기준, 증거, 아�
 4. **아는 정보와 제약**: 재현 절차, 로그, 그리고 "repro first", "코드는 아직 고치지 마", "동작 변화 없음" 같은 제약. 사용자가 한 말을 그대로 옮긴다.
 
 4번 제약은 사용자가 말한 것만 적고 지어내지 않는다.
+
+## bug의 재현
+
+리드는 `origin/main`에서 시작해 `## 재현`부터 확인한다. 그 첫 줄에 이 세션이 증상을 직접 봤는지 적는다. lint가 이 줄을 본다.
+
+| 첫 줄 | 쓸 때 | 그 아래 |
+|---|---|---|
+| `재현함: <본 곳>` | 이 세션이 `origin/main`에서 명령이나 화면으로 증상을 직접 봤다. 본 곳은 커밋과 명령·화면 | 본 그대로의 절차 |
+| `재현 전: <근거와 의심 조건>` | 사용자 보고나 코드 추적만 있다 | 확인된 사실만. 돌려 보지 않은 절차는 적지 않는다 |
+| `재현 불필요: <이유와 고친 뒤 확인 방법>` | 재현 없이 고칠 수 있다 | 없음 |
+
+명령 하나나 시험 하나로 볼 수 있는 증상은 등록 전에 `origin/main`에서 돌려 본다. 증상을 본 곳이 `origin/main`에 없는 브랜치면 `재현 전:`으로 적고 그 브랜치 이름을 근거에 넣는다.
 
 ## 이슈 본문
 
@@ -50,17 +68,18 @@ baton 방식이다. direct는 1번까지 같고 그 뒤는 "direct로 하기"를
 
 1. 초안을 `~/.local/state/handoffs/<프로젝트>/<YYYY-MM-DD>-ticket-<짧은이름>/issue.md`에 쓴다. 프로젝트 이름은 `basename "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"`.
 2. baton 스킬(`/home/dev/.claude/skills/baton/SKILL.md`)을 읽고, 그 "리드 정하기"와 "등록"을 따라 lint, 리드 제안, 승인, 등록까지 한다. lint는 초안을 보여 주기 전에 통과시키고, 초안 확인과 등록 승인·리드 선택은 같은 메시지에서 받는다.
+3. 등록이 끝나면 초안 폴더를 같은 프로젝트의 `_done/`으로 옮긴다. 이슈가 원본이 된다.
 
 ## direct로 하기
 
 초안을 lint에 통과시켜 보여 주고 승인받은 뒤 시작한다. 리드는 정하지 않는다. 사용자의 direct 승인은 이 이슈의 PR을 머지하는 것까지 포함한다. 배포는 포함하지 않는다. 사용자가 PR까지만 하라고 하면 4번에서 멈춘다.
 
-1. **등록**: `/home/dev/code/baton/bin/baton issue create --repo <저장소 경로> --file <issue.md> --hold`로 올리고, `gh issue edit <번호> -R <owner/name> --remove-label h:followup --add-label h:direct --add-assignee @me`로 이 세션이 직접 하는 중임을 표시한다. `h:direct`가 없는 저장소면 `/home/dev/code/baton/bin/baton labels ensure`로 만든다. baton은 `h:direct`만 있는 이슈를 받지 않는다. 이어서 브랜치 이름을 이슈 댓글로 남긴다. 그리고 `python3 /home/dev/code/baton/skills/ticket/move_to_ticket_space.py --repo <저장소 경로> --number <번호> --title '<이슈 제목>'`을 돌려 이 세션을 티켓 space(예: `vally #1893`)로 옮기고 탭 이름을 이슈 제목(20자 이내 명사형)으로 바꾼다. 이 터미널만 옮기고 같은 space의 다른 세션은 건드리지 않는다. 실패해도 작업은 계속한다.
+1. **등록**: `/home/dev/code/baton/bin/baton direct start --repo <저장소 경로> --file <issue.md> --branch <브랜치 이름>`을 돌린다. 이 명령이 `h:direct`로 등록하고(baton은 받지 않는다), 나에게 배정하고, 브랜치 이름을 이슈 댓글로 남기고, 이 세션의 터미널을 티켓 space(예: `vally #1893`)로 옮겨 탭 이름을 이슈 제목으로 바꾼다. space를 옮기지 못했다고 나와도 작업은 계속한다.
 2. **작업 폴더**: `git fetch origin` 뒤 `origin/main`에서 새 브랜치와 worktree를 만든다. 사용자의 checkout은 고치지 않는다.
 3. **구현**: 저장소 규칙(`AGENTS.md`와 거기서 가리키는 문서)을 따른다. bug는 고치기 전에 실패하는 시험을 먼저 만든다. 저장소 `baton.toml`의 `[[verify.step]]` 가운데 바뀐 파일에 걸리는 검사와 관련 e2e를 돌린다.
 4. **PR**: 본문에 `Closes #<번호>`를 넣고, 수락 기준마다 증거를 이슈 댓글로 남긴다. 확인하지 못한 기준은 통과로 적지 않는다.
 5. **머지**: 모든 기준이 통과했을 때만 `baton.toml`의 `[merge]` 방식대로 머지한다. `queue`면 그 라벨을 붙인다. 그 뒤에는 타이머로 다시 깨어나 확인하지 않는다. `python3 /home/dev/code/baton/skills/ticket/wait_for_merge.py --repo <owner/name> --pr <PR 번호> --label <라벨>`을 백그라운드로 하나만 돌리고 바로 턴을 끝낸다. 중간에 출력이나 PR 상태를 조회하지 않고, 그 명령이 끝났을 때만 이어서 한다. 출력이 `merged`면 6번으로 간다. `label-removed`면 원인을 고친 뒤 라벨을 다시 붙이고 다시 돌린다. `closed`나 `timeout`(2시간)이면 멈추고 사용자에게 알린다. main에 직접 push하지 않는다.
-6. **마무리**: `/home/dev/code/baton/roles/poteto-rules.md`의 "사람이 알 것" 양식을 이슈 마지막 댓글로 남기고(`h:notes` 조건도 그대로 따른다), `gh issue view <번호> -R <owner/name> --json state`로 상태를 본다. 머지 큐가 머지한 PR은 `Closes #<번호>`가 있어도 이슈를 닫지 않으므로, 열려 있으면 `gh issue close <번호> -R <owner/name>`로 닫는다. PR 하나가 이슈 여러 개를 닫으면 모두 그렇게 한다. 그 뒤 `h:direct`를 떼고 자기가 만든 브랜치와 worktree를 지운다. 티켓 space와 탭은 그대로 둔다.
+6. **마무리**: `/home/dev/code/baton/roles/poteto-rules.md`의 "사람이 알 것" 다섯 칸을 초안 폴더의 `notes.md`에 쓰고 `/home/dev/code/baton/bin/baton direct finish <owner/name>#<번호> --pr <PR 번호> --notes <notes.md>`를 돌린다. 이 명령이 PR 머지를 확인하고, 그 댓글을 남기고(알릴 것이 있으면 `h:notes`도 붙인다), 열려 있는 이슈를 닫고, `h:direct`를 뗀다. PR 하나가 이슈 여러 개를 닫으면 이슈마다 돌린다. 그 뒤 자기가 만든 브랜치와 worktree를 지우고 초안 폴더를 `_done/`으로 옮긴다. 티켓 space와 탭은 그대로 둔다.
 
 여러 건이면 하나가 머지된 뒤 다음을 시작한다.
 

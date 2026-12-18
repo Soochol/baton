@@ -35,12 +35,11 @@ from baton.github import ExternalCommandError, GitHubClient, Issue, parse_iso_ut
 from baton.hc import HcClient, TerminalInfo, format_lead_tab_name, sanitize_terminal_name
 from baton.issue import lint_issue
 from baton.lead import _load_json, cleanup_ticket_terminals, find_or_create_handoff_dir
+from baton.notes import HUMAN_NOTES_MARKER, NOTES_LABEL, NOTES_MISSING_MARKER
 from baton.statusboard import redact_secrets
 
 MAX_CONCURRENT_LEADS = 20
 WRAP_UP_GRACE = timedelta(minutes=30)
-HUMAN_NOTES_MARKER = "<!-- baton:human-notes -->"
-NOTES_MISSING_MARKER = "<!-- baton:human-notes-missing -->"
 NOTES_MISSING_MESSAGE = f"{NOTES_MISSING_MARKER}\n세션이 '사람이 알 것' 댓글을 남기지 않고 끝났습니다. 배포 때 할 일, 바뀐 동작, 확인하지 못한 것을 PR과 댓글에서 직접 확인하고 h:notes를 뗍니다."
 TICKET_SPACE_TITLE_LIMIT = 20
 TICK_STAGES = ("h:ready", *ACTIVE_STAGES, "h:ship-wait")
@@ -583,7 +582,7 @@ def _flag_missing_human_notes(gh: GitHubClient, repo_slug: str, issue_number: in
         bodies = [comment.body for comment in gh.list_comments(repo_slug, issue_number)]
         if any(HUMAN_NOTES_MARKER in body or NOTES_MISSING_MARKER in body for body in bodies):
             return
-        gh.edit_issue_labels(repo_slug, issue_number, add=["h:notes"])
+        gh.edit_issue_labels(repo_slug, issue_number, add=[NOTES_LABEL])
         gh.add_comment(repo_slug, issue_number, NOTES_MISSING_MESSAGE)
     except ExternalCommandError as exc:
         err.write(f"경고: {repo_slug}#{issue_number}의 '사람이 알 것' 확인 실패: {exc}\n")
@@ -1208,7 +1207,7 @@ def collect_status(
 
     rows: list[dict[str, str]] = []
     followups: list[tuple[str, str]] = []
-    notes: list[tuple[str, str]] = []
+    notes_count = 0
     for entry in projects:
         if not entry.path.exists():
             continue
@@ -1219,8 +1218,7 @@ def collect_status(
             except ConfigError:
                 repo_cfg = None
         repo_slug = gh.resolve_repo_slug(entry.path)
-        for issue in gh.list_issues(repo_slug, labels=["h:notes"], state="all"):
-            notes.append((f"{repo_slug}#{issue.number}", issue.title))
+        notes_count += len(gh.list_issues(repo_slug, labels=[NOTES_LABEL], state="all", limit=1000))
         for issue in gh.list_issues(repo_slug, labels=["h:followup"], state="open"):
             if current_stage(issue.labels) is None and "h:human" not in issue.labels:
                 followups.append((f"{repo_slug}#{issue.number}", issue.title))
@@ -1293,8 +1291,6 @@ def collect_status(
         out.write("\n기다리는 후속 이슈 (h:ready를 붙이면 실행):\n")
         for ticket_id, title in followups:
             out.write(f"{ticket_id:<32} {title}\n")
-    if notes:
-        out.write("\n사람이 알 것 (이슈 마지막 댓글을 확인하고 h:notes를 뗀다):\n")
-        for ticket_id, title in notes:
-            out.write(f"{ticket_id:<32} {title}\n")
+    if notes_count:
+        out.write(f"\n사람이 알 것: {notes_count}건 (baton notes list로 모아 보고, 확인한 뒤 baton notes clear로 뗀다)\n")
     return rows
