@@ -7,6 +7,9 @@ GitHub 이슈 티켓을 접수해 구현·검증·리뷰를 거쳐 "PR 준비됨
 - `bin/baton`: CLI 진입점 (`python3 -m baton.cli`)
 - `baton/config.py`: `projects.toml`, `models.toml`, 저장소 `baton.toml` 읽기
 - `baton/issue.py`: 이슈 형식 검사(`lint`) 및 등록(`create`)
+- `baton/notes.py`: "사람이 알 것" 댓글 읽기·남기기와 `h:notes` 모아 보기
+- `baton/direct.py`: 대화 중인 세션이 직접 구현하는 이슈의 등록과 마무리
+- `baton/ticket_space.py`: 대화 중인 세션의 터미널을 티켓 space로 옮기기
 - `baton/init.py`: 저장소 초기 설정(`init`) 및 `baton.toml` 초안 추측
 - `baton/github.py`: `gh` / `git` 명령 래퍼
 - `baton/hc.py`: `hc` / `herdr-app` 명령 래퍼 및 OSC 7501 상태 보고
@@ -26,6 +29,11 @@ bin/baton init <저장소 경로> [--dry-run] [--pr] [--no-trust]
 bin/baton issue lint <파일>
 bin/baton issue create --repo <경로> --file <파일> [--lead claude|agy|matt ...] [--hold] [--after <번호> ...]
 bin/baton labels ensure --repo <경로>
+bin/baton notes list [--repo <경로>]
+bin/baton notes clear [--repo <경로>]
+bin/baton notes post <owner/name>#<번호> --file <파일>
+bin/baton direct start --repo <경로> --file <파일> [--branch <이름>]
+bin/baton direct finish <owner/name>#<번호> --pr <PR 번호> --notes <파일>
 bin/baton tick [--dry-run]
 bin/baton lead <owner/name>#<번호>
 bin/baton step run <owner/name>#<번호> [--max-minutes N]
@@ -140,8 +148,16 @@ ticket_space = "vally #{number}"
 - Plain 흐름(`[lead] mode = "plain"` 또는 `lead:plain`): 지시문 첫 줄이 방법론 스킬 없이 이슈 본문과 규칙만 따르라는 안내이고, 머지 규칙의 조건이 "독립 검증·리뷰" 대신 "수락 기준의 증거 확인"입니다. 종류·크기·위험과 상관없이 받습니다. 세션 실행·라벨 전이·`h:human` 처리·정리는 poteto와 같습니다.
 - 선행 이슈: 본문의 `## 선행` 절(한 줄에 `- #번호`)이나 `baton issue create --after <번호>`로 먼저 머지돼야 하는 같은 저장소 이슈를 적습니다. tick은 `h:ready`여도 선행 이슈가 `h:merged`이거나 완료(`COMPLETED`)로 닫히기 전에는 받지 않고, `tick --dry-run`과 `baton status` 리드 칸에 `선행 #N 머지 대기`를 보입니다. 선행이 완료 없이 닫혔거나 읽지 못하면 이유를 보이고 받지 않습니다. 순서 있는 묶음도 모두 `h:ready`로 올리면 앞 티켓이 머지된 다음 tick에 뒤 티켓이 시작됩니다. poteto 세션은 `git fetch origin` 뒤 `origin/main`에서 브랜치를 만들어 선행의 변경 위에서 시작합니다.
 - 후속 이슈: 세션(poteto, matt, plain)이 이 이슈 밖의 할 일을 찾으면 고치지 않고 `baton issue create --from <원래 이슈>`로 후속 이슈를 올립니다. `--from`은 본문에 `## 출처`를 넣고, 양식 검사를 통과하면 `h:ready`로 올라가 바로 실행됩니다. 출처 이슈도 `## 출처`가 있는 후속 이슈이거나 출처를 읽지 못하면 `h:followup`(보류)으로 올려 자동 실행은 한 단계까지만 이어집니다. 세션은 후속 일이 원래 이슈의 PR이 머지된 뒤에야 할 수 있으면 `--after <원래 이슈>`로 선행을 걸고(따로 할 수 있으면 걸지 않아 병렬로 돈다), 정책·제품 결정, 위험, 운영 서버·비밀값·배포, 가치가 불확실한 일은 `--hold`로 보류합니다. 보류된 후속 이슈는 사람이 `h:ready`를 붙여야 실행되고, `baton status`가 "기다리는 후속 이슈"로 보여 줍니다.
-- 사람이 알 것: 세션은 머지 뒤 브랜치와 작업 폴더까지 정리하고 맨 끝에 `<!-- baton:human-notes -->` 표지와 "배포 때 할 일, 바뀐 동작, 확인하지 못한 것, 에이전트가 대신 정한 것, 후속 이슈" 칸을 채운 댓글을 마지막 댓글로 남기고, 배포 때 할 일이나 대신 정한 것이 있으면 댓글보다 먼저 `h:notes`를 붙입니다. tick이 닫힌 세션을 정리할 때 그 댓글이 없으면 `h:notes`와 알림 댓글을 한 번 붙입니다. `baton status`가 `h:notes` 이슈를 "사람이 알 것"으로 보여 주고, 사람이 확인하면 라벨을 뗍니다.
+- 사람이 알 것: 세션은 머지 뒤 브랜치와 작업 폴더까지 정리하고 맨 끝에 "배포 때 할 일, 바뀐 동작, 확인하지 못한 것, 에이전트가 대신 정한 것, 후속 이슈" 다섯 칸을 채운 파일을 `baton notes post <owner/name>#<번호> --file <파일>`로 마지막 댓글로 남깁니다. 이 명령은 칸이 빠졌으면 거절하고, `<!-- baton:human-notes -->` 표지를 붙이고, "배포 때 할 일"이나 "에이전트가 대신 정한 것"이 "없음"이 아니면 댓글보다 먼저 `h:notes`를 붙입니다. "배포 때 할 일"에는 새 버전을 올리는 것 말고 사람이 손으로 할 일만, "에이전트가 대신 정한 것"에는 이슈의 수락 기준·범위·사용자가 보는 동작과 다르게 정한 것만 적고, 구현 방법의 선택은 PR 본문에 적습니다. tick이 닫힌 세션을 정리할 때 그 댓글이 없으면 `h:notes`와 알림 댓글을 한 번 붙입니다. `baton status`는 `h:notes` 건수만 보이고, `baton notes list`가 그 이슈들의 두 칸을 한 목록으로 모읍니다. 사람이 확인한 뒤 `baton notes clear`가 목록을 다시 출력하고 라벨을 뗍니다.
 - 세션은 그 댓글을 남긴 뒤에도 이슈가 열려 있으면 직접 닫습니다.
+- bug의 재현: `baton issue lint`와 `baton issue create`는 bug 초안의 `## 재현` 첫 줄이 `재현함:`, `재현 전:`, `재현 불필요:` 중 하나로 시작하는지 봅니다. `재현함:`은 `origin/main`에서 증상을 직접 본 경우이고, 사용자 보고나 코드 추적만 있으면 `재현 전:`입니다. tick은 이미 등록된 이슈 본문에 이 줄을 요구하지 않습니다.
+
+### 직접 구현 (`baton direct`)
+
+대화 중인 세션이 이슈를 baton에 넘기지 않고 직접 구현할 때 씁니다. `ticket` 스킬의 direct가 이 명령을 씁니다.
+
+- `baton direct start --repo <경로> --file <파일> [--branch <이름>]`: 형식 검사 뒤 `h:direct`로 등록하고(tick은 받지 않습니다), `@me`에게 배정하고, `--branch`를 주면 브랜치 이름을 댓글로 남기고, 이 터미널을 티켓 space로 옮겨 탭 이름을 이슈 제목으로 바꿉니다. `h:direct` 라벨이 없는 저장소면 만듭니다. space를 옮기지 못해도 등록은 성공입니다.
+- `baton direct finish <owner/name>#<번호> --pr <PR 번호> --notes <파일>`: PR이 머지됐는지 확인한 뒤 "사람이 알 것" 댓글을 남기고(조건이 맞으면 `h:notes`), 열려 있는 이슈를 닫고, `h:direct`를 뗍니다. PR이 머지되지 않았거나 칸이 빠졌으면 아무것도 바꾸지 않습니다. 다시 돌려도 댓글을 두 번 남기지 않습니다. 브랜치와 worktree는 세션이 지웁니다.
 
 ## 시험
 

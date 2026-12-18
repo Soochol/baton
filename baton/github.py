@@ -383,6 +383,24 @@ class GitHubClient:
     def close_issue(self, repo: str, number: int) -> None:
         self._run(["issue", "close", str(number), "-R", repo])
 
+    def assign_issue(self, repo: str, number: int, assignee: str) -> None:
+        self._run(["issue", "edit", str(number), "-R", repo, "--add-assignee", assignee])
+
+    def list_issue_threads(self, repo: str, *, label: str, limit: int = 1000) -> list[tuple[int, str, list[str]]]:
+        data = self._run_json(
+            ["issue", "list", "-R", repo, "--state", "all", "--limit", str(limit), "--label", label, "--json", "number,title,comments"]
+        )
+        if not isinstance(data, list):
+            return []
+        threads: list[tuple[int, str, list[str]]] = []
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            comments = item.get("comments") or []
+            bodies = [str(comment.get("body", "")) for comment in comments if isinstance(comment, dict)]
+            threads.append((int(item["number"]), str(item.get("title", "")), bodies))
+        return threads
+
     @staticmethod
     def _parse_issue(raw: dict[str, Any]) -> Issue:
         author_obj = raw.get("author")

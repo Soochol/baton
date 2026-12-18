@@ -1,19 +1,15 @@
-#!/usr/bin/env python3
 from __future__ import annotations
 
-import argparse
 import json
 import os
 import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
-from baton.config import apply_project_overrides, find_project_entry, load_repo_config  # noqa: E402
-from baton.github import Issue, default_runner  # noqa: E402
-from baton.hc import HcClient, format_lead_tab_name  # noqa: E402
-from baton.tick import _resolve_lead_space, ticket_tab_name  # noqa: E402
+from baton.config import apply_project_overrides, find_project_entry, load_repo_config
+from baton.github import Issue, default_runner
+from baton.hc import HcClient, format_lead_tab_name
+from baton.tick import _resolve_lead_space, ticket_tab_name
 
 
 def _run(cmd: list[str]) -> bool:
@@ -53,50 +49,41 @@ def _label_space(terminal: str, space_id: str) -> bool:
     return _run(["hc", "label", terminal, f"herdr.space={space_id}", "herdr.tab="])
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="이 세션의 터미널을 티켓 space로 옮기고 탭 이름을 바꾼다")
-    parser.add_argument("--repo", type=Path, required=True)
-    parser.add_argument("--number", type=int, required=True)
-    parser.add_argument("--title", required=True)
-    args = parser.parse_args()
-
+def _move(repo: Path, number: int, title: str) -> str:
     terminal = os.environ.get("HC_TERMINAL_ID", "")
     hc = HcClient()
     here = _placement(hc, terminal) if terminal else None
     if here is None:
-        print("Herdr 창에 보이는 터미널이 아니라 건너뜁니다.")
-        return 0
+        return "Herdr 창에 보이는 터미널이 아니라 티켓 space로 옮기지 않았습니다."
 
-    repo = args.repo.resolve()
     cfg = apply_project_overrides(load_repo_config(repo), find_project_entry(repo))
-    issue = Issue(number=args.number, title=args.title, body="", author="", labels=[], state="open", url="")
+    issue = Issue(number=number, title=title, body="", author="", labels=[], state="open", url="")
     space = _resolve_lead_space(hc, cfg, repo, issue, None, sys.stderr)
     if space is None:
-        hc.rename_herdr_tab(here[1], format_lead_tab_name(args.number, args.title))
-        print("티켓 space를 쓰지 않아 탭 이름만 바꿨습니다.")
-        return 0
+        hc.rename_herdr_tab(here[1], format_lead_tab_name(number, title))
+        return "티켓 space를 쓰지 않아 탭 이름만 바꿨습니다."
 
     if here[0] != space.id:
         if not _run(["herdr-app", "do", "terminal.park", "--terminal", terminal]):
-            print("터미널을 떼지 못해 옮기지 않았습니다.", file=sys.stderr)
-            return 1
+            return "터미널을 떼지 못해 티켓 space로 옮기지 않았습니다."
         _wait_until(lambda: _placement(hc, terminal) is None)
         _label_space(terminal, space.id)
         if not _wait_until(lambda: (_placement(hc, terminal) or ("",))[0] == space.id):
             _label_space(terminal, here[0])
             if space.placeholder_tab:
                 hc.close_herdr_tab(space.placeholder_tab)
-            print("티켓 space로 옮기지 못해 원래 space로 되돌렸습니다.", file=sys.stderr)
-            return 1
+            return "티켓 space로 옮기지 못해 원래 space로 되돌렸습니다."
 
-    renamed = hc.rename_terminal_tab(terminal, ticket_tab_name(args.title), space_id=space.id)
+    renamed = hc.rename_terminal_tab(terminal, ticket_tab_name(title), space_id=space.id)
     if space.placeholder_tab:
         hc.close_herdr_tab(space.placeholder_tab)
     if here[2]:
         _run(["herdr-app", "do", "agent.focus", "--terminal", terminal])
-    print("티켓 space로 옮겼습니다." if renamed else "옮겼지만 탭 이름은 바꾸지 못했습니다.")
-    return 0 if renamed else 1
+    return "이 세션을 티켓 space로 옮겼습니다." if renamed else "티켓 space로 옮겼지만 탭 이름은 바꾸지 못했습니다."
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
+def move_to_ticket_space(repo: Path, number: int, title: str) -> str:
+    try:
+        return _move(repo.resolve(), number, title)
+    except Exception as exc:
+        return f"티켓 space로 옮기지 못했습니다: {exc}"

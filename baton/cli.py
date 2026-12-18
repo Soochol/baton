@@ -22,12 +22,15 @@ from baton.config import (
     resolve_models,
     write_lead_settings,
 )
+from baton.direct import finish_direct, start_direct
 from baton.github import ExternalCommandError, GitHubClient
 from baton.init import run_init
 from baton.issue import render_issue_template, create_issue_from_file, lint_issue, resolve_repo_target
-from baton.lead import TicketLead
+from baton.lead import TicketLead, parse_ticket_ref
+from baton.notes import NotesEntry, clear_notes, collect_notes, notes_errors, post_notes, write_notes
 from baton.statusboard import redact_secrets
 from baton.tick import collect_status, run_tick
+from baton.ticket_space import move_to_ticket_space
 
 
 def _cmd_issue_lint(args: argparse.Namespace) -> int:
@@ -42,7 +45,7 @@ def _cmd_issue_lint(args: argparse.Namespace) -> int:
         if (repo_path / "baton.toml").exists():
             allowed_risks = load_repo_config(repo_path).issue_risks
 
-    result = lint_issue(path.read_text(encoding="utf-8"), allowed_risks=allowed_risks)
+    result = lint_issue(path.read_text(encoding="utf-8"), allowed_risks=allowed_risks, require_repro_status=True)
     if not result.ok:
         for err in result.errors:
             sys.stderr.write(f"오류: {err}\n")
@@ -87,6 +90,90 @@ def _cmd_labels_ensure(args: argparse.Namespace) -> int:
         sys.stdout.write(f"생성: {name}\n")
     for name in skipped:
         sys.stdout.write(f"건너뜀: {name}\n")
+    return 0
+
+
+def _notes_entries(gh: GitHubClient, repo_arg: str | None) -> list[NotesEntry]:
+    if repo_arg:
+        return collect_notes(gh, resolve_repo_target(gh, repo_arg)[0])
+    entries: list[NotesEntry] = []
+    for project in load_projects():
+        if project.path.exists():
+            entries.extend(collect_notes(gh, gh.resolve_repo_slug(project.path)))
+    return entries
+
+
+def _cmd_notes_list(args: argparse.Namespace) -> int:
+    write_notes(_notes_entries(GitHubClient(), args.repo), sys.stdout)
+    return 0
+
+
+def _cmd_notes_clear(args: argparse.Namespace) -> int:
+    gh = GitHubClient()
+    entries = _notes_entries(gh, args.repo)
+    write_notes(entries, sys.stdout)
+    clear_notes(gh, entries)
+    if entries:
+        sys.stdout.write(f"\nh:notes를 {len(entries)}건에서 뗐습니다.\n")
+    return 0
+
+
+def _read_notes_file(raw_path: str) -> str | None:
+    path = Path(raw_path).expanduser()
+    if not path.exists():
+        sys.stderr.write(f"오류: 파일을 찾을 수 없습니다: {path}\n")
+        return None
+    text = path.read_text(encoding="utf-8")
+    errors = notes_errors(text)
+    for err in errors:
+        sys.stderr.write(f"오류: {err}\n")
+    return None if errors else text
+
+
+def _cmd_notes_post(args: argparse.Namespace) -> int:
+    repo_slug, number = parse_ticket_ref(args.ticket)
+    text = _read_notes_file(args.file)
+    if text is None:
+        return 1
+    labeled = post_notes(GitHubClient(), repo_slug, number, text)
+    sys.stdout.write(f"남김: {repo_slug}#{number} '사람이 알 것' 댓글{', h:notes 붙임' if labeled else ''}\n")
+    return 0
+
+
+def _cmd_direct_start(args: argparse.Namespace) -> int:
+    path = Path(args.file)
+    if not path.exists():
+        sys.stderr.write(f"오류: 파일을 찾을 수 없습니다: {path}\n")
+        return 1
+    repo_path = Path(args.repo).expanduser().resolve()
+    if not repo_path.is_dir():
+        sys.stderr.write(f"오류: 저장소 경로가 없습니다: {repo_path}\n")
+        return 1
+
+    ref, result, moved = start_direct(GitHubClient(), repo_path, path, branch=args.branch, move=move_to_ticket_space)
+    if not result.ok:
+        for err in result.errors:
+            sys.stderr.write(f"오류: {err}\n")
+        return 1
+    sys.stdout.write(f"등록됨: #{ref.number} {ref.url}\n")
+    sys.stdout.write("h:direct를 붙이고 나에게 배정했습니다. baton은 이 이슈를 받지 않습니다.\n")
+    sys.stdout.write(f"{moved}\n")
+    return 0
+
+
+def _cmd_direct_finish(args: argparse.Namespace) -> int:
+    repo_slug, number = parse_ticket_ref(args.ticket)
+    text = _read_notes_file(args.notes)
+    if text is None:
+        return 1
+    finish = finish_direct(GitHubClient(), repo_slug, number, pr=args.pr, notes_text=text)
+    if finish.errors:
+        for err in finish.errors:
+            sys.stderr.write(f"오류: {err}\n")
+        return 1
+    for line in finish.done:
+        sys.stdout.write(f"{line}\n")
+    sys.stdout.write("남은 일: 이 세션이 만든 브랜치와 worktree를 지웁니다.\n")
     return 0
 
 
@@ -251,6 +338,32 @@ def build_parser() -> argparse.ArgumentParser:
     p_ensure = labels_sub.add_parser("ensure", help="h:·lead: 라벨 생성")
     p_ensure.add_argument("--repo", required=True, help="저장소 경로 또는 owner/name")
     p_ensure.set_defaults(func=_cmd_labels_ensure)
+
+    p_notes = sub.add_parser("notes", help="사람이 알 것(h:notes) 모아 보기·떼기·남기기")
+    notes_sub = p_notes.add_subparsers(dest="notes_command", required=True)
+    p_notes_list = notes_sub.add_parser("list", help="h:notes 이슈의 배포 때 할 일과 대신 정한 것을 한 목록으로 출력")
+    p_notes_list.add_argument("--repo", help="저장소 경로 또는 owner/name(생략하면 등록된 저장소 모두)")
+    p_notes_list.set_defaults(func=_cmd_notes_list)
+    p_notes_clear = notes_sub.add_parser("clear", help="목록을 출력한 뒤 그 이슈들에서 h:notes를 뗀다")
+    p_notes_clear.add_argument("--repo", help="저장소 경로 또는 owner/name(생략하면 등록된 저장소 모두)")
+    p_notes_clear.set_defaults(func=_cmd_notes_clear)
+    p_notes_post = notes_sub.add_parser("post", help="'사람이 알 것' 댓글을 남기고 알릴 것이 있으면 h:notes를 붙인다")
+    p_notes_post.add_argument("ticket", help="티켓 식별자 (<owner/name>#<번호>)")
+    p_notes_post.add_argument("--file", required=True, help="다섯 칸을 채운 '사람이 알 것' 파일")
+    p_notes_post.set_defaults(func=_cmd_notes_post)
+
+    p_direct = sub.add_parser("direct", help="대화 중인 세션이 직접 구현하는 이슈의 등록과 마무리")
+    direct_sub = p_direct.add_subparsers(dest="direct_command", required=True)
+    p_direct_start = direct_sub.add_parser("start", help="형식 검사 후 h:direct로 등록하고 나에게 배정하고 이 세션을 티켓 space로 옮긴다")
+    p_direct_start.add_argument("--repo", required=True, help="저장소 경로")
+    p_direct_start.add_argument("--file", required=True, help="이슈 초안 마크다운 파일")
+    p_direct_start.add_argument("--branch", help="작업할 브랜치 이름. 이슈 댓글로 남긴다")
+    p_direct_start.set_defaults(func=_cmd_direct_start)
+    p_direct_finish = direct_sub.add_parser("finish", help="PR 머지를 확인하고 '사람이 알 것' 댓글, 이슈 닫기, h:direct 떼기를 한다")
+    p_direct_finish.add_argument("ticket", help="티켓 식별자 (<owner/name>#<번호>)")
+    p_direct_finish.add_argument("--pr", type=int, required=True, help="이 이슈를 닫는 머지된 PR 번호")
+    p_direct_finish.add_argument("--notes", required=True, help="다섯 칸을 채운 '사람이 알 것' 파일")
+    p_direct_finish.set_defaults(func=_cmd_direct_finish)
 
     p_tick = sub.add_parser("tick", help="등록된 저장소를 조회해 리드 실행")
     p_tick.add_argument("--dry-run", action="store_true", help="변경 없이 할 일만 출력")
