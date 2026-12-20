@@ -14,6 +14,7 @@ VALID_SIZES = ("S", "M", "L")
 REQUIRED_SECTIONS = ("종류", "목표", "수락 기준", "크기", "위험")
 PREDECESSOR_SECTION = "선행"
 ORIGIN_SECTION = "출처"
+MAX_FOLLOWUP_DEPTH = 3
 ORIGIN_PLACEHOLDER = "(선택) 이 이슈를 남긴 이슈 '- #번호' 한 줄. 세션이 issue create --from으로 채운다. 쓰지 않으면 절을 지운다"
 PREDECESSOR_PLACEHOLDER = "(선택) 먼저 머지돼야 하는 같은 저장소 이슈를 한 줄에 '- #번호' 하나씩. baton은 이 이슈들이 머지되기 전에는 받지 않는다. 쓰지 않으면 절을 지운다"
 REPRO_STATUSES = ("재현함:", "재현 전:", "재현 불필요:")
@@ -297,10 +298,17 @@ def create_issue_from_file(
 
 
 def chained_followup_reason(gh: GitHubClient, repo_slug: str, origin: int) -> str:
-    try:
-        origin_issue = gh.get_issue(repo_slug, origin)
-    except ExternalCommandError as exc:
-        return f"출처 #{origin}을 읽지 못해 자동 실행하지 않고 보류로 올렸습니다: {exc}"
-    if origin_of(origin_issue.body) is not None:
-        return f"출처 #{origin}도 후속 이슈라 자동 실행하지 않고 보류로 올렸습니다"
-    return ""
+    depth = 1
+    ancestor = origin
+    while True:
+        try:
+            ancestor_issue = gh.get_issue(repo_slug, ancestor)
+        except ExternalCommandError as exc:
+            return f"출처 #{ancestor}을 읽지 못해 자동 실행하지 않고 보류로 올렸습니다: {exc}"
+        parent = origin_of(ancestor_issue.body)
+        if parent is None:
+            return ""
+        depth += 1
+        if depth > MAX_FOLLOWUP_DEPTH:
+            return f"후속 이슈가 {MAX_FOLLOWUP_DEPTH}단계를 넘어 자동 실행하지 않고 보류로 올렸습니다(출처 #{origin})"
+        ancestor = parent

@@ -181,15 +181,18 @@ class IssueTest(unittest.TestCase):
         self.assertEqual(res.issue.origin, 40)  # type: ignore[union-attr]
         self.assertFalse(lint_issue(VALID_FEATURE + "\n## 출처\n- #40\n- #41\n").ok)
 
-    def _create_from(self, origin_body: str | None) -> tuple[list[list[str]], object]:
+    def _create_from(self, origin_body: str | None, ancestors: dict[int, str] | None = None) -> tuple[list[list[str]], object]:
         calls: list[list[str]] = []
+        bodies = {40: origin_body, **(ancestors or {})}
 
         def fake_runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
             calls.append(cmd)
             if cmd[:3] == ["gh", "issue", "view"]:
-                if origin_body is None:
+                number = int(cmd[3])
+                body = bodies.get(number)
+                if body is None:
                     return FakeResult(1, "", "Could not resolve to an issue")
-                return FakeResult(0, json.dumps({"number": 40, "title": "o", "body": origin_body, "author": {"login": "vally"}, "labels": [], "state": "OPEN", "url": ""}))
+                return FakeResult(0, json.dumps({"number": number, "title": "o", "body": body, "author": {"login": "vally"}, "labels": [], "state": "OPEN", "url": ""}))
             if cmd[:3] == ["gh", "issue", "create"]:
                 return FakeResult(0, "https://github.com/vally/baton-sandbox/issues/41\n")
             return FakeResult(1, "", "unexpected command")
@@ -209,11 +212,23 @@ class IssueTest(unittest.TestCase):
         self.assertIn("h:ready", created[0])
         self.assertEqual(ref.held_reason, "")  # type: ignore[attr-defined]
 
-    def test_followup_of_a_followup_is_held(self) -> None:
-        created, ref = self._create_from(VALID_FEATURE + "\n## 출처\n- #39\n")
+    def test_followups_run_up_to_the_depth_limit(self) -> None:
+        followup = lambda origin: VALID_FEATURE + f"\n## 출처\n- #{origin}\n"
+        created, ref = self._create_from(followup(39), {39: followup(38), 38: VALID_FEATURE})
+        self.assertIn("h:ready", created[0])
+        self.assertEqual(ref.held_reason, "")  # type: ignore[attr-defined]
+
+    def test_followup_beyond_the_depth_limit_is_held(self) -> None:
+        followup = lambda origin: VALID_FEATURE + f"\n## 출처\n- #{origin}\n"
+        created, ref = self._create_from(followup(39), {39: followup(38), 38: followup(37), 37: VALID_FEATURE})
         self.assertIn("h:followup", created[0])
         self.assertNotIn("h:ready", created[0])
-        self.assertIn("후속 이슈라", ref.held_reason)  # type: ignore[attr-defined]
+        self.assertIn("3단계를 넘어", ref.held_reason)  # type: ignore[attr-defined]
+
+    def test_followup_whose_ancestor_cannot_be_read_is_held(self) -> None:
+        created, ref = self._create_from(VALID_FEATURE + "\n## 출처\n- #39\n")
+        self.assertIn("h:followup", created[0])
+        self.assertIn("#39을 읽지 못해", ref.held_reason)  # type: ignore[attr-defined]
 
     def test_followup_whose_origin_cannot_be_read_is_held(self) -> None:
         created, ref = self._create_from(None)
