@@ -330,7 +330,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_create.add_argument("--lead", choices=LEAD_LABEL_CHOICES, action="append", help="세션 리드 라벨(lead:<값>)을 함께 붙인다. 에이전트(claude, agy) 하나와 흐름(matt, plain) 하나를 함께 줄 수 있다")
     p_create.add_argument("--hold", action="store_true", help="h:ready 대신 h:followup을 붙여 사람이 h:ready를 붙일 때까지 baton이 받지 않게 한다")
     p_create.add_argument("--after", type=int, action="append", metavar="번호", help="먼저 머지돼야 하는 같은 저장소 이슈 번호. '## 선행' 절로 넣고, baton은 그 이슈가 머지되기 전에는 받지 않는다. 여러 번 쓸 수 있다")
-    p_create.add_argument("--from", dest="origin", type=int, metavar="번호", help="이 이슈를 남긴 이슈 번호. '## 출처' 절로 넣는다. 출처도 후속 이슈면 --hold처럼 보류로 올린다")
+    p_create.add_argument("--from", dest="origin", type=int, metavar="번호", help="이 이슈를 남긴 이슈 번호. '## 출처' 절로 넣는다. 후속이 3단계를 넘으면 --hold처럼 보류로 올린다")
     p_create.set_defaults(func=_cmd_issue_create)
 
     p_labels = sub.add_parser("labels", help="저장소 baton 라벨 관리")

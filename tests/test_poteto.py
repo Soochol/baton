@@ -2428,6 +2428,8 @@ class LeadLabelTest(IsolatedTickTestCase):
         baton_bin = str(baton_tick.BATON_ROOT / "bin" / "baton")
         self.assertIn(f"{baton_bin} issue create --repo o/r --file <파일> --from 5로 올리면 바로 실행된다", prompt)
         self.assertIn("--hold를 붙여 보류로 올린다", prompt)
+        self.assertIn("정책·제품 결정이 필요한 일은 보류하지 않는다", prompt)
+        self.assertIn("후속 이슈에서 대신 정한 정책·제품 결정", prompt)
         self.assertNotIn("{baton}", prompt)
 
 

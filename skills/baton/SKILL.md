@@ -15,7 +15,7 @@ baton은 `/home/dev/code/baton/bin/baton`에 있는 CLI다. Hermes cron이 1분�
 | `h:impl` | 세션 진행 중 |
 | `h:direct` | baton이 아니라 사용자와 대화 중인 세션이 직접 구현 중(`/ticket direct`). baton은 받지 않는다 |
 | `h:human`, `h:needs-you` | 세션이 질문을 남기고 멈춤. 사람이 답한 뒤 `h:human`을 떼면 이어간다 |
-| `h:followup` | 보류된 이슈. 사람이 `h:ready`를 붙이기 전에는 실행되지 않는다. 세션은 후속 이슈를 보통 바로 실행(`h:ready`)으로 올리고, 결정·위험이 필요한 일과 후속의 후속만 보류한다 |
+| `h:followup` | 보류된 이슈. 사람이 `h:ready`를 붙이기 전에는 실행되지 않는다. 세션은 후속 이슈를 보통 바로 실행(`h:ready`)으로 올리고, 위험·운영 서버·비밀값·배포·실계좌를 건드리는 일, 측정이 먼저인 일, 3단계를 넘는 후속의 후속만 보류한다. 정책·제품 결정은 세션이 정해 바로 실행하고 `h:notes`로 알린다 |
 | `h:notes` | 사람이 알 것이 있다(배포 때 사람이 손으로 할 일, 이슈와 다르게 정한 것, 또는 세션이 마무리 댓글을 남기지 않음). 아래 "사람이 알 것" 절에서 모아 보고 뗀다 |
 | `lead:claude`, `lead:agy` | 세션 에이전트. 없으면 저장소 `[lead] agent` |
 | `lead:matt`, `lead:plain` | 흐름. matt는 Matt Pocock 스킬 세션, plain은 방법론 없는 세션. 없으면 저장소 `[lead] mode` |
