@@ -185,8 +185,8 @@ class PotetoModeTest(IsolatedTickTestCase):
             )
             projects = root / "projects.toml"
             projects.write_text(f'[[project]]\npath = "{repo}"\n', encoding="utf-8")
-            handoffs = root / "handoffs"
-            handoffs = root / "handoffs"
+            state_root = root / "state_root"
+            state_root = root / "state_root"
 
             issues: list[dict[str, object]] = [
                 _make_issue(1, title="ready one", labels=["h:ready"]),
@@ -270,7 +270,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             dry_decisions = run_tick(
                 dry_run=True,
                 projects_path=projects,
-                handoffs_root=handoffs,
+                issues_root=state_root,
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=io.StringIO(),
@@ -286,13 +286,13 @@ class PotetoModeTest(IsolatedTickTestCase):
             self.assertEqual(hc_runs, [])
             self.assertEqual(label_edits, [])
             self.assertEqual(git_calls, [])
-            self.assertFalse(handoffs.exists())
+            self.assertFalse(state_root.exists())
 
             # Real run launches #1 in repo cwd, skips #2 (cap=2), skips #3 & #4 without intervention
             decisions = run_tick(
                 dry_run=False,
                 projects_path=projects,
-                handoffs_root=handoffs,
+                issues_root=state_root,
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=io.StringIO(),
@@ -382,7 +382,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             decisions = run_tick(
                 dry_run=True,
                 projects_path=projects,
-                handoffs_root=root / "handoffs",
+                issues_root=root / "state_root",
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=io.StringIO(),
@@ -400,7 +400,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             self.assertIn("자기 자신", by_num[24].reason)
 
             status_out = io.StringIO()
-            collect_status(projects_path=projects, handoffs_root=root / "handoffs", gh=GitHubClient(runner=runner), hc=HcClient(runner=runner), out=status_out)
+            collect_status(projects_path=projects, issues_root=root / "state_root", gh=GitHubClient(runner=runner), hc=HcClient(runner=runner), out=status_out)
             self.assertIn("선행 #5 머지 대기", status_out.getvalue())
 
     def test_closed_ticket_without_human_notes_is_flagged_once_and_listed_in_status(self) -> None:
@@ -446,7 +446,7 @@ class PotetoModeTest(IsolatedTickTestCase):
                 return FakeResult(1, "", f"unexpected: {cmd}")
 
             def tick() -> None:
-                run_tick(dry_run=False, projects_path=projects, handoffs_root=root / "handoffs", gh=GitHubClient(runner=runner), hc=HcClient(runner=runner), out=io.StringIO(), err=io.StringIO(), tab_rename_sleep_fn=lambda _: None)
+                run_tick(dry_run=False, projects_path=projects, issues_root=root / "state_root", gh=GitHubClient(runner=runner), hc=HcClient(runner=runner), out=io.StringIO(), err=io.StringIO(), tab_rename_sleep_fn=lambda _: None)
 
             tick()
             self.assertNotIn("h:notes", [x["name"] for x in issues[30]["labels"]])  # type: ignore[attr-defined]
@@ -459,7 +459,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             self.assertEqual(sum(baton_tick.NOTES_MISSING_MARKER in c for c in comments[31]), 1, "같은 이슈에 두 번 알리지 않는다")
 
             status_out = io.StringIO()
-            collect_status(projects_path=projects, handoffs_root=root / "handoffs", gh=GitHubClient(runner=runner), hc=HcClient(runner=runner), out=status_out)
+            collect_status(projects_path=projects, issues_root=root / "state_root", gh=GitHubClient(runner=runner), hc=HcClient(runner=runner), out=status_out)
             self.assertIn("사람이 알 것: 1건", status_out.getvalue())
             self.assertNotIn("vally/baton-sandbox#31", status_out.getvalue())
 
@@ -547,7 +547,7 @@ class PotetoModeTest(IsolatedTickTestCase):
                 return FakeResult(1, "", f"unexpected: {cmd}")
 
             def tick(*, dry_run: bool = False) -> dict[int, str]:
-                decisions = run_tick(dry_run=dry_run, projects_path=projects, handoffs_root=root / "handoffs", gh=GitHubClient(runner=runner), hc=HcClient(runner=runner), out=io.StringIO(), err=io.StringIO())
+                decisions = run_tick(dry_run=dry_run, projects_path=projects, issues_root=root / "state_root", gh=GitHubClient(runner=runner), hc=HcClient(runner=runner), out=io.StringIO(), err=io.StringIO())
                 return {d.issue_number: d.action for d in decisions}
 
             self.assertEqual(
@@ -576,7 +576,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             (repo / "baton.toml").write_text('[lead]\nmode = "poteto"\n', encoding="utf-8")
             projects = root / "projects.toml"
             projects.write_text(f'[[project]]\npath = "{repo}"\n', encoding="utf-8")
-            handoffs = root / "handoffs"
+            state_root = root / "state_root"
 
             issues_state: dict[int, dict[str, object]] = {
                 # #8: closed while h:impl and live terminal remain
@@ -653,7 +653,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             dry = run_tick(
                 dry_run=True,
                 projects_path=projects,
-                handoffs_root=handoffs,
+                issues_root=state_root,
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=io.StringIO(),
@@ -666,7 +666,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             decisions = run_tick(
                 dry_run=False,
                 projects_path=projects,
-                handoffs_root=handoffs,
+                issues_root=state_root,
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=io.StringIO(),
@@ -697,7 +697,7 @@ class PotetoModeTest(IsolatedTickTestCase):
                 f'[[project]]\npath = "{poteto_repo}"\n[[project]]\npath = "{script_repo}"\n',
                 encoding="utf-8",
             )
-            handoffs = root / "handoffs"
+            state_root = root / "state_root"
 
             terminals = [
                 {
@@ -748,7 +748,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             status_out = io.StringIO()
             rows = collect_status(
                 projects_path=projects,
-                handoffs_root=handoffs,
+                issues_root=state_root,
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=status_out,
@@ -767,7 +767,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             # 2. tick launches agy poteto session for ready issue, or script lead for script-repo
             decisions = run_tick(
                 projects_path=projects,
-                handoffs_root=handoffs,
+                issues_root=state_root,
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=io.StringIO(),
@@ -791,8 +791,8 @@ class PotetoModeTest(IsolatedTickTestCase):
             (repo / "baton.toml").write_text('[lead]\nmode = "poteto"\nagent = "agy"\n', encoding="utf-8")
             projects = root / "projects.toml"
             projects.write_text(f'[[project]]\npath = "{repo}"\n', encoding="utf-8")
-            handoffs = root / "handoffs"
-            handoffs = root / "handoffs"
+            state_root = root / "state_root"
+            state_root = root / "state_root"
             hc_runs: list[list[str]] = []
 
             def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
@@ -819,7 +819,7 @@ class PotetoModeTest(IsolatedTickTestCase):
 
             decisions = run_tick(
                 projects_path=projects,
-                handoffs_root=handoffs,
+                issues_root=state_root,
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=io.StringIO(),
@@ -844,8 +844,8 @@ class PotetoModeTest(IsolatedTickTestCase):
             (repo / "baton.toml").write_text('[lead]\nmode = "poteto"\n', encoding="utf-8")
             projects = root / "projects.toml"
             projects.write_text(f'[[project]]\npath = "{repo}"\n', encoding="utf-8")
-            handoffs = root / "handoffs"
-            handoffs = root / "handoffs"
+            state_root = root / "state_root"
+            state_root = root / "state_root"
             lock_path = root / "tick.lock"
 
             # 1. Success order: hc.run happens BEFORE gh.issue.edit
@@ -875,7 +875,7 @@ class PotetoModeTest(IsolatedTickTestCase):
 
             decisions = run_tick(
                 projects_path=projects,
-                handoffs_root=handoffs,
+                issues_root=state_root,
                 lock_path=lock_path,
                 gh=GitHubClient(runner=runner_ok),
                 hc=HcClient(runner=runner_ok),
@@ -898,7 +898,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             with self.assertRaises(ExternalCommandError):
                 run_tick(
                     projects_path=projects,
-                    handoffs_root=handoffs,
+                    issues_root=state_root,
                     lock_path=lock_path,
                     gh=GitHubClient(runner=runner_launch_fail),
                     hc=HcClient(runner=runner_launch_fail),
@@ -925,7 +925,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             with self.assertRaises(ExternalCommandError):
                 run_tick(
                     projects_path=projects,
-                    handoffs_root=handoffs,
+                    issues_root=state_root,
                     lock_path=lock_path,
                     gh=GitHubClient(runner=runner_edit_fail),
                     hc=HcClient(runner=runner_edit_fail),
@@ -1032,7 +1032,7 @@ class PotetoModeTest(IsolatedTickTestCase):
                 f'[[project]]\npath = "{poteto_repo}"\n[[project]]\npath = "{script_repo}"\n',
                 encoding="utf-8",
             )
-            handoffs = root / "handoffs"
+            state_root = root / "state_root"
             lock_path = root / "tick.lock"
 
             poteto_issues: dict[int, dict[str, object]] = {
@@ -1146,7 +1146,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             dry_decisions = run_tick(
                 dry_run=True,
                 projects_path=projects,
-                handoffs_root=handoffs,
+                issues_root=state_root,
                 lock_path=lock_path,
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
@@ -1166,7 +1166,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             decisions = run_tick(
                 dry_run=False,
                 projects_path=projects,
-                handoffs_root=handoffs,
+                issues_root=state_root,
                 lock_path=lock_path,
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
@@ -1294,8 +1294,8 @@ class PotetoModeTest(IsolatedTickTestCase):
             )
             projects = root / "projects.toml"
             projects.write_text(f'[[project]]\npath = "{repo}"\n', encoding="utf-8")
-            handoffs = root / "handoffs"
-            handoffs = root / "handoffs"
+            state_root = root / "state_root"
+            state_root = root / "state_root"
 
             issues: dict[int, dict[str, object]] = {
                 20: _make_issue(20, title="live human blocked", labels=["h:impl", "h:human", "h:needs-you"]),
@@ -1390,7 +1390,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             # Tick 1: h:human present -> records blocked state and skips without sending/launching
             d1 = run_tick(
                 projects_path=projects,
-                handoffs_root=handoffs,
+                issues_root=state_root,
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=io.StringIO(),
@@ -1408,7 +1408,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             d_dry = run_tick(
                 dry_run=True,
                 projects_path=projects,
-                handoffs_root=handoffs,
+                issues_root=state_root,
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=io.StringIO(),
@@ -1426,7 +1426,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             # Real tick: #20 gets hc.send + h:needs-you removed, #21 removes dead terminal & relaunches with resume note
             d2 = run_tick(
                 projects_path=projects,
-                handoffs_root=handoffs,
+                issues_root=state_root,
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=io.StringIO(),
@@ -1451,7 +1451,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             hc_runs.clear()
             d3 = run_tick(
                 projects_path=projects,
-                handoffs_root=handoffs,
+                issues_root=state_root,
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=io.StringIO(),
@@ -1470,8 +1470,8 @@ class PotetoModeTest(IsolatedTickTestCase):
             (repo / "baton.toml").write_text('[lead]\nmode = "poteto"\n', encoding="utf-8")
             projects = root / "projects.toml"
             projects.write_text(f'[[project]]\npath = "{repo}"\n', encoding="utf-8")
-            handoffs = root / "handoffs"
-            handoffs = root / "handoffs"
+            state_root = root / "state_root"
+            state_root = root / "state_root"
 
             issues: dict[int, dict[str, object]] = {
                 1: _make_issue(1, title="active 1", labels=["h:impl"]),
@@ -1528,7 +1528,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             # Tick 1: record h:human on #3
             run_tick(
                 projects_path=projects,
-                handoffs_root=handoffs,
+                issues_root=state_root,
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=io.StringIO(),
@@ -1539,7 +1539,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             # Tick 2: cap=2 reached -> #3 cannot relaunch yet, state preserved
             d2 = run_tick(
                 projects_path=projects,
-                handoffs_root=handoffs,
+                issues_root=state_root,
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=io.StringIO(),
@@ -1554,7 +1554,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             terminals[1]["state"] = "finished"
             d3 = run_tick(
                 projects_path=projects,
-                handoffs_root=handoffs,
+                issues_root=state_root,
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=io.StringIO(),
@@ -1564,13 +1564,9 @@ class PotetoModeTest(IsolatedTickTestCase):
             self.assertEqual(by_num3[3].action, "launch")
             self.assertEqual(len(hc_runs), 1)
 
-    def test_isolated_tick_handoffs_dir_isolated_when_handoffs_root_omitted(self) -> None:
-        real_handoffs = Path.home() / ".local" / "state" / "handoffs"
-        expected_isolated = Path(self._isolated_state_dir.name) / "handoffs"
-        self.assertEqual(baton_config.DEFAULT_HANDOFFS_DIR, expected_isolated)
-        self.assertEqual(baton_lead.DEFAULT_HANDOFFS_DIR, expected_isolated)
-        self.assertEqual(baton_tick.DEFAULT_HANDOFFS_DIR, expected_isolated)
-        self.assertNotEqual(expected_isolated.resolve(), real_handoffs.resolve())
+    def test_isolated_tick_issue_dirs_isolated_when_issues_root_omitted(self) -> None:
+        expected_isolated = Path(self._isolated_state_dir.name) / "baton" / "issues"
+        self.assertEqual(baton_config.default_issues_root(), expected_isolated)
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1607,7 +1603,7 @@ class PotetoModeTest(IsolatedTickTestCase):
                 out=io.StringIO(),
                 err=io.StringIO(),
             )
-            created_states = list((expected_isolated / "baton-sandbox").glob("*-issue-8/poteto-state.json"))
+            created_states = list((expected_isolated / "baton-sandbox").glob("8/poteto-state.json"))
             self.assertEqual(len(created_states), 1)
             self.assertEqual(json.loads(created_states[0].read_text(encoding="utf-8")), {"was_human_blocked": True})
 
@@ -1625,7 +1621,7 @@ class PotetoModeTest(IsolatedTickTestCase):
                 f'[[project]]\npath = "{poteto_repo}"\n[[project]]\npath = "{script_repo}"\n',
                 encoding="utf-8",
             )
-            handoffs = root / "handoffs"
+            state_root = root / "state_root"
 
             # #30: live poteto h:impl, #31: dead poteto h:impl, #32: poteto h:impl + h:human, #33: poteto h:ready (blocked by owner)
             # #50: script h:impl (must never trigger timeline call)
@@ -1763,7 +1759,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             d_dry = run_tick(
                 dry_run=True,
                 projects_path=projects,
-                handoffs_root=handoffs,
+                issues_root=state_root,
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=io.StringIO(),
@@ -1781,7 +1777,7 @@ class PotetoModeTest(IsolatedTickTestCase):
                     ("script-repo", 51): "skip",
                 },
             )
-            self.assertFalse(handoffs.exists())
+            self.assertFalse(state_root.exists())
             # Timeline queried ONLY for poteto h:impl without h:human (#30, #31)
             self.assertEqual(timeline_calls, [("vally/poteto-repo", 30), ("vally/poteto-repo", 31)])
 
@@ -1790,7 +1786,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             real_err = io.StringIO()
             d_real = run_tick(
                 projects_path=projects,
-                handoffs_root=handoffs,
+                issues_root=state_root,
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=io.StringIO(),
@@ -1813,10 +1809,10 @@ class PotetoModeTest(IsolatedTickTestCase):
             self.assertEqual(hc_rms, ["t-p31"])
             self.assertEqual(len(hc_runs), 1)
             state_30 = json.loads(
-                next((handoffs / "poteto-repo").glob("*-issue-30/poteto-state.json")).read_text(encoding="utf-8")
+                next((state_root / "poteto-repo").glob("30/poteto-state.json")).read_text(encoding="utf-8")
             )
             state_31 = json.loads(
-                next((handoffs / "poteto-repo").glob("*-issue-31/poteto-state.json")).read_text(encoding="utf-8")
+                next((state_root / "poteto-repo").glob("31/poteto-state.json")).read_text(encoding="utf-8")
             )
             self.assertEqual(state_30, {"was_human_blocked": False, "last_human_unlabeled_at": "2026-12-14T01:01:00Z"})
             self.assertEqual(state_31, {"was_human_blocked": False, "last_human_unlabeled_at": "2026-12-14T01:02:00Z"})
@@ -1826,7 +1822,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             hc_runs.clear()
             d_next = run_tick(
                 projects_path=projects,
-                handoffs_root=handoffs,
+                issues_root=state_root,
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=io.StringIO(),
@@ -1842,7 +1838,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             )
             d_cycle2 = run_tick(
                 projects_path=projects,
-                handoffs_root=handoffs,
+                issues_root=state_root,
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=io.StringIO(),
@@ -1852,7 +1848,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             self.assertEqual(by_30.action, "resume")
             self.assertEqual(hc_sends, [("t-p30", POTETO_HUMAN_ANSWERED_MESSAGE)])
             state_30_after = json.loads(
-                next((handoffs / "poteto-repo").glob("*-issue-30/poteto-state.json")).read_text(encoding="utf-8")
+                next((state_root / "poteto-repo").glob("30/poteto-state.json")).read_text(encoding="utf-8")
             )
             self.assertEqual(
                 state_30_after,
@@ -1867,7 +1863,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             (repo / "baton.toml").write_text('[lead]\nmode = "poteto"\n', encoding="utf-8")
             projects = root / "projects.toml"
             projects.write_text(f'[[project]]\npath = "{repo}"\n', encoding="utf-8")
-            handoffs = root / "handoffs"
+            state_root = root / "state_root"
 
             issues: dict[int, dict[str, object]] = {
                 5: _make_issue(5, title="reopened ready", labels=["h:impl", "h:human"]),
@@ -1937,13 +1933,13 @@ class PotetoModeTest(IsolatedTickTestCase):
             # Tick 1: h:human sets was_human_blocked=True
             run_tick(
                 projects_path=projects,
-                handoffs_root=handoffs,
+                issues_root=state_root,
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=io.StringIO(),
                 err=io.StringIO(),
             )
-            state_file = next((handoffs / "baton-sandbox").glob("*-issue-5/poteto-state.json"))
+            state_file = next((state_root / "baton-sandbox").glob("5/poteto-state.json"))
             self.assertEqual(json.loads(state_file.read_text(encoding="utf-8")), {"was_human_blocked": True})
 
             # Human manually removes h:human (creating unlabeled event at T1) and moves #5 back to h:ready
@@ -1956,7 +1952,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             err_buf = io.StringIO()
             d2 = run_tick(
                 projects_path=projects,
-                handoffs_root=handoffs,
+                issues_root=state_root,
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=io.StringIO(),
@@ -1972,7 +1968,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             # Tick 3: newly launched live h:impl session must NOT get spurious hc.send
             d3 = run_tick(
                 projects_path=projects,
-                handoffs_root=handoffs,
+                issues_root=state_root,
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=io.StringIO(),
@@ -1987,7 +1983,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             )
             d4 = run_tick(
                 projects_path=projects,
-                handoffs_root=handoffs,
+                issues_root=state_root,
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=io.StringIO(),
@@ -2004,7 +2000,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             (repo / "baton.toml").write_text('[lead]\nmode = "poteto"\n', encoding="utf-8")
             projects = root / "projects.toml"
             projects.write_text(f'[[project]]\npath = "{repo}"\n', encoding="utf-8")
-            handoffs = root / "handoffs"
+            state_root = root / "state_root"
 
             issues: dict[int, dict[str, object]] = {
                 7: _make_issue(7, title="fallback blocked", labels=["h:impl", "h:human"]),
@@ -2051,7 +2047,7 @@ class PotetoModeTest(IsolatedTickTestCase):
 
             run_tick(
                 projects_path=projects,
-                handoffs_root=handoffs,
+                issues_root=state_root,
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=io.StringIO(),
@@ -2061,7 +2057,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             err_buf = io.StringIO()
             decisions = run_tick(
                 projects_path=projects,
-                handoffs_root=handoffs,
+                issues_root=state_root,
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=io.StringIO(),
@@ -2101,7 +2097,7 @@ class PotetoModeTest(IsolatedTickTestCase):
                 f'[[project]]\npath = "{deprecated_repo}"\n',
                 encoding="utf-8",
             )
-            handoffs = root / "handoffs"
+            state_root = root / "state_root"
             hc_runs: list[list[str]] = []
 
             def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
@@ -2151,7 +2147,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             err_buf = io.StringIO()
             decisions = run_tick(
                 projects_path=projects,
-                handoffs_root=handoffs,
+                issues_root=state_root,
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=io.StringIO(),
@@ -2162,7 +2158,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             self.assertEqual([d.action for d in decisions], ["launch", "launch"])
             self.assertIn("더는 쓰지 않는 설정", err_buf.getvalue())
             self.assertEqual(len(hc_runs), 2)
-            self.assertEqual(list(handoffs.rglob("poteto-agy-settings.json")), [])
+            self.assertEqual(list(state_root.rglob("poteto-agy-settings.json")), [])
 
             bin_dir = root / "bin"
             bin_dir.mkdir()
@@ -2240,7 +2236,7 @@ class LeadLabelTest(IsolatedTickTestCase):
 
             decisions = run_tick(
                 projects_path=projects,
-                handoffs_root=root / "handoffs",
+                issues_root=root / "state_root",
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=io.StringIO(),
@@ -2459,7 +2455,7 @@ class LeadLabelTest(IsolatedTickTestCase):
             out = io.StringIO()
             rows = collect_status(
                 projects_path=projects,
-                handoffs_root=root / "handoffs",
+                issues_root=root / "state_root",
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=out,
@@ -2601,7 +2597,7 @@ class TicketSpaceTest(IsolatedTickTestCase):
         decisions = run_tick(
             dry_run=False,
             projects_path=projects,
-            handoffs_root=root / "handoffs",
+            issues_root=root / "state_root",
             gh=GitHubClient(runner=runner),
             hc=HcClient(runner=runner),
             out=io.StringIO(),

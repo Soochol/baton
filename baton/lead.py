@@ -12,11 +12,11 @@ from typing import Any, Callable, Sequence, TextIO
 
 from baton.config import (
     BATON_ROOT,
-    DEFAULT_HANDOFFS_DIR,
     ConfigError,
     ModelsConfig,
     RepoConfig,
     apply_project_overrides,
+    default_issues_root,
     find_project_entry,
     load_models_config,
     load_projects,
@@ -253,21 +253,12 @@ def resolve_repo_path_for_slug(
     raise ConfigError(f"'{repo_slug}'에 해당하는 로컬 저장소 경로를 찾을 수 없습니다.")
 
 
-def find_or_create_handoff_dir(
-    project_name: str,
-    issue_number: int,
-    *,
-    handoffs_root: Path | None = None,
-    today: str | None = None,
-) -> Path:
-    root = (handoffs_root or DEFAULT_HANDOFFS_DIR) / project_name
-    root.mkdir(parents=True, exist_ok=True)
-    suffix = f"-issue-{issue_number}"
-    for child in sorted(root.iterdir()):
-        if child.is_dir() and child.name != "_done" and child.name.endswith(suffix):
-            return child
-    date_str = today or datetime.now().strftime("%Y-%m-%d")
-    target = root / f"{date_str}{suffix}"
+def issue_dir_path(project_name: str, issue_number: int, *, issues_root: Path | None = None) -> Path:
+    return (issues_root or default_issues_root()) / project_name / str(issue_number)
+
+
+def ensure_issue_dir(project_name: str, issue_number: int, *, issues_root: Path | None = None) -> Path:
+    target = issue_dir_path(project_name, issue_number, issues_root=issues_root)
     target.mkdir(parents=True, exist_ok=True)
     return target
 
@@ -280,18 +271,18 @@ def _now_short() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M")
 
 
-def _next_numbered_path(handoff_dir: Path, prefix: str, suffix: str) -> tuple[int, Path]:
+def _next_numbered_path(issue_dir: Path, prefix: str, suffix: str) -> tuple[int, Path]:
     idx = 1
-    while (handoff_dir / f"{prefix}.{idx}{suffix}").exists():
+    while (issue_dir / f"{prefix}.{idx}{suffix}").exists():
         idx += 1
-    return idx, handoff_dir / f"{prefix}.{idx}{suffix}"
+    return idx, issue_dir / f"{prefix}.{idx}{suffix}"
 
 
-def _next_artifact_paths(handoff_dir: Path, prefix: str, *, min_index: int = 1) -> tuple[int, Path, Path]:
+def _next_artifact_paths(issue_dir: Path, prefix: str, *, min_index: int = 1) -> tuple[int, Path, Path]:
     idx = max(1, min_index)
-    while (handoff_dir / f"{prefix}.{idx}.json").exists() or (handoff_dir / f"{prefix}.{idx}.log").exists():
+    while (issue_dir / f"{prefix}.{idx}.json").exists() or (issue_dir / f"{prefix}.{idx}.log").exists():
         idx += 1
-    return idx, handoff_dir / f"{prefix}.{idx}.json", handoff_dir / f"{prefix}.{idx}.log"
+    return idx, issue_dir / f"{prefix}.{idx}.json", issue_dir / f"{prefix}.{idx}.log"
 
 
 def _check_sort_key(item: CheckRunInfo) -> tuple[int, float]:
@@ -319,10 +310,10 @@ def _format_one_line_error(exc: Exception) -> str:
     return " ".join(redact_secrets(str(exc)).splitlines()).strip()
 
 
-def _latest_numbered_path(handoff_dir: Path, prefix: str, suffix: str) -> tuple[int, Path] | None:
+def _latest_numbered_path(issue_dir: Path, prefix: str, suffix: str) -> tuple[int, Path] | None:
     best_idx = 0
     best_path: Path | None = None
-    for path in handoff_dir.glob(f"{prefix}.*{suffix}"):
+    for path in issue_dir.glob(f"{prefix}.*{suffix}"):
         middle = path.name[len(prefix) + 1 : len(path.name) - len(suffix)]
         if middle.isdigit():
             idx = int(middle)
@@ -498,7 +489,7 @@ class TicketLead:
         repo_path: Path | None = None,
         projects_path: Path | None = None,
         models_path: Path | None = None,
-        handoffs_root: Path | None = None,
+        issues_root: Path | None = None,
         gh: GitHubClient | None = None,
         git: GitClient | None = None,
         hc: HcClient | None = None,
@@ -528,13 +519,13 @@ class TicketLead:
         self.repo_cfg: RepoConfig = apply_project_overrides(load_repo_config(self.repo_path), find_project_entry(self.repo_path, projects_path))
         self.models_cfg: ModelsConfig = load_models_config(models_path)
         self.resolved_models, _ = resolve_models(self.models_cfg, self.repo_cfg)
-        self.handoff_dir = find_or_create_handoff_dir(
+        self.issue_dir = ensure_issue_dir(
             self.repo_path.name,
             self.issue_number,
-            handoffs_root=handoffs_root,
+            issues_root=issues_root,
         )
-        self.runtime_path = self.handoff_dir / "runtime.json"
-        self.log_path = self.handoff_dir / "lead.log"
+        self.runtime_path = self.issue_dir / "runtime.json"
+        self.log_path = self.issue_dir / "lead.log"
         self.worktree_path = self.repo_cfg.worktrees / f"issue-{self.issue_number}"
         self.lead_name = sanitize_terminal_name(self.repo_path.name, f"-{self.issue_number}")
 
@@ -601,7 +592,7 @@ class TicketLead:
         self.runtime_path.write_text(json.dumps(runtime, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     def _write_ticket_md(self, issue: Issue) -> None:
-        ticket_file = self.handoff_dir / "ticket.md"
+        ticket_file = self.issue_dir / "ticket.md"
         content = f"# #{issue.number} {issue.title}\n\n{issue.body}\n"
         ticket_file.write_text(content, encoding="utf-8")
 
@@ -733,9 +724,9 @@ class TicketLead:
             f"(cd {self.worktree_path} && ...). 메인 checkout의 파일은 고치지 않는다."
         )
         instructions = self._read_role_prompt(role)
-        ticket_path = self.handoff_dir / "ticket.md"
+        ticket_path = self.issue_dir / "ticket.md"
         if role == "implementer":
-            impl_path = self.handoff_dir / "impl.json"
+            impl_path = self.issue_dir / "impl.json"
             parts = [
                 worktree_rule,
                 "",
@@ -747,7 +738,7 @@ class TicketLead:
                 f"worktree: {self.worktree_path}",
             ]
         elif role == "reviewer":
-            out_path = review_path or (self.handoff_dir / "review.1.json")
+            out_path = review_path or (self.issue_dir / "review.1.json")
             parts = [
                 worktree_rule,
                 "",
@@ -766,8 +757,8 @@ class TicketLead:
         return "\n".join(parts)
 
     def _build_update_base_task(self, base_branch: str) -> str:
-        ticket_path = self.handoff_dir / "ticket.md"
-        impl_path = self.handoff_dir / "impl.json"
+        ticket_path = self.issue_dir / "ticket.md"
+        impl_path = self.issue_dir / "impl.json"
         return "\n".join(
             [
                 f"모든 편집과 명령은 worktree {self.worktree_path} 안에서 한다"
@@ -879,10 +870,10 @@ class TicketLead:
         return term_id
 
     def _archive_impl_json(self) -> Path | None:
-        impl_path = self.handoff_dir / "impl.json"
+        impl_path = self.issue_dir / "impl.json"
         if not impl_path.exists():
             return None
-        _, dest = _next_numbered_path(self.handoff_dir, "impl", ".json")
+        _, dest = _next_numbered_path(self.issue_dir, "impl", ".json")
         shutil.move(str(impl_path), str(dest))
         return dest
 
@@ -911,7 +902,7 @@ class TicketLead:
 
     def _run_verify(self, head: str, runtime: dict[str, Any]) -> None:
         idx, json_path, log_path = _next_artifact_paths(
-            self.handoff_dir,
+            self.issue_dir,
             "verify",
             min_index=int(runtime.get("min_verify_index", 1)),
         )
@@ -1019,7 +1010,7 @@ class TicketLead:
 
     def _write_checks_timeout_artifact(self, head: str, runtime: dict[str, Any]) -> None:
         idx, json_path, _ = _next_artifact_paths(
-            self.handoff_dir,
+            self.issue_dir,
             "checks",
             min_index=int(runtime.get("min_checks_index", 1)),
         )
@@ -1062,7 +1053,7 @@ class TicketLead:
                 failed_items = [by_name[req] for req in required_failed]
 
             idx, json_path, log_path = _next_artifact_paths(
-                self.handoff_dir,
+                self.issue_dir,
                 "checks",
                 min_index=int(runtime.get("min_checks_index", 1)),
             )
@@ -1092,7 +1083,7 @@ class TicketLead:
         )
         if all_passed:
             idx, json_path, _ = _next_artifact_paths(
-                self.handoff_dir,
+                self.issue_dir,
                 "checks",
                 min_index=int(runtime.get("min_checks_index", 1)),
             )
@@ -1169,13 +1160,13 @@ class TicketLead:
 
     def _next_decision_path(self) -> tuple[int, Path]:
         idx = 1
-        while (self.handoff_dir / f"decision-{idx}.json").exists():
+        while (self.issue_dir / f"decision-{idx}.json").exists():
             idx += 1
-        return idx, self.handoff_dir / f"decision-{idx}.json"
+        return idx, self.issue_dir / f"decision-{idx}.json"
 
     def _list_decisions(self) -> list[tuple[int, Path, dict[str, Any]]]:
         items: list[tuple[int, Path, dict[str, Any]]] = []
-        for path in self.handoff_dir.glob("decision-*.json"):
+        for path in self.issue_dir.glob("decision-*.json"):
             stem = path.stem
             suffix = stem[len("decision-") :]
             if not suffix.isdigit():
@@ -1194,27 +1185,27 @@ class TicketLead:
         return sum(1 for _, _, data in self._list_decisions() if bool(data.get("choice")))
 
     def _collect_decision_files(self, runtime: dict[str, Any]) -> list[str]:
-        candidates: list[Path] = [self.handoff_dir / "ticket.md"]
-        latest_verify = _latest_numbered_path(self.handoff_dir, "verify", ".json")
+        candidates: list[Path] = [self.issue_dir / "ticket.md"]
+        latest_verify = _latest_numbered_path(self.issue_dir, "verify", ".json")
         if latest_verify is not None:
-            candidates.append(self.handoff_dir / f"verify.{latest_verify[0]}.log")
+            candidates.append(self.issue_dir / f"verify.{latest_verify[0]}.log")
             candidates.append(latest_verify[1])
-        latest_checks = _latest_numbered_path(self.handoff_dir, "checks", ".json")
+        latest_checks = _latest_numbered_path(self.issue_dir, "checks", ".json")
         if latest_checks is not None:
-            candidates.append(self.handoff_dir / f"checks.{latest_checks[0]}.log")
+            candidates.append(self.issue_dir / f"checks.{latest_checks[0]}.log")
             candidates.append(latest_checks[1])
         active_rev = runtime.get("active_review_index")
         if active_rev is not None:
-            candidates.append(self.handoff_dir / f"review.{active_rev}.json")
+            candidates.append(self.issue_dir / f"review.{active_rev}.json")
         else:
-            latest_rev = _latest_numbered_path(self.handoff_dir, "review", ".json")
+            latest_rev = _latest_numbered_path(self.issue_dir, "review", ".json")
             if latest_rev is not None:
                 candidates.append(latest_rev[1])
-        impl_path = self.handoff_dir / "impl.json"
+        impl_path = self.issue_dir / "impl.json"
         if impl_path.exists():
             candidates.append(impl_path)
         else:
-            latest_impl = _latest_numbered_path(self.handoff_dir, "impl", ".json")
+            latest_impl = _latest_numbered_path(self.issue_dir, "impl", ".json")
             if latest_impl is not None:
                 candidates.append(latest_impl[1])
         candidates.append(self.runtime_path)
@@ -1303,7 +1294,7 @@ class TicketLead:
         worktree_head: str | None,
         worktree_dirty: bool,
     ) -> str:
-        impl_path = self.handoff_dir / "impl.json"
+        impl_path = self.issue_dir / "impl.json"
         if worktree_dirty:
             return f"worktree에 커밋하지 않은 변경이 남아 있습니다. 커밋한 뒤 {impl_path}를 작성/갱신해 주세요."
         if impl_art is None:
@@ -1316,11 +1307,11 @@ class TicketLead:
         )
 
     def _bump_min_verify_index(self, runtime: dict[str, Any]) -> None:
-        latest_verify = _latest_numbered_path(self.handoff_dir, "verify", ".json")
+        latest_verify = _latest_numbered_path(self.issue_dir, "verify", ".json")
         runtime["min_verify_index"] = (latest_verify[0] + 1) if latest_verify else 1
 
     def _bump_min_checks_index(self, runtime: dict[str, Any]) -> None:
-        latest_checks = _latest_numbered_path(self.handoff_dir, "checks", ".json")
+        latest_checks = _latest_numbered_path(self.issue_dir, "checks", ".json")
         runtime["min_checks_index"] = (latest_checks[0] + 1) if latest_checks else 1
 
     def _ensure_review_path(
@@ -1332,18 +1323,18 @@ class TicketLead:
     ) -> tuple[int, Path]:
         idx = runtime.get("active_review_index")
         if idx is not None and not advance_if_exists:
-            return int(idx), self.handoff_dir / f"review.{idx}.json"
-        if idx is not None and not (self.handoff_dir / f"review.{idx}.json").exists():
+            return int(idx), self.issue_dir / f"review.{idx}.json"
+        if idx is not None and not (self.issue_dir / f"review.{idx}.json").exists():
             if advance_if_exists:
                 runtime["active_review_head"] = worktree_head or ""
-            return int(idx), self.handoff_dir / f"review.{idx}.json"
+            return int(idx), self.issue_dir / f"review.{idx}.json"
         start = (int(idx) + 1) if (idx is not None and advance_if_exists) else 1
         new_idx = start
-        while (self.handoff_dir / f"review.{new_idx}.json").exists():
+        while (self.issue_dir / f"review.{new_idx}.json").exists():
             new_idx += 1
         runtime["active_review_index"] = new_idx
         runtime["active_review_head"] = worktree_head or ""
-        return new_idx, self.handoff_dir / f"review.{new_idx}.json"
+        return new_idx, self.issue_dir / f"review.{new_idx}.json"
 
     def _advance_stale_artifacts_for_decision(
         self,
@@ -1414,7 +1405,7 @@ class TicketLead:
         worktree_head = self.git.head_sha(self.worktree_path) if worktree_exists else None
         worktree_dirty = self.git.is_dirty(self.worktree_path) if worktree_exists else False
 
-        impl_art = _parse_impl_artifact(self.handoff_dir / "impl.json")
+        impl_art = _parse_impl_artifact(self.issue_dir / "impl.json")
         pr = self._lookup_pr(runtime)
         if update_runtime and pr is not None:
             runtime["pr_number"] = pr.number
@@ -1423,7 +1414,7 @@ class TicketLead:
                 runtime["base_updates"] = 0
                 runtime["conflict_announced"] = False
 
-        latest_verify = _latest_numbered_path(self.handoff_dir, "verify", ".json")
+        latest_verify = _latest_numbered_path(self.issue_dir, "verify", ".json")
         min_verify_idx = int(runtime.get("min_verify_index", 1))
         verify_art = (
             _parse_verify_artifact(latest_verify[1])
@@ -1432,7 +1423,7 @@ class TicketLead:
         )
 
         checks_required = bool(self.repo_cfg.checks.required)
-        latest_checks = _latest_numbered_path(self.handoff_dir, "checks", ".json")
+        latest_checks = _latest_numbered_path(self.issue_dir, "checks", ".json")
         min_checks_idx = int(runtime.get("min_checks_index", 1))
         checks_art = (
             _parse_checks_artifact(latest_checks[1])
@@ -1443,14 +1434,14 @@ class TicketLead:
         review_art: ReviewArtifact | None = None
         active_review_idx = runtime.get("active_review_index")
         if active_review_idx is not None:
-            r_path = self.handoff_dir / f"review.{active_review_idx}.json"
+            r_path = self.issue_dir / f"review.{active_review_idx}.json"
             review_art = _parse_review_artifact(
                 r_path,
                 stamp_head=str(runtime.get("active_review_head") or worktree_head or ""),
                 require_head=False,
             )
         elif stage == "h:review":
-            latest_review = _latest_numbered_path(self.handoff_dir, "review", ".json")
+            latest_review = _latest_numbered_path(self.issue_dir, "review", ".json")
             if latest_review is not None:
                 candidate = _parse_review_artifact(latest_review[1], require_head=True)
                 if candidate is not None and sha_matches(candidate.head, worktree_head):
@@ -1619,9 +1610,9 @@ class TicketLead:
             self._bump_min_verify_index(runtime)
             self._bump_min_checks_index(runtime)
             self._cleanup_stage_workers(("reviewer", "verify"), runtime)
-            v_latest = _latest_numbered_path(self.handoff_dir, "verify", ".json")
-            v_json_str = str(v_latest[1]) if v_latest else str(self.handoff_dir)
-            v_log_path = (self.handoff_dir / f"verify.{v_latest[0]}.log") if v_latest else None
+            v_latest = _latest_numbered_path(self.issue_dir, "verify", ".json")
+            v_json_str = str(v_latest[1]) if v_latest else str(self.issue_dir)
+            v_log_path = (self.issue_dir / f"verify.{v_latest[0]}.log") if v_latest else None
             v_log_str = str(v_log_path) if (v_log_path is not None and v_log_path.exists()) else ""
             msg = f"검증 실패. 결과: {v_json_str} 로그: {v_log_str} — 수정 후 commit하고 impl.json을 다시 작성하세요."
         elif kind == "checks_failed":
@@ -1636,9 +1627,9 @@ class TicketLead:
             self._bump_min_verify_index(runtime)
             self._bump_min_checks_index(runtime)
             self._cleanup_stage_workers(("reviewer", "verify"), runtime)
-            c_latest = _latest_numbered_path(self.handoff_dir, "checks", ".json")
-            c_json_str = str(c_latest[1]) if c_latest else str(self.handoff_dir)
-            c_log_path = (self.handoff_dir / f"checks.{c_latest[0]}.log") if c_latest else None
+            c_latest = _latest_numbered_path(self.issue_dir, "checks", ".json")
+            c_json_str = str(c_latest[1]) if c_latest else str(self.issue_dir)
+            c_log_path = (self.issue_dir / f"checks.{c_latest[0]}.log") if c_latest else None
             c_log_str = str(c_log_path) if (c_log_path is not None and c_log_path.exists()) else ""
             msg = f"GitHub 검사 실패. 결과: {c_json_str} 로그: {c_log_str} — 수정 후 commit하고 impl.json을 다시 작성하세요."
         elif kind == "review_findings":
@@ -1652,7 +1643,7 @@ class TicketLead:
             idx = int(runtime.get("active_review_index") or 1)
             if snap.review_art is not None:
                 self._record_review_round(runtime, idx, snap.review_art)
-            r_file = self.handoff_dir / f"review.{idx}.json"
+            r_file = self.issue_dir / f"review.{idx}.json"
             self._cleanup_stage_workers(("reviewer", "verify"), runtime)
             msg = f"리뷰 high 지적 반영: {r_file} — 수정 후 commit하고 impl.json을 다시 작성하세요."
         elif kind == "review_nudge":

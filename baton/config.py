@@ -11,7 +11,16 @@ from typing import Mapping, Sequence
 BATON_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PROJECTS_PATH = Path.home() / ".config" / "baton" / "projects.toml"
 DEFAULT_MODELS_PATH = BATON_ROOT / "models.toml"
-DEFAULT_HANDOFFS_DIR = Path.home() / ".local" / "state" / "handoffs"
+
+
+def baton_state_dir() -> Path:
+    xdg_state = os.environ.get("XDG_STATE_HOME", "").strip()
+    base = Path(xdg_state).expanduser() if xdg_state else (Path.home() / ".local" / "state")
+    return base / "baton"
+
+
+def default_issues_root() -> Path:
+    return baton_state_dir() / "issues"
 
 
 def default_agy_settings_path() -> Path:

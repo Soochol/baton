@@ -280,7 +280,7 @@ class StepHarnessEnv:
         return TicketLead(
             "vally/baton-sandbox#77",
             repo_path=self.repo,
-            handoffs_root=self.root / "handoffs",
+            issues_root=self.root / "state_root",
             gh=GitHubClient(runner=self.runner),
             git=GitClient(runner=self.runner),
             hc=HcClient(runner=self.runner),
@@ -300,11 +300,11 @@ class StepModeTest(unittest.TestCase):
             env = StepHarnessEnv(Path(tmp))
             env.state["labels"] = ["h:verify"]
             lead = env.make_lead()
-            (lead.handoff_dir / "verify.1.json").write_text(
+            (lead.issue_dir / "verify.1.json").write_text(
                 json.dumps({"head": env.sha, "passed": False, "failed_command": "pytest"}),
                 encoding="utf-8",
             )
-            (lead.handoff_dir / "verify.1.log").write_text("SECRET_KEY=topsecret123\nFAIL\n", encoding="utf-8")
+            (lead.issue_dir / "verify.1.log").write_text("SECRET_KEY=topsecret123\nFAIL\n", encoding="utf-8")
             lead.runtime_path.write_text(
                 json.dumps({"stage": "h:verify", "stage_started_at": 1000.0, "verify_bounces": 2, "pr_number": 42}),
                 encoding="utf-8",
@@ -316,7 +316,7 @@ class StepModeTest(unittest.TestCase):
             self.assertEqual(rc, 10)
             self.assertEqual(len(lines), 3)
             self.assertEqual(lines[0], "결과: 판단 필요: send_back_limit")
-            dec_path = lead.handoff_dir / "decision-1.json"
+            dec_path = lead.issue_dir / "decision-1.json"
             self.assertEqual(lines[2], str(dec_path))
             self.assertNotIn("h:human", env.state["labels"])
 
@@ -326,9 +326,9 @@ class StepModeTest(unittest.TestCase):
             self.assertEqual(dec["head"], env.sha)
             self.assertEqual(dec["pr"], 42)
             self.assertNotIn("\n", dec["reason"])
-            self.assertIn(str(lead.handoff_dir / "ticket.md"), dec["files"])
-            self.assertIn(str(lead.handoff_dir / "verify.1.log"), dec["files"])
-            self.assertIn(str(lead.handoff_dir / "verify.1.json"), dec["files"])
+            self.assertIn(str(lead.issue_dir / "ticket.md"), dec["files"])
+            self.assertIn(str(lead.issue_dir / "verify.1.log"), dec["files"])
+            self.assertIn(str(lead.issue_dir / "verify.1.json"), dec["files"])
             self.assertIn(str(lead.runtime_path), dec["files"])
             self.assertIn(str(lead.log_path), dec["files"])
             # Contents must NOT be embedded in decision JSON
@@ -348,7 +348,7 @@ class StepModeTest(unittest.TestCase):
             env.state["has_pr"] = False
             env.push_fails = True
             lead = env.make_lead()
-            (lead.handoff_dir / "impl.json").write_text(
+            (lead.issue_dir / "impl.json").write_text(
                 json.dumps({"head": env.sha, "title": "t", "summary": "s"}),
                 encoding="utf-8",
             )
@@ -377,7 +377,7 @@ class StepModeTest(unittest.TestCase):
             # Script mode keeps waiting (Wait blocked) and does not create decision file
             act, _, _, _ = lead.step()
             self.assertEqual(act, Wait(lead_status="blocked", reason="구현자 상태: blocked"))
-            self.assertFalse((lead.handoff_dir / "decision-1.json").exists())
+            self.assertFalse((lead.issue_dir / "decision-1.json").exists())
 
             # Decision mode stops immediately with worker_blocked
             buf = io.StringIO()
@@ -385,14 +385,14 @@ class StepModeTest(unittest.TestCase):
             self.assertEqual(rc, 10)
             lines = buf.getvalue().splitlines()
             self.assertEqual(lines[0], "결과: 판단 필요: worker_blocked")
-            self.assertTrue((lead.handoff_dir / "decision-1.json").exists())
+            self.assertTrue((lead.issue_dir / "decision-1.json").exists())
 
     def test_step_run_stops_at_ship_wait_and_timeout(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             env = StepHarnessEnv(Path(tmp))
             env.state["labels"] = ["h:review"]
             lead = env.make_lead()
-            (lead.handoff_dir / "review.1.json").write_text(
+            (lead.issue_dir / "review.1.json").write_text(
                 json.dumps({"head": env.sha, "findings": []}),
                 encoding="utf-8",
             )
@@ -440,11 +440,11 @@ class StepModeTest(unittest.TestCase):
             env = StepHarnessEnv(Path(tmp))
             env.state["labels"] = ["h:verify"]
             lead = env.make_lead()
-            (lead.handoff_dir / "impl.json").write_text(
+            (lead.issue_dir / "impl.json").write_text(
                 json.dumps({"head": env.sha, "title": "t", "summary": "s"}),
                 encoding="utf-8",
             )
-            (lead.handoff_dir / "verify.1.json").write_text(
+            (lead.issue_dir / "verify.1.json").write_text(
                 json.dumps({"head": env.sha, "passed": False, "failed_command": "pytest"}),
                 encoding="utf-8",
             )
@@ -460,10 +460,10 @@ class StepModeTest(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(out.getvalue().strip(), "기록: send-back")
             self.assertIn("h:impl", env.state["labels"])
-            self.assertFalse((lead.handoff_dir / "impl.json").exists())
-            self.assertTrue((lead.handoff_dir / "impl.1.json").exists())
+            self.assertFalse((lead.issue_dir / "impl.json").exists())
+            self.assertTrue((lead.issue_dir / "impl.1.json").exists())
 
-            dec1 = json.loads((lead.handoff_dir / "decision-1.json").read_text(encoding="utf-8"))
+            dec1 = json.loads((lead.issue_dir / "decision-1.json").read_text(encoding="utf-8"))
             self.assertEqual(dec1["choice"], "send-back")
             self.assertNotIn("ghp_1234567890abcdef", dec1["note"])
             self.assertIn("[REDACTED]", dec1["note"])
@@ -472,7 +472,7 @@ class StepModeTest(unittest.TestCase):
             # Implementer commits new sha, verify fails again -> stops at send_back_limit (does not auto-bounce infinitely)
             new_sha = "b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3"
             env.sha = new_sha
-            (lead.handoff_dir / "impl.json").write_text(
+            (lead.issue_dir / "impl.json").write_text(
                 json.dumps({"head": new_sha, "title": "t", "summary": "s2"}),
                 encoding="utf-8",
             )
@@ -481,18 +481,18 @@ class StepModeTest(unittest.TestCase):
             rc2 = lead.step_run(out=buf2)
             self.assertEqual(rc2, 10)
             self.assertEqual(buf2.getvalue().splitlines()[0], "결과: 판단 필요: send_back_limit")
-            self.assertTrue((lead.handoff_dir / "decision-2.json").exists())
+            self.assertTrue((lead.issue_dir / "decision-2.json").exists())
 
     def test_decide_retry_checks_reruns_failed_and_waits(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             env = StepHarnessEnv(Path(tmp), checks_required=True)
             env.state["labels"] = ["h:verify"]
             lead = env.make_lead()
-            (lead.handoff_dir / "verify.1.json").write_text(
+            (lead.issue_dir / "verify.1.json").write_text(
                 json.dumps({"head": env.sha, "passed": True}),
                 encoding="utf-8",
             )
-            (lead.handoff_dir / "checks.1.json").write_text(
+            (lead.issue_dir / "checks.1.json").write_text(
                 json.dumps({"head": env.sha, "passed": False, "failed": ["ci-ok"], "timed_out": False}),
                 encoding="utf-8",
             )
@@ -522,7 +522,7 @@ class StepModeTest(unittest.TestCase):
             env = StepHarnessEnv(Path(tmp))
             env.state["labels"] = ["h:impl"]
             lead = env.make_lead()
-            (lead.handoff_dir / "decision-1.json").write_text(
+            (lead.issue_dir / "decision-1.json").write_text(
                 json.dumps({"id": 1, "kind": "worker_stalled", "reason": "stalled", "stage": "h:impl"}),
                 encoding="utf-8",
             )
@@ -531,11 +531,11 @@ class StepModeTest(unittest.TestCase):
             self.assertEqual(lead.step_decide("dismiss-review", note="no", out=rej), 1)
             self.assertTrue(rej.getvalue().startswith("거부: "))
             self.assertEqual(len(rej.getvalue().splitlines()), 1)
-            self.assertNotIn("choice", json.loads((lead.handoff_dir / "decision-1.json").read_text()))
+            self.assertNotIn("choice", json.loads((lead.issue_dir / "decision-1.json").read_text()))
 
             # Switch to h:review with high finding
             env.state["labels"] = ["h:review"]
-            (lead.handoff_dir / "review.1.json").write_text(
+            (lead.issue_dir / "review.1.json").write_text(
                 json.dumps(
                     {
                         "head": env.sha,
@@ -557,7 +557,7 @@ class StepModeTest(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            (lead.handoff_dir / "decision-1.json").unlink()
+            (lead.issue_dir / "decision-1.json").unlink()
             self.assertEqual(lead.step_run(out=io.StringIO()), 10)
 
             ok = io.StringIO()
@@ -632,7 +632,7 @@ class StepModeTest(unittest.TestCase):
             }
             lead = env.make_lead()
             for idx in (1, 2, 3):
-                (lead.handoff_dir / f"decision-{idx}.json").write_text(
+                (lead.issue_dir / f"decision-{idx}.json").write_text(
                     json.dumps({"id": idx, "kind": "worker_blocked", "choice": "restart-worker", "at": "t"}),
                     encoding="utf-8",
                 )
@@ -642,7 +642,7 @@ class StepModeTest(unittest.TestCase):
             self.assertEqual(rc, 2)
             lines = buf.getvalue().splitlines()
             self.assertIn("판단 상한(3회) 초과", lines[0])
-            self.assertFalse((lead.handoff_dir / "decision-4.json").exists())
+            self.assertFalse((lead.issue_dir / "decision-4.json").exists())
             self.assertIn("h:human", env.state["labels"])
             self.assertIn("h:needs-you", env.state["labels"])
 
@@ -665,11 +665,11 @@ class StepModeTest(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            (lead.handoff_dir / "decision-1.json").write_text(
+            (lead.issue_dir / "decision-1.json").write_text(
                 json.dumps({"id": 1, "kind": "stage_timeout", "choice": "restart-worker", "at": "t"}),
                 encoding="utf-8",
             )
-            (lead.handoff_dir / "decision-2.json").write_text(
+            (lead.issue_dir / "decision-2.json").write_text(
                 json.dumps({"id": 2, "kind": "send_back_limit", "reason": "fail"}),
                 encoding="utf-8",
             )
@@ -719,7 +719,7 @@ class StepModeTest(unittest.TestCase):
             env = StepHarnessEnv(Path(tmp))
             env.state["labels"] = ["h:verify"]
             lead = env.make_lead()
-            (lead.handoff_dir / "verify.1.json").write_text(
+            (lead.issue_dir / "verify.1.json").write_text(
                 json.dumps({"head": env.sha, "passed": False, "failed_command": "pytest"}),
                 encoding="utf-8",
             )
@@ -731,7 +731,7 @@ class StepModeTest(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertIn("h:human", env.state["labels"])
             self.assertIn("h:needs-you", env.state["labels"])
-            self.assertFalse((lead.handoff_dir / "decision-1.json").exists())
+            self.assertFalse((lead.issue_dir / "decision-1.json").exists())
             act, _, _, _ = lead.step()
             self.assertIsInstance(act, Wait)
 
@@ -750,7 +750,7 @@ class StepModeTest(unittest.TestCase):
                     "labels": {"harness.ticket": "vally/baton-sandbox#77", "harness.role": "implementer"},
                 }
                 lead = env.make_lead()
-                (lead.handoff_dir / "impl.json").write_text(
+                (lead.issue_dir / "impl.json").write_text(
                     json.dumps({"head": env.sha, "title": "t", "summary": "s"}),
                     encoding="utf-8",
                 )
@@ -759,13 +759,13 @@ class StepModeTest(unittest.TestCase):
                 out = io.StringIO()
                 self.assertEqual(lead.step_decide(choice, out=out), 0)
                 self.assertEqual(out.getvalue().strip(), f"기록: {choice}")
-                self.assertFalse((lead.handoff_dir / "impl.json").exists())
-                self.assertTrue((lead.handoff_dir / "impl.1.json").exists())
+                self.assertFalse((lead.issue_dir / "impl.json").exists())
+                self.assertTrue((lead.issue_dir / "impl.1.json").exists())
 
                 buf = io.StringIO()
                 rc = lead.step_run(max_minutes=0, out=buf)
                 self.assertEqual(rc, 11)
-                self.assertFalse((lead.handoff_dir / "decision-2.json").exists())
+                self.assertFalse((lead.issue_dir / "decision-2.json").exists())
 
     def test_review_high_limit_restart_worker_advances_review_index(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -780,7 +780,7 @@ class StepModeTest(unittest.TestCase):
                 "labels": {"harness.ticket": "vally/baton-sandbox#77", "harness.role": "reviewer"},
             }
             lead = env.make_lead()
-            (lead.handoff_dir / "review.1.json").write_text(
+            (lead.issue_dir / "review.1.json").write_text(
                 json.dumps({"head": env.sha, "findings": [{"severity": "high", "file": "a.py", "summary": "bug"}]}),
                 encoding="utf-8",
             )
@@ -809,7 +809,7 @@ class StepModeTest(unittest.TestCase):
             buf = io.StringIO()
             rc = lead.step_run(max_minutes=0, out=buf)
             self.assertEqual(rc, 11)
-            self.assertFalse((lead.handoff_dir / "decision-2.json").exists())
+            self.assertFalse((lead.issue_dir / "decision-2.json").exists())
 
     def test_retry_checks_deduplicates_latest_and_handles_timeout(self) -> None:
         # 1. Mixed runs: reruns only latest failed non-STALE check
@@ -861,8 +861,8 @@ class StepModeTest(unittest.TestCase):
                 },
             ]
             lead = env.make_lead()
-            (lead.handoff_dir / "verify.1.json").write_text(json.dumps({"head": env.sha, "passed": True}), encoding="utf-8")
-            (lead.handoff_dir / "checks.1.json").write_text(
+            (lead.issue_dir / "verify.1.json").write_text(json.dumps({"head": env.sha, "passed": True}), encoding="utf-8")
+            (lead.issue_dir / "checks.1.json").write_text(
                 json.dumps({"head": env.sha, "passed": False, "failed": ["ci-ok"], "timed_out": False}),
                 encoding="utf-8",
             )
@@ -881,12 +881,12 @@ class StepModeTest(unittest.TestCase):
             env.state["labels"] = ["h:verify"]
             env.state["check_head_oid"] = "0000000000000000000000000000000000000000"
             lead = env.make_lead()
-            (lead.handoff_dir / "verify.1.json").write_text(json.dumps({"head": env.sha, "passed": True}), encoding="utf-8")
-            (lead.handoff_dir / "checks.1.json").write_text(
+            (lead.issue_dir / "verify.1.json").write_text(json.dumps({"head": env.sha, "passed": True}), encoding="utf-8")
+            (lead.issue_dir / "checks.1.json").write_text(
                 json.dumps({"head": env.sha, "passed": False, "failed": ["ci-ok"], "timed_out": False}),
                 encoding="utf-8",
             )
-            (lead.handoff_dir / "decision-1.json").write_text(
+            (lead.issue_dir / "decision-1.json").write_text(
                 json.dumps({"id": 1, "kind": "checks_failed_limit", "reason": "fail"}),
                 encoding="utf-8",
             )
@@ -914,8 +914,8 @@ class StepModeTest(unittest.TestCase):
                 },
             ]
             lead = env.make_lead()
-            (lead.handoff_dir / "verify.1.json").write_text(json.dumps({"head": env.sha, "passed": True}), encoding="utf-8")
-            (lead.handoff_dir / "checks.1.json").write_text(
+            (lead.issue_dir / "verify.1.json").write_text(json.dumps({"head": env.sha, "passed": True}), encoding="utf-8")
+            (lead.issue_dir / "checks.1.json").write_text(
                 json.dumps({"head": env.sha, "passed": False, "failed": [], "timed_out": True}),
                 encoding="utf-8",
             )
@@ -953,12 +953,12 @@ class StepModeTest(unittest.TestCase):
                 },
             ]
             lead = env.make_lead()
-            (lead.handoff_dir / "verify.1.json").write_text(json.dumps({"head": env.sha, "passed": True}), encoding="utf-8")
-            (lead.handoff_dir / "checks.1.json").write_text(
+            (lead.issue_dir / "verify.1.json").write_text(json.dumps({"head": env.sha, "passed": True}), encoding="utf-8")
+            (lead.issue_dir / "checks.1.json").write_text(
                 json.dumps({"head": env.sha, "passed": False, "failed": [], "timed_out": True}),
                 encoding="utf-8",
             )
-            (lead.handoff_dir / "decision-1.json").write_text(
+            (lead.issue_dir / "decision-1.json").write_text(
                 json.dumps({"id": 1, "kind": "checks_timeout", "reason": "timeout"}),
                 encoding="utf-8",
             )
@@ -979,12 +979,12 @@ class StepModeTest(unittest.TestCase):
                 }
             ]
             lead = env.make_lead()
-            (lead.handoff_dir / "verify.1.json").write_text(json.dumps({"head": env.sha, "passed": True}), encoding="utf-8")
-            (lead.handoff_dir / "checks.1.json").write_text(
+            (lead.issue_dir / "verify.1.json").write_text(json.dumps({"head": env.sha, "passed": True}), encoding="utf-8")
+            (lead.issue_dir / "checks.1.json").write_text(
                 json.dumps({"head": env.sha, "passed": False, "failed": ["ci-ok"], "timed_out": False}),
                 encoding="utf-8",
             )
-            (lead.handoff_dir / "decision-1.json").write_text(
+            (lead.issue_dir / "decision-1.json").write_text(
                 json.dumps({"id": 1, "kind": "checks_failed_limit", "reason": "fail"}),
                 encoding="utf-8",
             )
@@ -1044,7 +1044,7 @@ class StepModeTest(unittest.TestCase):
             lead = env.make_lead()
             self.assertFalse(lead.runtime_path.exists())
             self.assertEqual(lead.step_run(out=io.StringIO()), 10)
-            dec = json.loads((lead.handoff_dir / "decision-1.json").read_text(encoding="utf-8"))
+            dec = json.loads((lead.issue_dir / "decision-1.json").read_text(encoding="utf-8"))
             self.assertIn(str(lead.runtime_path), dec["files"])
             self.assertTrue(lead.runtime_path.exists())
 
@@ -1052,7 +1052,7 @@ class StepModeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             env = StepHarnessEnv(Path(tmp))
             lead = env.make_lead()
-            (lead.handoff_dir / "decision-1.json").write_text(
+            (lead.issue_dir / "decision-1.json").write_text(
                 json.dumps({"id": 1, "kind": "worker_blocked", "reason": "blocked"}),
                 encoding="utf-8",
             )
@@ -1119,7 +1119,7 @@ class StepModeTest(unittest.TestCase):
             rej = io.StringIO()
             self.assertEqual(lead.step_decide("send-back", note="fix", out=rej), 1)
             self.assertTrue(rej.getvalue().startswith("거부: "))
-            self.assertNotIn("choice", json.loads((lead.handoff_dir / "decision-1.json").read_text()))
+            self.assertNotIn("choice", json.loads((lead.issue_dir / "decision-1.json").read_text()))
 
         # 2. --max-minutes=0 stops after non-Wait action (ChangeStage) without continuing loop
         with tempfile.TemporaryDirectory() as tmp:
@@ -1138,11 +1138,11 @@ class StepModeTest(unittest.TestCase):
             env = StepHarnessEnv(Path(tmp))
             env.state["labels"] = ["h:review"]
             lead = env.make_lead()
-            (lead.handoff_dir / "impl.json").write_text(
+            (lead.issue_dir / "impl.json").write_text(
                 json.dumps({"head": env.sha, "title": "t", "summary": "s"}),
                 encoding="utf-8",
             )
-            (lead.handoff_dir / "review.1.json").write_text(
+            (lead.issue_dir / "review.1.json").write_text(
                 json.dumps({"head": env.sha, "findings": [{"severity": "high", "file": "a.py", "summary": "bug"}]}),
                 encoding="utf-8",
             )
@@ -1172,7 +1172,7 @@ class StepModeTest(unittest.TestCase):
             rt["active_review_index"] = 2
             rt["active_review_head"] = new_sha
             lead.runtime_path.write_text(json.dumps(rt), encoding="utf-8")
-            (lead.handoff_dir / "review.2.json").write_text(
+            (lead.issue_dir / "review.2.json").write_text(
                 json.dumps({"head": new_sha, "findings": [{"severity": "high", "file": "a.py", "summary": "still bug"}]}),
                 encoding="utf-8",
             )
@@ -1180,7 +1180,7 @@ class StepModeTest(unittest.TestCase):
             rc = lead.step_run(out=buf)
             self.assertEqual(rc, 10)
             self.assertEqual(buf.getvalue().splitlines()[0], "결과: 판단 필요: review_high_limit")
-            self.assertTrue((lead.handoff_dir / "decision-2.json").exists())
+            self.assertTrue((lead.issue_dir / "decision-2.json").exists())
 
         # h:ship-wait CONFLICTING base_update_failed -> send-back -> stalled update_base stops immediately
         with tempfile.TemporaryDirectory() as tmp:
@@ -1208,7 +1208,7 @@ class StepModeTest(unittest.TestCase):
             rc = lead.step_run(out=buf)
             self.assertEqual(rc, 10)
             self.assertEqual(buf.getvalue().splitlines()[0], "결과: 판단 필요: base_update_failed")
-            self.assertTrue((lead.handoff_dir / "decision-2.json").exists())
+            self.assertTrue((lead.issue_dir / "decision-2.json").exists())
 
 
 if __name__ == "__main__":
