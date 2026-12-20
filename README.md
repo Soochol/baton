@@ -66,7 +66,7 @@ bin/baton models [--repo <경로>]
 
 티켓을 판단 모드로 진행하고 멈춘 지점의 판단을 기록·조회합니다.
 
-- `baton step run <owner/name>#<번호> [--max-minutes N]`: `h:ship-wait`에 들어가거나 판단이 필요할 때까지 진행합니다. 판단이 필요하면 `h:human` 대신 handoff 폴더에 `decision-<n>.json`을 남기고 멈춥니다(종료 코드: `0` ship-wait, `10` 판단 필요, `11` 시간 초과, `2` 오류).
+- `baton step run <owner/name>#<번호> [--max-minutes N]`: `h:ship-wait`에 들어가거나 판단이 필요할 때까지 진행합니다. 판단이 필요하면 `h:human` 대신 이슈 상태 폴더(`~/.local/state/baton/issues/<프로젝트>/<번호>/`)에 `decision-<n>.json`을 남기고 멈춥니다(종료 코드: `0` ship-wait, `10` 판단 필요, `11` 시간 초과, `2` 오류).
 - `baton step decide <owner/name>#<번호> <선택> [--note TEXT | --note-file PATH]`: 열린 판단 요청에 대해 `send-back`, `retry-checks`, `dismiss-review`, `restart-worker`, `ask-human` 중 하나를 실행하고 `decision-<n>.json`과 이력에 기록합니다(티켓당 판단 상한 3회, 초과 시 `h:human` 전환).
 - `baton step status <owner/name>#<번호>`: 현재 단계·라벨, PR 번호·HEAD 앞 8자, 최근 이력 2개, 열린 판단 요청, 판단 수/상한을 5줄 이내로 출력합니다.
 

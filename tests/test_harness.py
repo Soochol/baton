@@ -537,7 +537,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                 '[verify]\nlocal = ["python3 -m unittest"]\n[workspace]\nworktrees = "../wt"\n',
                 encoding="utf-8",
             )
-            handoffs = root / "handoffs"
+            state_root = root / "state_root"
             worktree_dir = root / "wt" / "issue-9"
             sha1 = "1111222233334444555566667777888899990001"
             sha2 = "1111222233334444555566667777888899990002"
@@ -587,14 +587,14 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                 ],
             }
 
-            lead_dir = handoffs / "baton-sandbox"
+            lead_dir = state_root / "baton-sandbox"
             lead_dir.mkdir(parents=True, exist_ok=True)
 
-            def get_handoff_dir() -> Path:
-                for p in lead_dir.iterdir():
-                    if p.is_dir() and p.name.endswith("-issue-9"):
-                        return p
-                raise AssertionError("handoff dir not created")
+            def get_issue_dir() -> Path:
+                issue_dir = lead_dir / "9"
+                if not issue_dir.is_dir():
+                    raise AssertionError("issue dir not created")
+                return issue_dir
 
             def find_term(target: str) -> dict[str, object] | None:
                 for t in state["terminals"]:  # type: ignore[attr-defined]
@@ -779,7 +779,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                             if t["turn"] == 0:
                                 t["turn"] = 1
                                 t["status"] = {"app": "agy", "state": "done"}
-                                (get_handoff_dir() / "impl.json").write_text(
+                                (get_issue_dir() / "impl.json").write_text(
                                     json.dumps({"head": sha1, "title": "리드 push PR", "summary": "초기 구현"}),
                                     encoding="utf-8",
                                 )
@@ -790,7 +790,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                                 # Re-submit with the EXACT SAME sha1 to verify re-run on same HEAD!
                                 t["turn"] = 2
                                 t["status"] = {"app": "agy", "state": "done"}
-                                (get_handoff_dir() / "impl.json").write_text(
+                                (get_issue_dir() / "impl.json").write_text(
                                     json.dumps({"head": sha1, "title": "리드 push PR", "summary": "환경 재시도"}),
                                     encoding="utf-8",
                                 )
@@ -801,7 +801,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                                 t["turn"] = 3
                                 t["status"] = {"app": "agy", "state": "done"}
                                 state["head"] = sha2
-                                (get_handoff_dir() / "impl.json").write_text(
+                                (get_issue_dir() / "impl.json").write_text(
                                     json.dumps({"head": sha2, "title": "리드 push PR", "summary": "리뷰 반영"}),
                                     encoding="utf-8",
                                 )
@@ -818,12 +818,12 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                             t["status"] = {"app": "agy", "state": "done"}
                             state["review_round"] = int(state["review_round"]) + 1  # type: ignore[arg-type]
                             if state["review_round"] == 1:
-                                (get_handoff_dir() / "review.1.json").write_text(
+                                (get_issue_dir() / "review.1.json").write_text(
                                     json.dumps({"findings": [{"severity": "high", "file": "a.py", "summary": "fix bug"}]}),
                                     encoding="utf-8",
                                 )
                             else:
-                                (get_handoff_dir() / "review.2.json").write_text(
+                                (get_issue_dir() / "review.2.json").write_text(
                                     json.dumps(
                                         {"findings": [{"severity": "medium", "file": "b.py", "summary": "cleanup"}]}
                                     ),
@@ -864,7 +864,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                 lead = TicketLead(
                     "vally/baton-sandbox#9",
                     repo_path=repo,
-                    handoffs_root=handoffs,
+                    issues_root=state_root,
                     gh=GitHubClient(runner=runner),
                     git=GitClient(runner=runner),
                     hc=HcClient(runner=runner),
@@ -894,7 +894,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                 # Same-HEAD re-verification ran 3 times total (fail sha1 -> re-verify sha1 pass -> verify sha2 pass)
                 self.assertEqual(state["verify_attempts"], 3)
                 # 1st review file has stamped head=sha1 -> ignored if runtime lost on sha2!
-                r1 = _parse_review_artifact(lead.handoff_dir / "review.1.json", require_head=True)
+                r1 = _parse_review_artifact(lead.issue_dir / "review.1.json", require_head=True)
                 self.assertIsNotNone(r1)
                 assert r1 is not None
                 self.assertEqual(r1.head, sha1)
@@ -1001,7 +1001,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
             lead = TicketLead(
                 "vally/baton-sandbox#11",
                 repo_path=repo,
-                handoffs_root=root / "handoffs",
+                issues_root=root / "state_root",
                 gh=GitHubClient(runner=runner),
                 git=GitClient(runner=runner),
                 hc=HcClient(runner=runner),
@@ -1120,7 +1120,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
             lead = TicketLead(
                 "vally/baton-sandbox#12",
                 repo_path=repo,
-                handoffs_root=root / "handoffs",
+                issues_root=root / "state_root",
                 gh=GitHubClient(runner=runner),
                 git=GitClient(runner=runner),
                 hc=HcClient(runner=runner),
@@ -1226,7 +1226,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                     }
                 ],
             }
-            handoffs = root / "handoffs"
+            state_root = root / "state_root"
 
             def find_term(target: str) -> dict[str, object] | None:
                 for t in state["terminals"]:  # type: ignore[attr-defined]
@@ -1373,8 +1373,8 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                             t["status"] = {"app": "agy", "state": "done"}
                             new_sha = sha_merge if state["ship_wait_round"] == 1 else sha_merge_2
                             state["head"] = new_sha
-                            for p in (handoffs / "baton-sandbox").iterdir():
-                                if p.is_dir() and p.name.endswith("-issue-15"):
+                            for p in [state_root / "baton-sandbox" / "15"]:
+                                if p.is_dir():
                                     (p / "impl.json").write_text(
                                         json.dumps({"head": new_sha, "title": "충돌 자동 해결", "summary": "merge main"}),
                                         encoding="utf-8",
@@ -1416,7 +1416,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                 lead = TicketLead(
                     "vally/baton-sandbox#15",
                     repo_path=repo,
-                    handoffs_root=handoffs,
+                    issues_root=state_root,
                     gh=GitHubClient(runner=runner),
                     git=GitClient(runner=runner),
                     hc=HcClient(runner=runner),
@@ -1560,7 +1560,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
             lead = TicketLead(
                 "vally/baton-sandbox#16",
                 repo_path=repo,
-                handoffs_root=root / "handoffs",
+                issues_root=root / "state_root",
                 gh=GitHubClient(runner=runner),
                 git=GitClient(runner=runner),
                 hc=HcClient(runner=runner),
@@ -1572,7 +1572,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
             rt["pre_update_head"] = sha_old
             rt["base_updates"] = 1
             lead._save_runtime(rt)
-            (lead.handoff_dir / "verify.1.json").write_text(
+            (lead.issue_dir / "verify.1.json").write_text(
                 json.dumps({"head": sha_extra, "passed": True}),
                 encoding="utf-8",
             )
@@ -1702,7 +1702,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
             lead = TicketLead(
                 "vally/baton-sandbox#19",
                 repo_path=repo,
-                handoffs_root=root / "handoffs",
+                issues_root=root / "state_root",
                 gh=GitHubClient(runner=runner),
                 git=GitClient(runner=runner),
                 hc=HcClient(runner=runner),
@@ -1715,7 +1715,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
             lead._save_runtime(rt)
 
             # 1st verify failure during update_base -> increments base_updates to 1 and bounces verify_failed
-            (lead.handoff_dir / "verify.1.json").write_text(
+            (lead.issue_dir / "verify.1.json").write_text(
                 json.dumps({"head": sha1, "passed": False, "failed_command": "pytest"}),
                 encoding="utf-8",
             )
@@ -1726,7 +1726,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
             # 2nd verify failure during update_base -> escalates to h:human!
             state["labels"] = ["h:verify"]
             state["head"] = sha2
-            (lead.handoff_dir / "verify.2.json").write_text(
+            (lead.issue_dir / "verify.2.json").write_text(
                 json.dumps({"head": sha2, "passed": False, "failed_command": "pytest"}),
                 encoding="utf-8",
             )
@@ -1846,7 +1846,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
             lead = TicketLead(
                 "vally/baton-sandbox#17",
                 repo_path=repo,
-                handoffs_root=root / "handoffs",
+                issues_root=root / "state_root",
                 gh=GitHubClient(runner=runner_l1),
                 git=GitClient(runner=runner_l1),
                 hc=HcClient(runner=runner_l1),
@@ -1935,7 +1935,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                 lead_no_space = TicketLead(
                     "vally/baton-sandbox#18",
                     repo_path=repo,
-                    handoffs_root=root / "handoffs-a",
+                    issues_root=root / "state_root-a",
                     gh=GitHubClient(runner=runner),
                     git=GitClient(runner=runner),
                     hc=HcClient(runner=runner),
@@ -1952,7 +1952,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                 lead_warn = TicketLead(
                     "vally/baton-sandbox#18",
                     repo_path=repo,
-                    handoffs_root=root / "handoffs-b",
+                    issues_root=root / "state_root-b",
                     gh=GitHubClient(runner=runner),
                     git=GitClient(runner=runner),
                     hc=HcClient(runner=runner),
@@ -2068,7 +2068,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
             lead = TicketLead(
                 "vally/baton-sandbox#3",
                 repo_path=repo,
-                handoffs_root=root / "handoffs",
+                issues_root=root / "state_root",
                 gh=GitHubClient(runner=runner),
                 git=GitClient(runner=runner),
                 hc=HcClient(runner=runner),
@@ -2192,7 +2192,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
             lead = TicketLead(
                 "vally/baton-sandbox#4",
                 repo_path=repo,
-                handoffs_root=root / "handoffs",
+                issues_root=root / "state_root",
                 gh=GitHubClient(runner=runner),
                 git=GitClient(runner=runner),
                 hc=HcClient(runner=runner),
@@ -2213,7 +2213,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
             # 3. Verify-2 New Issue #2: during 2nd review on sha2 with runtime.json lost, old review.1.json (head=sha1) is ignored!
             state["labels"] = ["h:review"]
             state["head"] = sha2
-            (lead.handoff_dir / "review.1.json").write_text(
+            (lead.issue_dir / "review.1.json").write_text(
                 json.dumps({"head": sha1, "findings": []}), encoding="utf-8"
             )
             lead.runtime_path.unlink(missing_ok=True)
@@ -2270,7 +2270,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
             out = io.StringIO()
             rows = collect_status(
                 projects_path=projects,
-                handoffs_root=root / "handoffs",
+                issues_root=root / "state_root",
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=out,
@@ -2384,7 +2384,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
             lead = TicketLead(
                 "vally/baton-sandbox#22",
                 repo_path=repo,
-                handoffs_root=root / "handoffs",
+                issues_root=root / "state_root",
                 gh=GitHubClient(runner=runner),
                 git=GitClient(runner=runner),
                 hc=HcClient(runner=runner),
@@ -2397,7 +2397,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
             rt["pre_update_head"] = sha_prev
             rt["base_updates"] = 1
             lead._save_runtime(rt)
-            (lead.handoff_dir / "verify.1.json").write_text(
+            (lead.issue_dir / "verify.1.json").write_text(
                 json.dumps({"head": sha_new, "passed": True}),
                 encoding="utf-8",
             )
@@ -2534,7 +2534,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                 lead = TicketLead(
                     "vally/baton-sandbox#23",
                     repo_path=repo,
-                    handoffs_root=root / "handoffs",
+                    issues_root=root / "state_root",
                     gh=GitHubClient(runner=runner),
                     git=GitClient(runner=runner),
                     hc=HcClient(runner=runner),
@@ -2672,7 +2672,7 @@ worktrees = "../wt"
             lead = TicketLead(
                 "vally/baton-sandbox#30",
                 repo_path=repo,
-                handoffs_root=root / "handoffs",
+                issues_root=root / "state_root",
                 gh=GitHubClient(runner=runner),
                 git=GitClient(runner=runner),
                 hc=HcClient(runner=runner),
@@ -2683,7 +2683,7 @@ worktrees = "../wt"
             action, _, _, _ = lead.step()
             self.assertEqual(action, RunVerify(head=sha1))
             self.assertEqual(ran_cmds, ["echo always", "pytest backend"])
-            v1 = json.loads((lead.handoff_dir / "verify.1.json").read_text(encoding="utf-8"))
+            v1 = json.loads((lead.issue_dir / "verify.1.json").read_text(encoding="utf-8"))
             self.assertTrue(v1["passed"])
             self.assertEqual(v1["ran_commands"], ["echo always", "pytest backend"])
             self.assertEqual(v1["skipped_commands"], ["npm test"])
@@ -2697,14 +2697,14 @@ worktrees = "../wt"
                 encoding="utf-8",
             )
             lead.repo_cfg = load_repo_config(repo)
-            (lead.handoff_dir / "verify.1.json").unlink()
+            (lead.issue_dir / "verify.1.json").unlink()
             changed_state["files"] = ["docs/note.md"]
             ran_cmds.clear()
 
             action2, _, _, _ = lead.step()
             self.assertEqual(action2, RunVerify(head=sha1))
             self.assertEqual(ran_cmds, [])
-            v2 = json.loads((lead.handoff_dir / "verify.2.json").read_text(encoding="utf-8"))
+            v2 = json.loads((lead.issue_dir / "verify.2.json").read_text(encoding="utf-8"))
             self.assertTrue(v2["passed"])
             self.assertEqual(v2["ran_commands"], [])
             self.assertEqual(v2["skipped_commands"], ["pytest backend"])
@@ -2905,7 +2905,7 @@ worktrees = "../wt"
             lead = TicketLead(
                 "vally/baton-sandbox#31",
                 repo_path=repo,
-                handoffs_root=root / "handoffs",
+                issues_root=root / "state_root",
                 gh=GitHubClient(runner=runner),
                 git=GitClient(runner=runner),
                 hc=HcClient(runner=runner),
@@ -2926,7 +2926,7 @@ worktrees = "../wt"
             out = io.StringIO()
             rows = collect_status(
                 projects_path=projects,
-                handoffs_root=root / "handoffs",
+                issues_root=root / "state_root",
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=out,
@@ -2971,9 +2971,9 @@ worktrees = "../wt"
             ]
             a4, _, _, _ = lead.step()
             self.assertEqual(a4, CheckPRChecks(head=sha1))
-            c1 = json.loads((lead.handoff_dir / "checks.1.json").read_text(encoding="utf-8"))
+            c1 = json.loads((lead.issue_dir / "checks.1.json").read_text(encoding="utf-8"))
             self.assertEqual(c1, {"head": sha1, "passed": False, "failed": ["ci-ok", "lint"], "timed_out": False})
-            log_text = (lead.handoff_dir / "checks.1.log").read_text(encoding="utf-8")
+            log_text = (lead.issue_dir / "checks.1.log").read_text(encoding="utf-8")
             self.assertNotIn("line-80\n", log_text)
             self.assertIn("line-81", log_text)
             self.assertIn("line-200", log_text)
@@ -3005,7 +3005,7 @@ worktrees = "../wt"
             ]
             lead.step()  # RunVerify sha2
             lead.step()  # CheckPRChecks sha2 -> writes checks.2.json
-            c2 = json.loads((lead.handoff_dir / "checks.2.json").read_text(encoding="utf-8"))
+            c2 = json.loads((lead.issue_dir / "checks.2.json").read_text(encoding="utf-8"))
             self.assertTrue(c2["passed"])
             a8, _, _, _ = lead.step()
             self.assertEqual(a8, ChangeStage(next_stage="h:review"))
@@ -3121,7 +3121,7 @@ worktrees = "../wt"
             lead = TicketLead(
                 "vally/baton-sandbox#32",
                 repo_path=repo,
-                handoffs_root=root / "handoffs",
+                issues_root=root / "state_root",
                 gh=GitHubClient(runner=runner),
                 git=GitClient(runner=runner),
                 hc=HcClient(runner=runner),
@@ -3137,7 +3137,7 @@ worktrees = "../wt"
             self.assertIn("h:human", state["labels"])  # type: ignore[operator]
             self.assertIn("h:needs-you", state["labels"])  # type: ignore[operator]
             self.assertEqual(len(state["comments"]), 1)  # type: ignore[arg-type]
-            c1 = json.loads((lead.handoff_dir / "checks.1.json").read_text(encoding="utf-8"))
+            c1 = json.loads((lead.issue_dir / "checks.1.json").read_text(encoding="utf-8"))
             self.assertTrue(c1["timed_out"])
             self.assertFalse(c1["passed"])
 
@@ -3315,17 +3315,17 @@ worktrees = "../wt"
             lead = TicketLead(
                 "vally/baton-sandbox#41",
                 repo_path=repo,
-                handoffs_root=root / "handoffs",
+                issues_root=root / "state_root",
                 gh=GitHubClient(runner=runner),
                 git=GitClient(runner=runner),
                 hc=HcClient(runner=runner),
                 status_reporter=lambda s: True,
             )
             # Round 1 had verify.1.json (no .log) and checks.1.json passed (no .log), then bounced -> min_*_index = 2
-            (lead.handoff_dir / "verify.1.json").write_text(
+            (lead.issue_dir / "verify.1.json").write_text(
                 json.dumps({"head": sha1, "passed": True}), encoding="utf-8"
             )
-            (lead.handoff_dir / "checks.1.json").write_text(
+            (lead.issue_dir / "checks.1.json").write_text(
                 json.dumps({"head": sha1, "passed": True, "failed": [], "timed_out": False}),
                 encoding="utf-8",
             )
@@ -3336,17 +3336,17 @@ worktrees = "../wt"
 
             a1, _, _, _ = lead.step()  # RunVerify -> must write verify.2.json, NOT overwrite verify.1.json
             self.assertEqual(a1, RunVerify(head=sha2))
-            self.assertTrue((lead.handoff_dir / "verify.2.json").exists())
-            self.assertEqual(json.loads((lead.handoff_dir / "verify.1.json").read_text(encoding="utf-8"))["head"], sha1)
+            self.assertTrue((lead.issue_dir / "verify.2.json").exists())
+            self.assertEqual(json.loads((lead.issue_dir / "verify.1.json").read_text(encoding="utf-8"))["head"], sha1)
 
             a2, _, _, _ = lead.step()  # CheckPRChecks -> must write checks.2.json & checks.2.log, NOT overwrite checks.1.json
             self.assertEqual(a2, CheckPRChecks(head=sha2))
             self.assertEqual(
-                json.loads((lead.handoff_dir / "checks.1.json").read_text(encoding="utf-8")),
+                json.loads((lead.issue_dir / "checks.1.json").read_text(encoding="utf-8")),
                 {"head": sha1, "passed": True, "failed": [], "timed_out": False},
             )
-            self.assertTrue((lead.handoff_dir / "checks.2.json").exists())
-            self.assertTrue((lead.handoff_dir / "checks.2.log").exists())
+            self.assertTrue((lead.issue_dir / "checks.2.json").exists())
+            self.assertTrue((lead.issue_dir / "checks.2.log").exists())
 
             # Next step must bounce once (not repeat CheckPRChecks)
             a3, _, _, _ = lead.step()
@@ -3497,7 +3497,7 @@ worktrees = "../wt"
             lead = TicketLead(
                 "vally/baton-sandbox#42",
                 repo_path=repo,
-                handoffs_root=root / "handoffs",
+                issues_root=root / "state_root",
                 gh=GitHubClient(runner=runner),
                 git=GitClient(runner=runner),
                 hc=HcClient(runner=runner),
@@ -3512,7 +3512,7 @@ worktrees = "../wt"
             # 2) Implementer resolves conflict -> PR becomes MERGEABLE! First checks failure -> base_updates becomes 1
             state["head"] = sha1
             state["mergeable"] = "MERGEABLE"
-            (lead.handoff_dir / "impl.json").write_text(
+            (lead.issue_dir / "impl.json").write_text(
                 json.dumps({"head": sha1, "title": "merge base", "summary": "resolved"}),
                 encoding="utf-8",
             )
@@ -3530,7 +3530,7 @@ worktrees = "../wt"
 
             # 3) Next step in h:impl with PR MERGEABLE must NOT reset base_updates!
             state["head"] = sha2
-            (lead.handoff_dir / "impl.json").write_text(
+            (lead.issue_dir / "impl.json").write_text(
                 json.dumps({"head": sha2, "title": "fix checks", "summary": "attempt 2"}),
                 encoding="utf-8",
             )
@@ -3663,7 +3663,7 @@ worktrees = "../wt"
             lead = TicketLead(
                 "vally/baton-sandbox#43",
                 repo_path=repo,
-                handoffs_root=root / "handoffs",
+                issues_root=root / "state_root",
                 gh=GitHubClient(runner=runner),
                 git=GitClient(runner=runner),
                 hc=HcClient(runner=runner),
@@ -3686,7 +3686,7 @@ worktrees = "../wt"
             now_val[0] = 2000.0
             act_next, _, _, _ = lead.step()
             self.assertEqual(act_next, ChangeStage(next_stage="h:review"))
-            c1 = json.loads((lead.handoff_dir / "checks.1.json").read_text(encoding="utf-8"))
+            c1 = json.loads((lead.issue_dir / "checks.1.json").read_text(encoding="utf-8"))
             self.assertTrue(c1["passed"])
             self.assertFalse(c1["timed_out"])
 
@@ -3816,7 +3816,7 @@ worktrees = "../wt"
             lead = TicketLead(
                 "vally/baton-sandbox#45",
                 repo_path=repo,
-                handoffs_root=root / "handoffs",
+                issues_root=root / "state_root",
                 gh=GitHubClient(runner=runner),
                 git=GitClient(runner=runner),
                 hc=HcClient(runner=runner),
@@ -3898,13 +3898,13 @@ worktrees = "../wt"
             ]
             act_fail, _, _, _ = lead.step()
             self.assertEqual(act_fail, CheckPRChecks(head=sha1))
-            c1 = json.loads((lead.handoff_dir / "checks.1.json").read_text(encoding="utf-8"))
+            c1 = json.loads((lead.issue_dir / "checks.1.json").read_text(encoding="utf-8"))
             self.assertEqual(c1["failed"], ["test", "ci-ok"])
             # ci-ok is required while test is non-required -> only test's latest job (202) is fetched
             self.assertEqual(fetched_jobs, ["202"])
 
             # 3) Newer SUCCESS appears BEFORE older FAILURE in rollup array -> must pass!
-            (lead.handoff_dir / "checks.1.json").unlink()
+            (lead.issue_dir / "checks.1.json").unlink()
             state["rollup"] = [
                 {
                     "__typename": "CheckRun",
@@ -3933,7 +3933,7 @@ worktrees = "../wt"
                 },
             ]
             lead.step()  # CheckPRChecks -> passes checks.2.json
-            c2 = json.loads((lead.handoff_dir / "checks.2.json").read_text(encoding="utf-8"))
+            c2 = json.loads((lead.issue_dir / "checks.2.json").read_text(encoding="utf-8"))
             self.assertTrue(c2["passed"])
             pr_checks = GitHubClient(runner=runner).get_pr_checks("vally/baton-sandbox", 45)
             assert pr_checks is not None
@@ -4059,7 +4059,7 @@ worktrees = "../wt"
             lead = TicketLead(
                 "vally/baton-sandbox#46",
                 repo_path=repo,
-                handoffs_root=root / "handoffs",
+                issues_root=root / "state_root",
                 gh=GitHubClient(runner=runner),
                 git=GitClient(runner=runner),
                 hc=HcClient(runner=runner),
@@ -4068,7 +4068,7 @@ worktrees = "../wt"
             lead.step()  # RunVerify
             act, _, _, _ = lead.step()
             self.assertEqual(act, CheckPRChecks(head=sha1))
-            c1 = json.loads((lead.handoff_dir / "checks.1.json").read_text(encoding="utf-8"))
+            c1 = json.loads((lead.issue_dir / "checks.1.json").read_text(encoding="utf-8"))
             self.assertFalse(c1["passed"])
             self.assertEqual(c1["failed"], ["ci-ok"])
 
@@ -4080,9 +4080,9 @@ worktrees = "../wt"
             (repo / "baton.toml").write_text('[verify]\nlocal = []\n[workspace]\nworktrees = "../wt"\n', encoding="utf-8")
             projects = root / "projects.toml"
             projects.write_text(f'[[project]]\npath = "{repo}"\n', encoding="utf-8")
-            handoffs = root / "handoffs"
+            state_root = root / "state_root"
             for num in (51, 52):
-                hdir = handoffs / "baton-sandbox" / f"2026-12-13-issue-{num}"
+                hdir = state_root / "baton-sandbox" / str(num)
                 hdir.mkdir(parents=True)
                 (hdir / "runtime.json").write_text(
                     json.dumps({"stage": "h:verify", "stage_started_at": 900.0, "waiting_checks": True}),
@@ -4140,7 +4140,7 @@ worktrees = "../wt"
 
             rows = collect_status(
                 projects_path=projects,
-                handoffs_root=handoffs,
+                issues_root=state_root,
                 gh=GitHubClient(runner=runner),
                 hc=HcClient(runner=runner),
                 out=io.StringIO(),
@@ -4154,7 +4154,7 @@ worktrees = "../wt"
             lead = TicketLead(
                 "vally/baton-sandbox#51",
                 repo_path=repo,
-                handoffs_root=handoffs,
+                issues_root=state_root,
                 gh=GitHubClient(runner=runner),
                 git=GitClient(runner=runner),
                 hc=HcClient(runner=runner),
@@ -4333,7 +4333,7 @@ worktrees = "../wt"
             lead = TicketLead(
                 "vally/baton-sandbox#55",
                 repo_path=repo,
-                handoffs_root=root / "handoffs",
+                issues_root=root / "state_root",
                 gh=GitHubClient(runner=runner),
                 git=GitClient(runner=runner),
                 hc=HcClient(runner=runner),
@@ -4347,7 +4347,7 @@ worktrees = "../wt"
             self.assertEqual(rt["history"][-1]["result"], "검증 #1 실패 (pytest -q)")
 
             # 2) Local verify pass -> "검증 #2 통과 (1개 실행, 0개 건너뜀)"
-            (lead.handoff_dir / "verify.1.json").unlink()
+            (lead.issue_dir / "verify.1.json").unlink()
             rt["min_verify_index"] = 2
             lead._save_runtime(rt)
             state["verify_exit"] = 0
@@ -4374,7 +4374,7 @@ worktrees = "../wt"
             ]
             lead.step()
             self.assertEqual(fetched_jobs, ["1001"])
-            log1 = (lead.handoff_dir / "checks.1.log").read_text(encoding="utf-8")
+            log1 = (lead.issue_dir / "checks.1.log").read_text(encoding="utf-8")
             self.assertIn("실패한 검사:\n- test (FAILURE):", log1)
             self.assertIn("- ci-ok (FAILURE):", log1)
             self.assertIn("# test\n## Checkout\nSyncing repository\n## Run python3 tools/ci_gate.py\n", log1)
@@ -4395,7 +4395,7 @@ worktrees = "../wt"
 
             # 4) Only required `ci-ok` fails -> fetches `ci-ok` log
             fetched_jobs.clear()
-            (lead.handoff_dir / "checks.1.json").unlink()
+            (lead.issue_dir / "checks.1.json").unlink()
             rt = lead._load_runtime("h:verify")
             rt["min_checks_index"] = 2
             lead._save_runtime(rt)
@@ -4410,12 +4410,12 @@ worktrees = "../wt"
             ]
             lead.step()
             self.assertEqual(fetched_jobs, ["1002"])
-            log2 = (lead.handoff_dir / "checks.2.log").read_text(encoding="utf-8")
+            log2 = (lead.issue_dir / "checks.2.log").read_text(encoding="utf-8")
             self.assertIn("# ci-ok\n## Check\n오류: ci-ok failed\n", log2)
 
             # 5) 3 long non-required jobs -> each <=120 lines, total <=300 lines, header & tails kept
             fetched_jobs.clear()
-            (lead.handoff_dir / "checks.2.json").unlink()
+            (lead.issue_dir / "checks.2.json").unlink()
             rt = lead._load_runtime("h:verify")
             rt["min_checks_index"] = 3
             lead._save_runtime(rt)
@@ -4451,7 +4451,7 @@ worktrees = "../wt"
             ]
             lead.step()
             self.assertEqual(fetched_jobs, ["2001", "2002", "2003"])
-            log3 = (lead.handoff_dir / "checks.3.log").read_text(encoding="utf-8")
+            log3 = (lead.issue_dir / "checks.3.log").read_text(encoding="utf-8")
             log3_lines = log3.splitlines()
             self.assertLessEqual(len(log3_lines), 300)
             self.assertIn("실패한 검사:", log3)
@@ -4464,7 +4464,7 @@ worktrees = "../wt"
             self.assertNotIn("unit-line-1\n", log3)
 
             # 6) Timeout -> "GitHub 검사 #4 시간 초과"
-            (lead.handoff_dir / "checks.3.json").unlink()
+            (lead.issue_dir / "checks.3.json").unlink()
             rt = lead._load_runtime("h:verify")
             rt["min_checks_index"] = 4
             lead._save_runtime(rt)
@@ -4831,7 +4831,7 @@ worktrees = "../wt"
             lead = TicketLead(
                 "vally/baton-sandbox#60",
                 repo_path=repo,
-                handoffs_root=root / "handoffs",
+                issues_root=root / "state_root",
                 gh=GitHubClient(runner=runner),
                 git=GitClient(runner=runner),
                 hc=HcClient(runner=runner),
@@ -4839,7 +4839,7 @@ worktrees = "../wt"
                 sleep_fn=lambda _: None,
                 status_reporter=lambda _: True,
             )
-            rt_dir = lead.handoff_dir
+            rt_dir = lead.issue_dir
             lead.runtime_path.write_text(
                 json.dumps({"stage": "h:verify", "stage_started_at": 1000.0}),
                 encoding="utf-8",

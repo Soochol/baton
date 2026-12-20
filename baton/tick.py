@@ -4,7 +4,6 @@ import contextlib
 import errno
 import fcntl
 import json
-import os
 import re
 import shlex
 import shutil
@@ -17,7 +16,6 @@ from typing import Any, Callable, Iterator, Mapping, Sequence, TextIO
 
 from baton.config import (
     BATON_ROOT,
-    DEFAULT_HANDOFFS_DIR,
     ConfigError,
     MATT_MODE,
     PLAIN_MODE,
@@ -26,6 +24,7 @@ from baton.config import (
     MergeConfig,
     ProjectEntry,
     RepoConfig,
+    baton_state_dir,
     lead_for_labels,
     load_effective_repo_config,
     load_projects,
@@ -34,7 +33,7 @@ from baton.flow import ACTIVE_STAGES, STAGE_LABELS, current_stage
 from baton.github import ExternalCommandError, GitHubClient, Issue, parse_iso_utc
 from baton.hc import HcClient, TerminalInfo, format_lead_tab_name, sanitize_terminal_name
 from baton.issue import lint_issue
-from baton.lead import _load_json, cleanup_ticket_terminals, find_or_create_handoff_dir
+from baton.lead import _load_json, cleanup_ticket_terminals, ensure_issue_dir, issue_dir_path
 from baton.notes import HUMAN_NOTES_MARKER, NOTES_LABEL, NOTES_MISSING_MARKER
 from baton.statusboard import redact_secrets
 
@@ -69,9 +68,7 @@ class TickDecision:
 
 
 def default_tick_lock_path() -> Path:
-    xdg_state = os.environ.get("XDG_STATE_HOME", "").strip()
-    base = Path(xdg_state).expanduser() if xdg_state else (Path.home() / ".local" / "state")
-    return base / "baton" / "tick.lock"
+    return baton_state_dir() / "tick.lock"
 
 
 @contextlib.contextmanager
@@ -257,29 +254,23 @@ def _poteto_state_path(
     project_name: str,
     issue_number: int,
     *,
-    handoffs_root: Path | None = None,
+    issues_root: Path | None = None,
     create: bool = False,
 ) -> Path | None:
     if create:
-        handoff_dir = find_or_create_handoff_dir(project_name, issue_number, handoffs_root=handoffs_root)
-        return handoff_dir / "poteto-state.json"
-    root = (handoffs_root or DEFAULT_HANDOFFS_DIR) / project_name
-    if not root.exists():
-        return None
-    suffix = f"-issue-{issue_number}"
-    for child in sorted(root.iterdir()):
-        if child.is_dir() and child.name != "_done" and child.name.endswith(suffix):
-            return child / "poteto-state.json"
-    return None
+        issue_dir = ensure_issue_dir(project_name, issue_number, issues_root=issues_root)
+        return issue_dir / "poteto-state.json"
+    issue_dir = issue_dir_path(project_name, issue_number, issues_root=issues_root)
+    return issue_dir / "poteto-state.json" if issue_dir.is_dir() else None
 
 
 def _load_poteto_state(
     project_name: str,
     issue_number: int,
     *,
-    handoffs_root: Path | None = None,
+    issues_root: Path | None = None,
 ) -> dict[str, object]:
-    path = _poteto_state_path(project_name, issue_number, handoffs_root=handoffs_root, create=False)
+    path = _poteto_state_path(project_name, issue_number, issues_root=issues_root, create=False)
     if path is None:
         return {}
     return _load_json(path) or {}
@@ -290,9 +281,9 @@ def _set_poteto_human_blocked(
     issue_number: int,
     blocked: bool,
     *,
-    handoffs_root: Path | None = None,
+    issues_root: Path | None = None,
 ) -> None:
-    path = _poteto_state_path(project_name, issue_number, handoffs_root=handoffs_root, create=blocked)
+    path = _poteto_state_path(project_name, issue_number, issues_root=issues_root, create=blocked)
     if path is None:
         return
     if not blocked and not path.exists():
@@ -342,10 +333,10 @@ def _record_poteto_human_resumed(
     issue_number: int,
     latest_unlabeled_at: str | None,
     *,
-    handoffs_root: Path | None = None,
+    issues_root: Path | None = None,
 ) -> None:
     create = latest_unlabeled_at is not None
-    path = _poteto_state_path(project_name, issue_number, handoffs_root=handoffs_root, create=create)
+    path = _poteto_state_path(project_name, issue_number, issues_root=issues_root, create=create)
     if path is None or (not create and not path.exists()):
         return
     existed = path.exists()
@@ -497,14 +488,14 @@ def _launch_poteto_session(
     space: LeadSpace | None,
     hc: HcClient,
     err: TextIO,
-    handoffs_root: Path | None = None,
+    issues_root: Path | None = None,
     tab_rename_sleep_fn: Callable[[float], None] | None = None,
     resume: bool = False,
 ) -> str:
     ticket_id = f"{repo_slug}#{issue.number}"
-    handoff_dir = find_or_create_handoff_dir(repo_path.name, issue.number, handoffs_root=handoffs_root)
+    issue_dir = ensure_issue_dir(repo_path.name, issue.number, issues_root=issues_root)
     prompt_text = build_poteto_prompt(repo_slug=repo_slug, issue=issue, repo_cfg=repo_cfg, resume=resume, mode=lead.mode, agent=lead.agent)
-    prompt_path = handoff_dir / "poteto-prompt.md"
+    prompt_path = issue_dir / "poteto-prompt.md"
     prompt_path.write_text(prompt_text, encoding="utf-8")
 
     term_name = sanitize_terminal_name(repo_path.name, f"-{issue.number}")
@@ -594,7 +585,7 @@ def run_tick(
     projects_path: Path | None = None,
     projects_override: Sequence[ProjectEntry] | None = None,
     repo_configs_override: Mapping[Path, RepoConfig] | None = None,
-    handoffs_root: Path | None = None,
+    issues_root: Path | None = None,
     lock_path: Path | None = None,
     gh: GitHubClient | None = None,
     hc: HcClient | None = None,
@@ -613,7 +604,7 @@ def run_tick(
             projects_path=projects_path,
             projects_override=projects_override,
             repo_configs_override=repo_configs_override,
-            handoffs_root=handoffs_root,
+            issues_root=issues_root,
             gh=gh,
             hc=hc,
             out=out_stream,
@@ -628,7 +619,7 @@ def _run_tick_locked(
     projects_path: Path | None = None,
     projects_override: Sequence[ProjectEntry] | None = None,
     repo_configs_override: Mapping[Path, RepoConfig] | None = None,
-    handoffs_root: Path | None = None,
+    issues_root: Path | None = None,
     gh: GitHubClient | None = None,
     hc: HcClient | None = None,
     out: TextIO | None = None,
@@ -727,7 +718,7 @@ def _run_tick_locked(
                     cleanup_ticket_terminals(hc, ticket_id, skip_terminal=None)
                     if has_impl_label:
                         gh.edit_issue_labels(repo_slug, issue_num, remove=["h:impl"])
-                    _set_poteto_human_blocked(repo_path.name, issue_num, False, handoffs_root=handoffs_root)
+                    _set_poteto_human_blocked(repo_path.name, issue_num, False, issues_root=issues_root)
                     _flag_missing_human_notes(gh, repo_slug, issue_num, err)
                     live_tickets.discard(ticket_id)
                     live_lead_details.pop(ticket_id, None)
@@ -756,7 +747,7 @@ def _run_tick_locked(
                                 repo_path.name,
                                 issue.number,
                                 True,
-                                handoffs_root=handoffs_root,
+                                issues_root=issues_root,
                             )
                         decisions.append(
                             TickDecision(ticket_id, "skip", "h:human 대기 중", repo_path, issue.number, stage)
@@ -766,7 +757,7 @@ def _run_tick_locked(
                     poteto_state = _load_poteto_state(
                         repo_path.name,
                         issue.number,
-                        handoffs_root=handoffs_root,
+                        issues_root=issues_root,
                     )
                     latest_unlabeled_at = _safe_latest_human_unlabeled_at(
                         gh,
@@ -797,7 +788,7 @@ def _run_tick_locked(
                                     repo_path.name,
                                     issue.number,
                                     latest_unlabeled_at,
-                                    handoffs_root=handoffs_root,
+                                    issues_root=issues_root,
                                 )
                                 if "h:needs-you" in issue.labels:
                                     gh.edit_issue_labels(repo_slug, issue.number, remove=["h:needs-you"])
@@ -863,7 +854,7 @@ def _run_tick_locked(
                                 space=lead_space,
                                 hc=hc,
                                 err=err,
-                                handoffs_root=handoffs_root,
+                                issues_root=issues_root,
                                 tab_rename_sleep_fn=tab_rename_sleep_fn,
                                 resume=True,
                             )
@@ -871,7 +862,7 @@ def _run_tick_locked(
                                 repo_path.name,
                                 issue.number,
                                 latest_unlabeled_at,
-                                handoffs_root=handoffs_root,
+                                issues_root=issues_root,
                             )
                             if "h:needs-you" in issue.labels:
                                 gh.edit_issue_labels(repo_slug, issue.number, remove=["h:needs-you"])
@@ -984,7 +975,7 @@ def _run_tick_locked(
                         space=lead_space,
                         hc=hc,
                         err=err,
-                        handoffs_root=handoffs_root,
+                        issues_root=issues_root,
                         tab_rename_sleep_fn=tab_rename_sleep_fn,
                     )
                     try:
@@ -1010,7 +1001,7 @@ def _run_tick_locked(
                         repo_path.name,
                         issue.number,
                         latest_unlabeled_at,
-                        handoffs_root=handoffs_root,
+                        issues_root=issues_root,
                     )
                     decisions.append(
                         TickDecision(
@@ -1148,15 +1139,8 @@ def _run_tick_locked(
     return decisions
 
 
-def _find_runtime(project_name: str, issue_number: int, handoffs_root: Path | None = None) -> dict[str, object] | None:
-    root = (handoffs_root or DEFAULT_HANDOFFS_DIR) / project_name
-    if not root.exists():
-        return None
-    suffix = f"-issue-{issue_number}"
-    for child in sorted(root.iterdir()):
-        if child.is_dir() and child.name != "_done" and child.name.endswith(suffix):
-            return _load_json(child / "runtime.json")
-    return None
+def _find_runtime(project_name: str, issue_number: int, issues_root: Path | None = None) -> dict[str, object] | None:
+    return _load_json(issue_dir_path(project_name, issue_number, issues_root=issues_root) / "runtime.json")
 
 
 def _format_elapsed(issue: Issue, runtime: dict[str, object] | None, now_ts: float) -> str:
@@ -1184,7 +1168,7 @@ def _format_elapsed(issue: Issue, runtime: dict[str, object] | None, now_ts: flo
 def collect_status(
     *,
     projects_path: Path | None = None,
-    handoffs_root: Path | None = None,
+    issues_root: Path | None = None,
     gh: GitHubClient | None = None,
     hc: HcClient | None = None,
     out: TextIO = sys.stdout,
@@ -1227,7 +1211,7 @@ def collect_status(
             if stage is None and "h:human" not in issue.labels:
                 continue
             ticket_id = f"{repo_slug}#{issue.number}"
-            runtime = _find_runtime(entry.path.name, issue.number, handoffs_root=handoffs_root)
+            runtime = _find_runtime(entry.path.name, issue.number, issues_root=issues_root)
             term_info = lead_details.get(ticket_id)
             raw_lead_status = (term_info.status or term_info.state) if term_info is not None else "-"
             is_poteto = (
