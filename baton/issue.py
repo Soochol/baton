@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Sequence
 
-from baton.config import ConfigError, LeadConfig, lead_for_labels, lead_label, load_repo_config
+from baton.config import FLOW_LABEL_MODES, PLAIN_MODE, ConfigError, LeadConfig, lead_for_labels, lead_label, load_repo_config
 from baton.github import ExternalCommandError, GitHubClient, IssueRef
 
 VALID_KINDS = ("bug", "feature", "chore")
@@ -288,6 +288,8 @@ def create_issue_from_file(
     if not hold and not direct and result.issue.origin is not None:
         held_reason = chained_followup_reason(gh, repo_slug, result.issue.origin)
         hold = bool(held_reason)
+    if result.issue.origin is not None and not any(value in FLOW_LABEL_MODES for value in lead):
+        lead = (*lead, PLAIN_MODE)
     labels = ["h:direct"] if direct else ["h:followup" if hold else "h:ready", *(lead_label(value) for value in lead)]
     try:
         lead_for_labels(LeadConfig(), labels)

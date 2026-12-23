@@ -181,7 +181,7 @@ class IssueTest(unittest.TestCase):
         self.assertEqual(res.issue.origin, 40)  # type: ignore[union-attr]
         self.assertFalse(lint_issue(VALID_FEATURE + "\n## 출처\n- #40\n- #41\n").ok)
 
-    def _create_from(self, origin_body: str | None, ancestors: dict[int, str] | None = None) -> tuple[list[list[str]], object]:
+    def _create_from(self, origin_body: str | None, ancestors: dict[int, str] | None = None, lead: tuple[str, ...] = ()) -> tuple[list[list[str]], object]:
         calls: list[list[str]] = []
         bodies = {40: origin_body, **(ancestors or {})}
 
@@ -200,7 +200,7 @@ class IssueTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             draft = Path(tmp) / "draft.md"
             draft.write_text(VALID_FEATURE, encoding="utf-8")
-            ref, lint = create_issue_from_file(GitHubClient(runner=fake_runner), "vally/baton-sandbox", draft, origin=40)
+            ref, lint = create_issue_from_file(GitHubClient(runner=fake_runner), "vally/baton-sandbox", draft, origin=40, lead=lead)
         self.assertTrue(lint.ok, lint.errors)
         created = [c for c in calls if c[:3] == ["gh", "issue", "create"]]
         self.assertEqual(len(created), 1)
@@ -211,6 +211,16 @@ class IssueTest(unittest.TestCase):
         created, ref = self._create_from(VALID_FEATURE)
         self.assertIn("h:ready", created[0])
         self.assertEqual(ref.held_reason, "")  # type: ignore[attr-defined]
+
+    def test_followup_runs_plain_unless_a_flow_is_given(self) -> None:
+        self.assertIn("lead:plain", self._create_from(VALID_FEATURE)[0][0])
+        self.assertIn("lead:plain", self._create_from(None)[0][0])
+        with_agent = self._create_from(VALID_FEATURE, lead=("agy",))[0][0]
+        self.assertIn("lead:agy", with_agent)
+        self.assertIn("lead:plain", with_agent)
+        with_flow = self._create_from(VALID_FEATURE, lead=("matt",))[0][0]
+        self.assertIn("lead:matt", with_flow)
+        self.assertNotIn("lead:plain", with_flow)
 
     def test_followups_run_up_to_the_depth_limit(self) -> None:
         followup = lambda origin: VALID_FEATURE + f"\n## 출처\n- #{origin}\n"
