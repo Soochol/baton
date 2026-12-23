@@ -32,7 +32,7 @@ from baton.config import (
 from baton.flow import ACTIVE_STAGES, STAGE_LABELS, current_stage
 from baton.github import ExternalCommandError, GitHubClient, Issue, parse_iso_utc
 from baton.hc import HcClient, TerminalInfo, format_lead_tab_name, sanitize_terminal_name
-from baton.issue import lint_issue
+from baton.issue import LARGE_SIZE, lint_issue, size_of
 from baton.lead import _load_json, cleanup_ticket_terminals, ensure_issue_dir, issue_dir_path
 from baton.notes import HUMAN_NOTES_MARKER, NOTES_LABEL, NOTES_MISSING_MARKER
 from baton.statusboard import redact_secrets
@@ -48,6 +48,7 @@ WAIT_FOR_MERGE_PATH = BATON_ROOT / "skills" / "ticket" / "wait_for_merge.py"
 MATT_FLOW_PATH = BATON_ROOT / "roles" / "matt-flow.md"
 POTETO_PLAYBOOK_RULES_PATH = BATON_ROOT / "roles" / "poteto-playbook-rules.md"
 MATT_HEADER = "Matt Pocock 스킬(mattpocock-skills)로 이 이슈를 끝까지 처리한다."
+PLAIN_REVIEW_RULES_PATH = BATON_ROOT / "roles" / "plain-review-rules.md"
 PLAIN_HEADER = "이 이슈를 끝까지 처리한다. 방법론 스킬 없이 이슈 본문과 아래 규칙을 따른다."
 SESSION_HEADERS = {MATT_MODE: MATT_HEADER, PLAIN_MODE: PLAIN_HEADER}
 POTETO_HEADERS = {"claude": "/pstack:poteto-mode", "agy": "/poteto-mode"}
@@ -169,14 +170,15 @@ def load_poteto_rules_template(rules_path: Path | None = None) -> str:
     return path.read_text(encoding="utf-8").strip()
 
 
-def build_poteto_merge_rule(repo_cfg: RepoConfig | None = None, *, repo_slug: str, mode: str = "poteto") -> str:
+def build_poteto_merge_rule(repo_cfg: RepoConfig | None = None, *, repo_slug: str, mode: str = "poteto", size: str = "") -> str:
     merge_cfg = repo_cfg.merge if repo_cfg is not None else MergeConfig()
     required_checks = repo_cfg.checks.required if repo_cfg is not None else []
-    ready = (
-        "필수 검사가 통과하고 수락 기준의 증거를 확인하면"
-        if mode == PLAIN_MODE
-        else "필수 검사가 통과하고 독립 검증·리뷰가 끝나면"
-    )
+    if mode != PLAIN_MODE:
+        ready = "필수 검사가 통과하고 독립 검증·리뷰가 끝나면"
+    elif size == LARGE_SIZE:
+        ready = "필수 검사가 통과하고 수락 기준의 증거를 확인하고 독립 리뷰가 끝나면"
+    else:
+        ready = "필수 검사가 통과하고 수락 기준의 증거를 확인하면"
     if merge_cfg.method == "queue":
         label_arg = shlex.quote(merge_cfg.label)
         rule = (
@@ -224,7 +226,8 @@ def build_poteto_prompt(
     safe_title = redact_secrets(issue.title)
     safe_body = redact_secrets(issue.body).strip()
     rules_template = load_poteto_rules_template(rules_path)
-    merge_rule = build_poteto_merge_rule(repo_cfg, repo_slug=repo_slug, mode=mode)
+    size = size_of(issue.body)
+    merge_rule = build_poteto_merge_rule(repo_cfg, repo_slug=repo_slug, mode=mode, size=size)
     rendered_rules = _render_poteto_rules(
         rules_template,
         issue_number=issue.number,
@@ -233,6 +236,7 @@ def build_poteto_prompt(
     )
     flow = [MATT_FLOW_PATH.read_text(encoding="utf-8").strip(), ""] if mode == MATT_MODE else []
     playbook_rules = ["", POTETO_PLAYBOOK_RULES_PATH.read_text(encoding="utf-8").strip()] if mode == "poteto" else []
+    review_rules = ["", PLAIN_REVIEW_RULES_PATH.read_text(encoding="utf-8").strip()] if mode == PLAIN_MODE and size == LARGE_SIZE else []
     lines = [
         SESSION_HEADERS.get(mode) or POTETO_HEADERS[agent],
         "",
@@ -244,6 +248,7 @@ def build_poteto_prompt(
         *flow,
         rendered_rules,
         *playbook_rules,
+        *review_rules,
     ]
     if resume:
         lines.extend(["", POTETO_RESUME_NOTE])
