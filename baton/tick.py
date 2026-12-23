@@ -174,15 +174,15 @@ def build_poteto_merge_rule(repo_cfg: RepoConfig | None = None, *, repo_slug: st
     merge_cfg = repo_cfg.merge if repo_cfg is not None else MergeConfig()
     required_checks = repo_cfg.checks.required if repo_cfg is not None else []
     if mode != PLAIN_MODE:
-        ready = "필수 검사가 통과하고 독립 검증·리뷰가 끝나면"
+        ready = "독립 검증·리뷰가 끝나면"
     elif size == LARGE_SIZE:
-        ready = "필수 검사가 통과하고 수락 기준의 증거를 확인하고 독립 리뷰가 끝나면"
+        ready = "수락 기준의 증거를 확인하고 독립 리뷰가 끝나면"
     else:
-        ready = "필수 검사가 통과하고 수락 기준의 증거를 확인하면"
+        ready = "수락 기준의 증거를 확인하면"
     if merge_cfg.method == "queue":
         label_arg = shlex.quote(merge_cfg.label)
         rule = (
-            f"{ready} gh pr edit <PR> --add-label {label_arg}로 머지 큐에 올린다. "
+            f"{ready} PR을 올리고 바로 gh pr edit <PR> --add-label {label_arg}로 머지 큐에 올린다. PR의 필수 검사는 큐가 기다리므로 세션은 기다리지 않는다. "
             "gh pr merge는 쓰지 않는다. 올린 뒤에는 "
             f"python3 {WAIT_FOR_MERGE_PATH} --repo {repo_slug} --pr <PR> --label {label_arg}를 백그라운드로 하나만 돌리고 바로 턴을 끝낸다. "
             "타이머를 걸거나 중간에 상태를 조회하지 않고, 그 명령이 끝났을 때만 이어서 한다. "
@@ -191,7 +191,7 @@ def build_poteto_merge_rule(repo_cfg: RepoConfig | None = None, *, repo_slug: st
         )
     elif merge_cfg.method == "direct":
         rule = (
-            f"{ready} "
+            f"필수 검사가 통과하고 {ready} "
             "gh pr merge <PR> --squash --match-head-commit <검증한 HEAD>로 머지한다."
         )
     else:
