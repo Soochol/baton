@@ -12,13 +12,13 @@ HUMAN_COMMENT_MARKER = "<!-- baton:human -->"
 CONFLICT_COMMENT_MARKER = "<!-- baton:conflict -->"
 
 _NEXT_STAGE: dict[str, str] = {
-    "h:ready": "`h:impl`",
-    "h:impl": "`h:verify`",
-    "h:verify": "`h:review`",
-    "h:review": "`h:ship-wait`",
-    "h:ship-wait": "사람 머지 대기",
-    "h:merged": "완료",
-    "h:human": "사람 확인 대기",
+    "baton:ready": "`baton:impl`",
+    "baton:impl": "`baton:verify`",
+    "baton:verify": "`baton:review`",
+    "baton:review": "`baton:ship-wait`",
+    "baton:ship-wait": "사람 머지 대기",
+    "baton:merged": "완료",
+    "baton:human": "사람 확인 대기",
 }
 
 _SECRET_PATTERNS = (

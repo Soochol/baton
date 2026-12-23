@@ -8,7 +8,7 @@ from baton.github import GitHubClient
 
 HUMAN_NOTES_MARKER = "<!-- baton:human-notes -->"
 NOTES_MISSING_MARKER = "<!-- baton:human-notes-missing -->"
-NOTES_LABEL = "h:notes"
+NOTES_LABEL = "baton:notes"
 DEPLOY_FIELD = "배포 때 할 일"
 DECIDED_FIELD = "에이전트가 대신 정한 것"
 NOTE_FIELDS = (DEPLOY_FIELD, "바뀐 동작", "확인하지 못한 것", DECIDED_FIELD, "후속 이슈")

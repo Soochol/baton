@@ -54,7 +54,7 @@ def _make_issue(
         "title": title,
         "body": body,
         "author": {"login": author},
-        "labels": [{"name": lbl} for lbl in (labels or ["h:ready"])],
+        "labels": [{"name": lbl} for lbl in (labels or ["baton:ready"])],
         "state": state,
         "url": f"https://github.com/vally/baton-sandbox/issues/{number}",
         "createdAt": "2026-12-14T01:00:00Z",
@@ -82,7 +82,7 @@ class PotetoModeTest(IsolatedTickTestCase):
                 "sk-abcdefghijklmnopqrstuvwxyz1234\n"
             ),
             author="vally",
-            labels=["h:ready"],
+            labels=["baton:ready"],
             state="OPEN",
             url="https://github.com/vally/baton-sandbox/issues/17",
         )
@@ -106,7 +106,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             "notes post vally/baton-sandbox#17 --file <파일>로 이 이슈의 마지막 댓글로 남긴다.",
             "구현 방법의 선택은 PR 본문에 적는다.",
             "bug면 ## 재현 첫 줄을 재현함:, 재현 전:, 재현 불필요: 중 하나로 시작해",
-            "혼자 풀 수 없으면 이슈에 구체적인 질문을 댓글로 남기고 h:human, h:needs-you 라벨을 붙이고 멈춘다.",
+            "혼자 풀 수 없으면 이슈에 구체적인 질문을 댓글로 남기고 baton:human, baton:needs-you 라벨을 붙이고 멈춘다.",
             "비밀값은 이슈·PR·댓글에 쓰지 않는다.",
             "리터럴 {issue} {repo} {merge_rule} 유지",
         ):
@@ -189,11 +189,11 @@ class PotetoModeTest(IsolatedTickTestCase):
             state_root = root / "state_root"
 
             issues: list[dict[str, object]] = [
-                _make_issue(1, title="ready one", labels=["h:ready"]),
-                _make_issue(2, title="ready two (capped)", labels=["h:ready"]),
-                _make_issue(3, title="active poteto", labels=["h:impl"]),
-                # Dead/exited session with h:impl still on: must NOT count toward cap and must NOT escalate/relaunch
-                _make_issue(4, title="exited poteto", labels=["h:impl"]),
+                _make_issue(1, title="ready one", labels=["baton:ready"]),
+                _make_issue(2, title="ready two (capped)", labels=["baton:ready"]),
+                _make_issue(3, title="active poteto", labels=["baton:impl"]),
+                # Dead/exited session with baton:impl still on: must NOT count toward cap and must NOT escalate/relaunch
+                _make_issue(4, title="exited poteto", labels=["baton:impl"]),
             ]
             terminals = [
                 {
@@ -306,11 +306,11 @@ class PotetoModeTest(IsolatedTickTestCase):
             self.assertEqual(by_num[4].action, "skip")
             self.assertEqual(git_calls, [])
 
-            # Labels: -h:ready +h:impl on #1 only (no escalation on #4)
+            # Labels: -baton:ready +baton:impl on #1 only (no escalation on #4)
             self.assertEqual(len(label_edits), 1)
             self.assertEqual(label_edits[0][3], "1")
-            self.assertEqual(_extract_flag_values(label_edits[0], "--remove-label"), ["h:ready"])
-            self.assertEqual(_extract_flag_values(label_edits[0], "--add-label"), ["h:impl"])
+            self.assertEqual(_extract_flag_values(label_edits[0], "--remove-label"), ["baton:ready"])
+            self.assertEqual(_extract_flag_values(label_edits[0], "--add-label"), ["baton:impl"])
 
             # Verify hc.run uses repo checkout as cwd (not worktree), labels, command, tab rename
             self.assertEqual(len(hc_runs), 1)
@@ -354,9 +354,9 @@ class PotetoModeTest(IsolatedTickTestCase):
                 _make_issue(24, body=after(24)),
             ]
             predecessors = {
-                5: {"state": "OPEN", "stateReason": "", "labels": [{"name": "h:impl"}]},
+                5: {"state": "OPEN", "stateReason": "", "labels": [{"name": "baton:impl"}]},
                 6: {"state": "CLOSED", "stateReason": "COMPLETED", "labels": []},
-                7: {"state": "OPEN", "stateReason": "", "labels": [{"name": "h:merged"}]},
+                7: {"state": "OPEN", "stateReason": "", "labels": [{"name": "baton:merged"}]},
                 8: {"state": "CLOSED", "stateReason": "NOT_PLANNED", "labels": []},
             }
             issue_views: list[int] = []
@@ -391,7 +391,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             )
             by_num = {d.issue_number: d for d in decisions}
             self.assertEqual((by_num[20].action, by_num[20].reason), ("skip", "선행 #5 머지 대기"))
-            self.assertEqual(by_num[21].action, "would_launch", "완료로 닫혔거나 h:merged인 선행만 있으면 받는다")
+            self.assertEqual(by_num[21].action, "would_launch", "완료로 닫혔거나 baton:merged인 선행만 있으면 받는다")
             self.assertEqual(by_num[22].action, "skip")
             self.assertIn("완료 없이 닫힘", by_num[22].reason)
             self.assertEqual(by_num[23].action, "skip")
@@ -412,8 +412,8 @@ class PotetoModeTest(IsolatedTickTestCase):
             projects = root / "projects.toml"
             projects.write_text(f'[[project]]\npath = "{repo}"\n', encoding="utf-8")
             issues = {
-                30: _make_issue(30, title="left notes", labels=["h:impl"], state="CLOSED"),
-                31: _make_issue(31, title="left nothing", labels=["h:impl"], state="CLOSED"),
+                30: _make_issue(30, title="left notes", labels=["baton:impl"], state="CLOSED"),
+                31: _make_issue(31, title="left nothing", labels=["baton:impl"], state="CLOSED"),
             }
             comments = {30: [f"{baton_tick.HUMAN_NOTES_MARKER}\n## 사람이 알 것\n- 배포 때 할 일: 없음"], 31: ["진행 기록"]}
 
@@ -449,12 +449,12 @@ class PotetoModeTest(IsolatedTickTestCase):
                 run_tick(dry_run=False, projects_path=projects, issues_root=root / "state_root", gh=GitHubClient(runner=runner), hc=HcClient(runner=runner), out=io.StringIO(), err=io.StringIO(), tab_rename_sleep_fn=lambda _: None)
 
             tick()
-            self.assertNotIn("h:notes", [x["name"] for x in issues[30]["labels"]])  # type: ignore[attr-defined]
-            self.assertIn("h:notes", [x["name"] for x in issues[31]["labels"]])  # type: ignore[attr-defined]
+            self.assertNotIn("baton:notes", [x["name"] for x in issues[30]["labels"]])  # type: ignore[attr-defined]
+            self.assertIn("baton:notes", [x["name"] for x in issues[31]["labels"]])  # type: ignore[attr-defined]
             self.assertTrue(comments[31][-1].startswith(baton_tick.NOTES_MISSING_MARKER))
             self.assertEqual(len(comments[30]), 1)
 
-            issues[31]["labels"] = [{"name": "h:impl"}, {"name": "h:notes"}]
+            issues[31]["labels"] = [{"name": "baton:impl"}, {"name": "baton:notes"}]
             tick()
             self.assertEqual(sum(baton_tick.NOTES_MISSING_MARKER in c for c in comments[31]), 1, "같은 이슈에 두 번 알리지 않는다")
 
@@ -478,7 +478,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             notes = f"{baton_tick.HUMAN_NOTES_MARKER}\n## 사람이 알 것"
 
             def closed(number: int, closed_at: str, reason: str = "COMPLETED") -> dict[str, object]:
-                return {**_make_issue(number, labels=["h:impl"], state="CLOSED"), "closedAt": closed_at, "stateReason": reason}
+                return {**_make_issue(number, labels=["baton:impl"], state="CLOSED"), "closedAt": closed_at, "stateReason": reason}
 
             issues = {
                 40: closed(40, just_now),
@@ -558,7 +558,7 @@ class PotetoModeTest(IsolatedTickTestCase):
 
             self.assertEqual(tick(), {40: "skip", 41: "cleanup", 42: "cleanup", 43: "cleanup", 44: "cleanup", 45: "skip"})
             self.assertEqual(killed, ["t-41", "t-42", "t-43"])
-            self.assertEqual(issues[40]["labels"], [{"name": "h:impl"}])
+            self.assertEqual(issues[40]["labels"], [{"name": "baton:impl"}])
             self.assertEqual(comments[40], ["진행 기록"], "마무리 중인 세션에는 댓글 누락 알림을 달지 않는다")
             self.assertTrue(comments[42][-1].startswith(baton_tick.NOTES_MISSING_MARKER))
 
@@ -579,9 +579,9 @@ class PotetoModeTest(IsolatedTickTestCase):
             state_root = root / "state_root"
 
             issues_state: dict[int, dict[str, object]] = {
-                # #8: closed while h:impl and live terminal remain
-                8: _make_issue(8, title="closed with impl", labels=["h:impl"], state="CLOSED"),
-                # #9: closed with h:impl already gone, but live poteto terminal remains
+                # #8: closed while baton:impl and live terminal remain
+                8: _make_issue(8, title="closed with impl", labels=["baton:impl"], state="CLOSED"),
+                # #9: closed with baton:impl already gone, but live poteto terminal remains
                 9: _make_issue(9, title="closed without impl", labels=[], state="CLOSED"),
             }
             terminals = [
@@ -735,10 +735,10 @@ class PotetoModeTest(IsolatedTickTestCase):
                     repo_arg = cmd[cmd.index("-R") + 1]
                     state = cmd[cmd.index("--state") + 1]
                     lbl = cmd[cmd.index("--label") + 1]
-                    if state == "open" and repo_arg == "vally/poteto-repo" and lbl == "h:impl":
-                        return FakeResult(0, json.dumps([_make_issue(1, title="poteto impl", labels=["h:impl"])]))
-                    if state == "open" and repo_arg == "vally/script-repo" and lbl == "h:ready":
-                        return FakeResult(0, json.dumps([_make_issue(2, title="script ready", labels=["h:ready"])]))
+                    if state == "open" and repo_arg == "vally/poteto-repo" and lbl == "baton:impl":
+                        return FakeResult(0, json.dumps([_make_issue(1, title="poteto impl", labels=["baton:impl"])]))
+                    if state == "open" and repo_arg == "vally/script-repo" and lbl == "baton:ready":
+                        return FakeResult(0, json.dumps([_make_issue(2, title="script ready", labels=["baton:ready"])]))
                     return FakeResult(0, "[]")
                 if cmd[:2] == ["gh", "api"] and any("/timeline" in tok for tok in cmd):
                     return FakeResult(0, "[]")
@@ -808,8 +808,8 @@ class PotetoModeTest(IsolatedTickTestCase):
                 if cmd[:3] == ["gh", "issue", "list"]:
                     state = cmd[cmd.index("--state") + 1]
                     lbl = cmd[cmd.index("--label") + 1]
-                    if state == "open" and lbl == "h:ready":
-                        return FakeResult(0, json.dumps([_make_issue(1, title="agy issue", labels=["h:ready"])]))
+                    if state == "open" and lbl == "baton:ready":
+                        return FakeResult(0, json.dumps([_make_issue(1, title="agy issue", labels=["baton:ready"])]))
                     return FakeResult(0, "[]")
                 if cmd[:3] == ["gh", "issue", "edit"]:
                     return FakeResult(0, "")
@@ -863,8 +863,8 @@ class PotetoModeTest(IsolatedTickTestCase):
                     return FakeResult(0, json.dumps({"owner": {"login": "vally"}}))
                 if cmd[:3] == ["gh", "issue", "list"]:
                     lbl = cmd[cmd.index("--label") + 1]
-                    if cmd[cmd.index("--state") + 1] == "open" and lbl == "h:ready":
-                        return FakeResult(0, json.dumps([_make_issue(1, title="order test", labels=["h:ready"])]))
+                    if cmd[cmd.index("--state") + 1] == "open" and lbl == "baton:ready":
+                        return FakeResult(0, json.dumps([_make_issue(1, title="order test", labels=["baton:ready"])]))
                     return FakeResult(0, "[]")
                 if cmd[:3] == ["gh", "issue", "edit"]:
                     events.append(("gh_edit", cmd))
@@ -886,7 +886,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             self.assertEqual(decisions[0].action, "launch")
             self.assertEqual([e[0] for e in events], ["hc_run", "gh_edit"])
 
-            # 2. hc.run failure: h:ready must NOT be edited
+            # 2. hc.run failure: baton:ready must NOT be edited
             events.clear()
 
             def runner_launch_fail(cmd: list[str], cwd: Path | None = None) -> FakeResult:
@@ -983,8 +983,8 @@ class PotetoModeTest(IsolatedTickTestCase):
                     return FakeResult(0, json.dumps({"owner": {"login": "vally"}}))
                 if cmd[:3] == ["gh", "issue", "list"]:
                     lbl = cmd[cmd.index("--label") + 1]
-                    if lbl == "h:ready":
-                        return FakeResult(0, json.dumps([_make_issue(5, title="script ready", labels=["h:ready"])]))
+                    if lbl == "baton:ready":
+                        return FakeResult(0, json.dumps([_make_issue(5, title="script ready", labels=["baton:ready"])]))
                     return FakeResult(0, "[]")
                 return FakeResult(1, "", f"unexpected: {cmd}")
 
@@ -1036,10 +1036,10 @@ class PotetoModeTest(IsolatedTickTestCase):
             lock_path = root / "tick.lock"
 
             poteto_issues: dict[int, dict[str, object]] = {
-                10: _make_issue(10, title="open crashed poteto", labels=["h:impl"], state="OPEN"),
+                10: _make_issue(10, title="open crashed poteto", labels=["baton:impl"], state="OPEN"),
                 11: _make_issue(11, title="closed no label finished poteto", labels=[], state="CLOSED"),
-                12: _make_issue(12, title="closed impl finished poteto", labels=["h:impl"], state="CLOSED"),
-                13: _make_issue(13, title="open ready poteto", labels=["h:ready"], state="OPEN"),
+                12: _make_issue(12, title="closed impl finished poteto", labels=["baton:impl"], state="CLOSED"),
+                13: _make_issue(13, title="open ready poteto", labels=["baton:ready"], state="OPEN"),
             }
             terminals = [
                 {
@@ -1161,7 +1161,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             self.assertEqual(removed, [])
             self.assertEqual(killed, [])
             self.assertEqual(hc_runs, [])
-            self.assertEqual(poteto_issues[12]["labels"], [{"name": "h:impl"}])
+            self.assertEqual(poteto_issues[12]["labels"], [{"name": "baton:impl"}])
 
             decisions = run_tick(
                 dry_run=False,
@@ -1207,7 +1207,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             title="규칙 테스트",
             body="## 목표\n테스트\n",
             author="vally",
-            labels=["h:ready"],
+            labels=["baton:ready"],
             state="OPEN",
             url="https://github.com/vally/baton-sandbox/issues/42",
         )
@@ -1298,9 +1298,9 @@ class PotetoModeTest(IsolatedTickTestCase):
             state_root = root / "state_root"
 
             issues: dict[int, dict[str, object]] = {
-                20: _make_issue(20, title="live human blocked", labels=["h:impl", "h:human", "h:needs-you"]),
-                21: _make_issue(21, title="dead human blocked", labels=["h:impl", "h:human", "h:needs-you"]),
-                22: _make_issue(22, title="normal impl", labels=["h:impl"]),
+                20: _make_issue(20, title="live human blocked", labels=["baton:impl", "baton:human", "baton:needs-you"]),
+                21: _make_issue(21, title="dead human blocked", labels=["baton:impl", "baton:human", "baton:needs-you"]),
+                22: _make_issue(22, title="normal impl", labels=["baton:impl"]),
             }
             terminals: list[dict[str, object]] = [
                 {
@@ -1387,7 +1387,7 @@ class PotetoModeTest(IsolatedTickTestCase):
                     return FakeResult(0, "[]")
                 return FakeResult(1, "", f"unexpected: {cmd}")
 
-            # Tick 1: h:human present -> records blocked state and skips without sending/launching
+            # Tick 1: baton:human present -> records blocked state and skips without sending/launching
             d1 = run_tick(
                 projects_path=projects,
                 issues_root=state_root,
@@ -1400,9 +1400,9 @@ class PotetoModeTest(IsolatedTickTestCase):
             self.assertEqual(hc_sends, [])
             self.assertEqual(hc_runs, [])
 
-            # Human answers and removes h:human (leaving h:needs-you on #20, removing both on #21)
-            issues[20]["labels"] = [{"name": "h:impl"}, {"name": "h:needs-you"}]
-            issues[21]["labels"] = [{"name": "h:impl"}]
+            # Human answers and removes baton:human (leaving baton:needs-you on #20, removing both on #21)
+            issues[20]["labels"] = [{"name": "baton:impl"}, {"name": "baton:needs-you"}]
+            issues[21]["labels"] = [{"name": "baton:impl"}]
 
             # Dry-run shows would_resume / would_launch with no side effects
             d_dry = run_tick(
@@ -1423,7 +1423,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             self.assertEqual(hc_rms, [])
             self.assertEqual(label_edits, [])
 
-            # Real tick: #20 gets hc.send + h:needs-you removed, #21 removes dead terminal & relaunches with resume note
+            # Real tick: #20 gets hc.send + baton:needs-you removed, #21 removes dead terminal & relaunches with resume note
             d2 = run_tick(
                 projects_path=projects,
                 issues_root=state_root,
@@ -1437,7 +1437,7 @@ class PotetoModeTest(IsolatedTickTestCase):
                 {20: "resume", 21: "launch", 22: "skip"},
             )
             self.assertEqual(hc_sends, [("t-poteto-20", POTETO_HUMAN_ANSWERED_MESSAGE)])
-            self.assertEqual(issues[20]["labels"], [{"name": "h:impl"}])
+            self.assertEqual(issues[20]["labels"], [{"name": "baton:impl"}])
             self.assertEqual(hc_rms, ["t-poteto-21"])
             self.assertEqual(len(hc_runs), 1)
             prompt_file = Path(hc_runs[0][hc_runs[0].index("--") + 1 + 5])
@@ -1474,9 +1474,9 @@ class PotetoModeTest(IsolatedTickTestCase):
             state_root = root / "state_root"
 
             issues: dict[int, dict[str, object]] = {
-                1: _make_issue(1, title="active 1", labels=["h:impl"]),
-                2: _make_issue(2, title="active 2", labels=["h:impl"]),
-                3: _make_issue(3, title="dead human", labels=["h:impl", "h:human"]),
+                1: _make_issue(1, title="active 1", labels=["baton:impl"]),
+                2: _make_issue(2, title="active 2", labels=["baton:impl"]),
+                3: _make_issue(3, title="dead human", labels=["baton:impl", "baton:human"]),
             }
             terminals = [
                 {
@@ -1525,7 +1525,7 @@ class PotetoModeTest(IsolatedTickTestCase):
                     return FakeResult(0, "[]")
                 return FakeResult(1, "", f"unexpected: {cmd}")
 
-            # Tick 1: record h:human on #3
+            # Tick 1: record baton:human on #3
             run_tick(
                 projects_path=projects,
                 issues_root=state_root,
@@ -1534,7 +1534,7 @@ class PotetoModeTest(IsolatedTickTestCase):
                 out=io.StringIO(),
                 err=io.StringIO(),
             )
-            issues[3]["labels"] = [{"name": "h:impl"}]
+            issues[3]["labels"] = [{"name": "baton:impl"}]
 
             # Tick 2: cap=2 reached -> #3 cannot relaunch yet, state preserved
             d2 = run_tick(
@@ -1576,7 +1576,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             projects = root / "projects.toml"
             projects.write_text(f'[[project]]\npath = "{repo}"\n', encoding="utf-8")
 
-            issues = [_make_issue(8, title="human blocked", labels=["h:impl", "h:human"])]
+            issues = [_make_issue(8, title="human blocked", labels=["baton:impl", "baton:human"])]
 
             def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
                 if cmd[:2] == ["hc", "ls"]:
@@ -1623,32 +1623,32 @@ class PotetoModeTest(IsolatedTickTestCase):
             )
             state_root = root / "state_root"
 
-            # #30: live poteto h:impl, #31: dead poteto h:impl, #32: poteto h:impl + h:human, #33: poteto h:ready (blocked by owner)
-            # #50: script h:impl (must never trigger timeline call)
+            # #30: live poteto baton:impl, #31: dead poteto baton:impl, #32: poteto baton:impl + baton:human, #33: poteto baton:ready (blocked by owner)
+            # #50: script baton:impl (must never trigger timeline call)
             poteto_issues: dict[int, dict[str, object]] = {
-                30: _make_issue(30, title="live quick toggle", labels=["h:impl", "h:needs-you"]),
-                31: _make_issue(31, title="dead quick toggle", labels=["h:impl"]),
-                32: _make_issue(32, title="still blocked", labels=["h:impl", "h:human"]),
-                33: _make_issue(33, title="ready other author", labels=["h:ready"], author="other"),
+                30: _make_issue(30, title="live quick toggle", labels=["baton:impl", "baton:needs-you"]),
+                31: _make_issue(31, title="dead quick toggle", labels=["baton:impl"]),
+                32: _make_issue(32, title="still blocked", labels=["baton:impl", "baton:human"]),
+                33: _make_issue(33, title="ready other author", labels=["baton:ready"], author="other"),
             }
             script_issues: dict[int, dict[str, object]] = {
-                50: _make_issue(50, title="script ship-wait", labels=["h:ship-wait"]),
-                51: _make_issue(51, title="script impl human", labels=["h:impl", "h:human"]),
+                50: _make_issue(50, title="script ship-wait", labels=["baton:ship-wait"]),
+                51: _make_issue(51, title="script impl human", labels=["baton:impl", "baton:human"]),
             }
             # Multi-page (--paginate --slurp) style events for #30, flat list for #31
             timelines: dict[int, object] = {
                 30: [
                     [
-                        {"event": "labeled", "created_at": "2026-12-14T01:00:00Z", "label": {"name": "h:human"}},
+                        {"event": "labeled", "created_at": "2026-12-14T01:00:00Z", "label": {"name": "baton:human"}},
                         {"event": "unlabeled", "created_at": "2026-12-14T01:00:10Z", "label": {"name": "bug"}},
                     ],
                     [
-                        {"event": "unlabeled", "created_at": "2026-12-14T01:01:00Z", "label": {"name": "h:human"}},
+                        {"event": "unlabeled", "created_at": "2026-12-14T01:01:00Z", "label": {"name": "baton:human"}},
                     ],
                 ],
                 31: [
-                    {"event": "labeled", "created_at": "2026-12-14T01:00:00Z", "label": {"name": "h:human"}},
-                    {"event": "unlabeled", "created_at": "2026-12-14T01:02:00Z", "label": {"name": "h:human"}},
+                    {"event": "labeled", "created_at": "2026-12-14T01:00:00Z", "label": {"name": "baton:human"}},
+                    {"event": "unlabeled", "created_at": "2026-12-14T01:02:00Z", "label": {"name": "baton:human"}},
                 ],
             }
             terminals: list[dict[str, object]] = [
@@ -1778,7 +1778,7 @@ class PotetoModeTest(IsolatedTickTestCase):
                 },
             )
             self.assertFalse(state_root.exists())
-            # Timeline queried ONLY for poteto h:impl without h:human (#30, #31)
+            # Timeline queried ONLY for poteto baton:impl without baton:human (#30, #31)
             self.assertEqual(timeline_calls, [("vally/poteto-repo", 30), ("vally/poteto-repo", 31)])
 
             # 2. Real tick resumes #30 and relaunches #31, recording last_human_unlabeled_at
@@ -1805,7 +1805,7 @@ class PotetoModeTest(IsolatedTickTestCase):
                 },
             )
             self.assertEqual(hc_sends, [("t-p30", POTETO_HUMAN_ANSWERED_MESSAGE)])
-            self.assertEqual(poteto_issues[30]["labels"], [{"name": "h:impl"}])
+            self.assertEqual(poteto_issues[30]["labels"], [{"name": "baton:impl"}])
             self.assertEqual(hc_rms, ["t-p31"])
             self.assertEqual(len(hc_runs), 1)
             state_30 = json.loads(
@@ -1834,7 +1834,7 @@ class PotetoModeTest(IsolatedTickTestCase):
 
             # 4. Second attach+detach cycle between ticks on #30 -> resumes again and updates timestamp
             timelines[30][1].append(  # type: ignore[index]
-                {"event": "unlabeled", "created_at": "2026-12-14T01:05:00Z", "label": {"name": "h:human"}}
+                {"event": "unlabeled", "created_at": "2026-12-14T01:05:00Z", "label": {"name": "baton:human"}}
             )
             d_cycle2 = run_tick(
                 projects_path=projects,
@@ -1866,7 +1866,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             state_root = root / "state_root"
 
             issues: dict[int, dict[str, object]] = {
-                5: _make_issue(5, title="reopened ready", labels=["h:impl", "h:human"]),
+                5: _make_issue(5, title="reopened ready", labels=["baton:impl", "baton:human"]),
             }
             timeline_events: list[dict[str, object]] = []
             terminals: list[dict[str, object]] = []
@@ -1930,7 +1930,7 @@ class PotetoModeTest(IsolatedTickTestCase):
                     return FakeResult(0, json.dumps(timeline_events))
                 return FakeResult(1, "", f"unexpected: {cmd}")
 
-            # Tick 1: h:human sets was_human_blocked=True
+            # Tick 1: baton:human sets was_human_blocked=True
             run_tick(
                 projects_path=projects,
                 issues_root=state_root,
@@ -1942,13 +1942,13 @@ class PotetoModeTest(IsolatedTickTestCase):
             state_file = next((state_root / "baton-sandbox").glob("5/poteto-state.json"))
             self.assertEqual(json.loads(state_file.read_text(encoding="utf-8")), {"was_human_blocked": True})
 
-            # Human manually removes h:human (creating unlabeled event at T1) and moves #5 back to h:ready
+            # Human manually removes baton:human (creating unlabeled event at T1) and moves #5 back to baton:ready
             timeline_events.append(
-                {"event": "unlabeled", "created_at": "2026-12-14T02:00:00Z", "label": {"name": "h:human"}}
+                {"event": "unlabeled", "created_at": "2026-12-14T02:00:00Z", "label": {"name": "baton:human"}}
             )
-            issues[5]["labels"] = [{"name": "h:ready"}]
+            issues[5]["labels"] = [{"name": "baton:ready"}]
 
-            # Tick 2: fresh h:ready launch resets was_human_blocked=False and records T1
+            # Tick 2: fresh baton:ready launch resets was_human_blocked=False and records T1
             err_buf = io.StringIO()
             d2 = run_tick(
                 projects_path=projects,
@@ -1965,7 +1965,7 @@ class PotetoModeTest(IsolatedTickTestCase):
                 {"was_human_blocked": False, "last_human_unlabeled_at": "2026-12-14T02:00:00Z"},
             )
 
-            # Tick 3: newly launched live h:impl session must NOT get spurious hc.send
+            # Tick 3: newly launched live baton:impl session must NOT get spurious hc.send
             d3 = run_tick(
                 projects_path=projects,
                 issues_root=state_root,
@@ -1977,9 +1977,9 @@ class PotetoModeTest(IsolatedTickTestCase):
             self.assertEqual([d.action for d in d3], ["skip"])
             self.assertEqual(hc_sends, [])
 
-            # Tick 4: a NEW h:human unlabeled event after relaunch DOES resume the session
+            # Tick 4: a NEW baton:human unlabeled event after relaunch DOES resume the session
             timeline_events.append(
-                {"event": "unlabeled", "created_at": "2026-12-14T02:05:00Z", "label": {"name": "h:human"}}
+                {"event": "unlabeled", "created_at": "2026-12-14T02:05:00Z", "label": {"name": "baton:human"}}
             )
             d4 = run_tick(
                 projects_path=projects,
@@ -2003,7 +2003,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             state_root = root / "state_root"
 
             issues: dict[int, dict[str, object]] = {
-                7: _make_issue(7, title="fallback blocked", labels=["h:impl", "h:human"]),
+                7: _make_issue(7, title="fallback blocked", labels=["baton:impl", "baton:human"]),
             }
             terminals = [
                 {
@@ -2053,7 +2053,7 @@ class PotetoModeTest(IsolatedTickTestCase):
                 out=io.StringIO(),
                 err=io.StringIO(),
             )
-            issues[7]["labels"] = [{"name": "h:impl"}]
+            issues[7]["labels"] = [{"name": "baton:impl"}]
             err_buf = io.StringIO()
             decisions = run_tick(
                 projects_path=projects,
@@ -2135,8 +2135,8 @@ class PotetoModeTest(IsolatedTickTestCase):
                     return FakeResult(0, json.dumps({"owner": {"login": "vally"}}))
                 if cmd[:3] == ["gh", "issue", "list"]:
                     lbl = cmd[cmd.index("--label") + 1]
-                    if lbl == "h:ready":
-                        return FakeResult(0, json.dumps([_make_issue(1, title="go", labels=["h:ready"])]))
+                    if lbl == "baton:ready":
+                        return FakeResult(0, json.dumps([_make_issue(1, title="go", labels=["baton:ready"])]))
                     return FakeResult(0, "[]")
                 if cmd[:3] == ["gh", "issue", "edit"]:
                     return FakeResult(0, "")
@@ -2225,7 +2225,7 @@ class LeadLabelTest(IsolatedTickTestCase):
                 if cmd[:3] == ["gh", "issue", "list"]:
                     state = cmd[cmd.index("--state") + 1]
                     lbl = cmd[cmd.index("--label") + 1]
-                    if state == "open" and lbl == "h:ready":
+                    if state == "open" and lbl == "baton:ready":
                         return FakeResult(0, json.dumps([_make_issue(1, labels=labels, body=body)]))
                     return FakeResult(0, "[]")
                 if cmd[:3] == ["gh", "issue", "edit"]:
@@ -2247,33 +2247,33 @@ class LeadLabelTest(IsolatedTickTestCase):
             return list(decisions), runs, prompts
 
     def test_agy_label_overrides_claude_default_with_agy_default_model(self) -> None:
-        decisions, runs = self._launch_with_labels('[lead]\nmode = "poteto"\n', ["h:ready", "lead:agy"])
+        decisions, runs = self._launch_with_labels('[lead]\nmode = "poteto"\n', ["baton:ready", "lead:agy"])
         self.assertEqual([d.action for d in decisions], ["launch"])
         self.assertIn("exec agy --model", runs[0][2])
         self.assertEqual(runs[0][4], "gemini-4-neon-high")
 
     def test_claude_label_on_agy_repo_uses_claude_default_model(self) -> None:
         toml = '[lead]\nmode = "poteto"\nagent = "agy"\nmodel = "gemini-4-hydrogen-high"\n'
-        decisions, runs = self._launch_with_labels(toml, ["h:ready", "lead:claude"])
+        decisions, runs = self._launch_with_labels(toml, ["baton:ready", "lead:claude"])
         self.assertEqual([d.action for d in decisions], ["launch"])
         self.assertIn("exec claude --model", runs[0][2])
         self.assertEqual(runs[0][4], "claude-opus-5-5")
 
     def test_label_matching_repo_agent_keeps_repo_model(self) -> None:
         toml = '[lead]\nmode = "poteto"\nagent = "agy"\nmodel = "gemini-4-hydrogen-high"\n'
-        decisions, runs = self._launch_with_labels(toml, ["h:ready", "lead:agy"])
+        decisions, runs = self._launch_with_labels(toml, ["baton:ready", "lead:agy"])
         self.assertEqual([d.action for d in decisions], ["launch"])
         self.assertEqual(runs[0][4], "gemini-4-hydrogen-high")
 
     def test_no_label_uses_repo_lead(self) -> None:
         toml = '[lead]\nmode = "poteto"\nagent = "agy"\nmodel = "gemini-4-hydrogen-high"\n'
-        decisions, runs = self._launch_with_labels(toml, ["h:ready"])
+        decisions, runs = self._launch_with_labels(toml, ["baton:ready"])
         self.assertEqual([d.action for d in decisions], ["launch"])
         self.assertIn("exec agy --model", runs[0][2])
         self.assertEqual(runs[0][4], "gemini-4-hydrogen-high")
 
     def test_two_lead_labels_skip_without_launching(self) -> None:
-        decisions, runs = self._launch_with_labels('[lead]\nmode = "poteto"\n', ["h:ready", "lead:claude", "lead:agy"])
+        decisions, runs = self._launch_with_labels('[lead]\nmode = "poteto"\n', ["baton:ready", "lead:claude", "lead:agy"])
         self.assertEqual([d.action for d in decisions], ["skip"])
         self.assertIn("리드 라벨이 둘 이상", decisions[0].reason)
         self.assertEqual(runs, [])
@@ -2294,12 +2294,12 @@ class LeadLabelTest(IsolatedTickTestCase):
             ref_plain, _ = create_issue_from_file(GitHubClient(runner=runner), "o/r", draft)
         self.assertTrue(result.ok)
         self.assertEqual(ref.number, 7)
-        self.assertEqual(_extract_flag_values(created[0], "--label"), ["h:ready", "lead:agy"])
-        self.assertEqual(_extract_flag_values(created[1], "--label"), ["h:ready"])
+        self.assertEqual(_extract_flag_values(created[0], "--label"), ["baton:ready", "lead:agy"])
+        self.assertEqual(_extract_flag_values(created[1], "--label"), ["baton:ready"])
 
 
     def test_matt_label_launches_matt_flow_prompt_on_repo_agent(self) -> None:
-        decisions, runs, prompts = self._launch_with_prompts('[lead]\nmode = "poteto"\n', ["h:ready", "lead:matt"])
+        decisions, runs, prompts = self._launch_with_prompts('[lead]\nmode = "poteto"\n', ["baton:ready", "lead:matt"])
         self.assertEqual([d.action for d in decisions], ["launch"])
         self.assertIn("exec claude --model", runs[0][2])
         self.assertTrue(prompts[0].startswith("Matt Pocock 스킬(mattpocock-skills)로"))
@@ -2311,19 +2311,19 @@ class LeadLabelTest(IsolatedTickTestCase):
         self.assertIn("gh issue comment", prompts[0])
 
     def test_matt_and_agy_labels_combine(self) -> None:
-        decisions, runs, prompts = self._launch_with_prompts('[lead]\nmode = "poteto"\n', ["h:ready", "lead:matt", "lead:agy"])
+        decisions, runs, prompts = self._launch_with_prompts('[lead]\nmode = "poteto"\n', ["baton:ready", "lead:matt", "lead:agy"])
         self.assertEqual([d.action for d in decisions], ["launch"])
         self.assertIn("exec agy --model", runs[0][2])
         self.assertEqual(runs[0][4], "gemini-4-neon-high")
         self.assertTrue(prompts[0].startswith("Matt Pocock 스킬"))
 
     def test_repo_matt_mode_runs_session_without_label(self) -> None:
-        decisions, runs, prompts = self._launch_with_prompts('[lead]\nmode = "matt"\n', ["h:ready"])
+        decisions, runs, prompts = self._launch_with_prompts('[lead]\nmode = "matt"\n', ["baton:ready"])
         self.assertEqual([d.action for d in decisions], ["launch"])
         self.assertTrue(prompts[0].startswith("Matt Pocock 스킬"))
 
     def test_poteto_prompt_unchanged_without_matt_label(self) -> None:
-        _, _, prompts = self._launch_with_prompts('[lead]\nmode = "poteto"\n', ["h:ready"])
+        _, _, prompts = self._launch_with_prompts('[lead]\nmode = "poteto"\n', ["baton:ready"])
         self.assertTrue(prompts[0].startswith("/pstack:poteto-mode\n"))
         self.assertNotIn("diagnosing-bugs", prompts[0])
 
@@ -2342,14 +2342,14 @@ class LeadLabelTest(IsolatedTickTestCase):
             _, ok = create_issue_from_file(GitHubClient(runner=runner), "o/r", draft, lead=["matt", "agy"])
             _, bad = create_issue_from_file(GitHubClient(runner=runner), "o/r", draft, lead=["claude", "agy"])
         self.assertTrue(ok.ok)
-        self.assertEqual(_extract_flag_values(created[0], "--label"), ["h:ready", "lead:matt", "lead:agy"])
+        self.assertEqual(_extract_flag_values(created[0], "--label"), ["baton:ready", "lead:matt", "lead:agy"])
         self.assertFalse(bad.ok)
         self.assertIn("리드 라벨이 둘 이상", bad.errors[0])
         self.assertEqual(len(created), 1)
 
     def test_plain_label_launches_plain_prompt_for_chore(self) -> None:
         decisions, runs, prompts = self._launch_with_prompts(
-            '[lead]\nmode = "poteto"\n', ["h:ready", "lead:plain"], body=VALID_CHORE
+            '[lead]\nmode = "poteto"\n', ["baton:ready", "lead:plain"], body=VALID_CHORE
         )
         self.assertEqual([d.action for d in decisions], ["launch"])
         self.assertIn("exec claude --model", runs[0][2])
@@ -2367,7 +2367,7 @@ class LeadLabelTest(IsolatedTickTestCase):
         for body in (bug, large):
             with self.subTest(body=body):
                 decisions, runs, prompts = self._launch_with_prompts(
-                    '[lead]\nmode = "poteto"\n', ["h:ready", "lead:plain"], body=body
+                    '[lead]\nmode = "poteto"\n', ["baton:ready", "lead:plain"], body=body
                 )
                 self.assertEqual([d.action for d in decisions], ["launch"])
                 self.assertEqual(len(runs), 1)
@@ -2375,7 +2375,7 @@ class LeadLabelTest(IsolatedTickTestCase):
 
     def test_matt_and_plain_labels_skip_without_launching(self) -> None:
         decisions, runs, _ = self._launch_with_prompts(
-            '[lead]\nmode = "poteto"\n', ["h:ready", "lead:matt", "lead:plain"], body=VALID_CHORE
+            '[lead]\nmode = "poteto"\n', ["baton:ready", "lead:matt", "lead:plain"], body=VALID_CHORE
         )
         self.assertEqual([d.action for d in decisions], ["skip"])
         self.assertIn("흐름 라벨이 둘 이상", decisions[0].reason)
@@ -2398,9 +2398,9 @@ class LeadLabelTest(IsolatedTickTestCase):
             _, ok = create_issue_from_file(GitHubClient(runner=runner), "o/r", chore, lead=["plain", "claude"])
             _, other = create_issue_from_file(GitHubClient(runner=runner), "o/r", feature, lead=["plain"])
         self.assertTrue(ok.ok)
-        self.assertEqual(_extract_flag_values(created[0], "--label"), ["h:ready", "lead:plain", "lead:claude"])
+        self.assertEqual(_extract_flag_values(created[0], "--label"), ["baton:ready", "lead:plain", "lead:claude"])
         self.assertTrue(other.ok)
-        self.assertEqual(_extract_flag_values(created[1], "--label"), ["h:ready", "lead:plain"])
+        self.assertEqual(_extract_flag_values(created[1], "--label"), ["baton:ready", "lead:plain"])
 
     def test_issue_create_hold_uses_followup_instead_of_ready(self) -> None:
         created: list[list[str]] = []
@@ -2416,10 +2416,10 @@ class LeadLabelTest(IsolatedTickTestCase):
             draft.write_text(VALID_FEATURE, encoding="utf-8")
             _, result = create_issue_from_file(GitHubClient(runner=runner), "o/r", draft, lead=["matt"], hold=True)
         self.assertTrue(result.ok)
-        self.assertEqual(_extract_flag_values(created[0], "--label"), ["h:followup", "lead:matt"])
+        self.assertEqual(_extract_flag_values(created[0], "--label"), ["baton:followup", "lead:matt"])
 
     def test_poteto_rules_tell_session_to_file_followups_from_this_issue(self) -> None:
-        issue = Issue(number=5, title="t", body=VALID_FEATURE, author="o", labels=["h:ready"], state="OPEN", url="")
+        issue = Issue(number=5, title="t", body=VALID_FEATURE, author="o", labels=["baton:ready"], state="OPEN", url="")
         prompt = build_poteto_prompt(repo_slug="o/r", issue=issue)
         baton_bin = str(baton_tick.BATON_ROOT / "bin" / "baton")
         self.assertIn(f"{baton_bin} issue create --repo o/r --file <파일> --from 5로 올리면 바로 실행된다", prompt)
@@ -2444,10 +2444,10 @@ class LeadLabelTest(IsolatedTickTestCase):
                     return FakeResult(0, json.dumps({"nameWithOwner": "o/r"}))
                 if cmd[:3] == ["gh", "issue", "list"]:
                     lbl = cmd[cmd.index("--label") + 1]
-                    if lbl == "h:followup":
+                    if lbl == "baton:followup":
                         return FakeResult(0, json.dumps([
-                            _make_issue(7, title="후속 대기", labels=["h:followup"]),
-                            _make_issue(8, title="후속 실행 중", labels=["h:followup", "h:impl"]),
+                            _make_issue(7, title="후속 대기", labels=["baton:followup"]),
+                            _make_issue(8, title="후속 실행 중", labels=["baton:followup", "baton:impl"]),
                         ]))
                     return FakeResult(0, "[]")
                 return FakeResult(1, "", f"unexpected: {cmd}")
@@ -2468,7 +2468,7 @@ class LeadLabelTest(IsolatedTickTestCase):
         self.assertNotIn("o/r#8", text)
 
     def test_poteto_rules_tell_session_to_close_issue_after_merge(self) -> None:
-        issue = Issue(number=5, title="t", body=VALID_FEATURE, author="o", labels=["h:ready"], state="OPEN", url="")
+        issue = Issue(number=5, title="t", body=VALID_FEATURE, author="o", labels=["baton:ready"], state="OPEN", url="")
         self.assertIn("gh issue close 5 -R o/r", build_poteto_prompt(repo_slug="o/r", issue=issue))
 
 
@@ -2497,14 +2497,14 @@ class LeadLabelTest(IsolatedTickTestCase):
         self.assertEqual(out.getvalue(), render_issue_template())
 
     def test_poteto_rules_point_followups_at_issue_template(self) -> None:
-        issue = Issue(number=5, title="t", body=VALID_FEATURE, author="o", labels=["h:ready"], state="OPEN", url="")
+        issue = Issue(number=5, title="t", body=VALID_FEATURE, author="o", labels=["baton:ready"], state="OPEN", url="")
         baton_bin = str(baton_tick.BATON_ROOT / "bin" / "baton")
         self.assertIn(f"{baton_bin} issue template", build_poteto_prompt(repo_slug="o/r", issue=issue))
 
 
 class PlaybookRulesTest(unittest.TestCase):
     def _issue(self) -> Issue:
-        return Issue(number=7, title="t", body="b", author="o", labels=["h:ready"], state="OPEN", url="")
+        return Issue(number=7, title="t", body="b", author="o", labels=["baton:ready"], state="OPEN", url="")
 
     def test_poteto_prompt_carries_playbook_rules(self) -> None:
         prompt = build_poteto_prompt(repo_slug="o/r", issue=self._issue())
@@ -2536,7 +2536,7 @@ class TicketSpaceTest(IsolatedTickTestCase):
         )
         projects = root / "projects.toml"
         projects.write_text(f'[[project]]\npath = "{repo}"\n', encoding="utf-8")
-        issues = [_make_issue(7, title="e2e: win-ranking 폭 시험들이 열 배치가 폭에 맞춰지기 전에", labels=["h:ready"])]
+        issues = [_make_issue(7, title="e2e: win-ranking 폭 시험들이 열 배치가 폭에 맞춰지기 전에", labels=["baton:ready"])]
         spaces = [dict(s) for s in existing_spaces]
         hc_runs: list[list[str]] = []
         space_news: list[dict[str, object]] = []

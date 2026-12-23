@@ -62,7 +62,7 @@ class FakeGitHub:
         self.titles: dict[int, str] = {}
         self.state: dict[int, str] = {}
         self.assignees: dict[int, list[str]] = {}
-        self.repo_labels = ["h:ready", "h:notes"]
+        self.repo_labels = ["baton:ready", "baton:notes"]
         self.pr_state = "MERGED"
         self.next_number = 50
 
@@ -166,15 +166,15 @@ class NotesTest(unittest.TestCase):
         self.assertEqual(run_cli(fake, ["notes", "post", f"{REPO}#7", "--file", self._file("quiet.md", QUIET_NOTES)])[0], 0)
         self.assertEqual(run_cli(fake, ["notes", "post", f"{REPO}#8", "--file", self._file("deploy.md", DEPLOY_NOTES)])[0], 0)
         self.assertEqual(fake.labels[7], [])
-        self.assertEqual(fake.labels[8], ["h:notes"])
+        self.assertEqual(fake.labels[8], ["baton:notes"])
         self.assertTrue(fake.comments[7][0].startswith(HUMAN_NOTES_MARKER))
         self.assertEqual(fake.comments[8][0].count(HUMAN_NOTES_MARKER), 1)
 
     def test_list_gathers_deploy_work_and_clear_removes_the_labels(self) -> None:
         fake = FakeGitHub()
-        fake.add_issue(8, labels=["h:notes"], comments=["진행 기록", f"{HUMAN_NOTES_MARKER}\n{DEPLOY_NOTES}"], title="피드 주소 설정")
-        fake.add_issue(9, labels=["h:notes"], comments=["진행 기록"], title="댓글 없는 이슈")
-        fake.add_issue(10, labels=["h:impl"], comments=[], title="다른 이슈")
+        fake.add_issue(8, labels=["baton:notes"], comments=["진행 기록", f"{HUMAN_NOTES_MARKER}\n{DEPLOY_NOTES}"], title="피드 주소 설정")
+        fake.add_issue(9, labels=["baton:notes"], comments=["진행 기록"], title="댓글 없는 이슈")
+        fake.add_issue(10, labels=["baton:impl"], comments=[], title="다른 이슈")
 
         code, out, _ = run_cli(fake, ["notes", "list", "--repo", REPO])
         self.assertEqual(code, 0)
@@ -183,12 +183,12 @@ class NotesTest(unittest.TestCase):
         self.assertIn(f"{REPO}#8 피드 주소 설정\n    - FEED_URL 환경변수를 넣는다", out)
         self.assertIn("양식에 맞는 댓글이 없음 (1건", out)
         self.assertNotIn("#10", out)
-        self.assertEqual(fake.labels[8], ["h:notes"])
+        self.assertEqual(fake.labels[8], ["baton:notes"])
 
         code, out, _ = run_cli(fake, ["notes", "clear", "--repo", REPO])
         self.assertEqual(code, 0)
         self.assertIn("FEED_URL", out)
-        self.assertEqual((fake.labels[8], fake.labels[9], fake.labels[10]), ([], [], ["h:impl"]))
+        self.assertEqual((fake.labels[8], fake.labels[9], fake.labels[10]), ([], [], ["baton:impl"]))
 
         out_io = io.StringIO()
         write_notes(collect_notes(fake.client(), REPO), out_io)
@@ -226,8 +226,8 @@ class DirectTest(unittest.TestCase):
         fake = FakeGitHub()
         ref, result, moved = start_direct(fake.client(), self.repo, self.draft, branch="fix/total-row", move=self._move)
         self.assertTrue(result.ok, result.errors)
-        self.assertEqual(fake.labels[ref.number], ["h:direct"])
-        self.assertIn("h:direct", fake.repo_labels)
+        self.assertEqual(fake.labels[ref.number], ["baton:direct"])
+        self.assertIn("baton:direct", fake.repo_labels)
         self.assertEqual(fake.assignees[ref.number], ["@me"])
         self.assertEqual(fake.comments[ref.number], ["브랜치: `fix/total-row`"])
         self.assertEqual((self.moves, moved), ([(ref.number, "합계 줄 누락")], "옮김"))
@@ -241,10 +241,10 @@ class DirectTest(unittest.TestCase):
 
     def test_finish_leaves_notes_closes_the_issue_and_drops_the_label(self) -> None:
         fake = FakeGitHub()
-        fake.add_issue(7, labels=["h:direct"])
+        fake.add_issue(7, labels=["baton:direct"])
         finish = finish_direct(fake.client(), REPO, 7, pr=12, notes_text=DEPLOY_NOTES)
         self.assertEqual(finish.errors, [])
-        self.assertEqual(fake.labels[7], ["h:notes"])
+        self.assertEqual(fake.labels[7], ["baton:notes"])
         self.assertEqual(fake.state[7], "CLOSED")
         self.assertEqual(len(fake.comments[7]), 1)
 
@@ -255,10 +255,10 @@ class DirectTest(unittest.TestCase):
     def test_finish_changes_nothing_until_the_pr_is_merged(self) -> None:
         fake = FakeGitHub()
         fake.pr_state = "OPEN"
-        fake.add_issue(7, labels=["h:direct"])
+        fake.add_issue(7, labels=["baton:direct"])
         finish = finish_direct(fake.client(), REPO, 7, pr=12, notes_text=QUIET_NOTES)
         self.assertTrue(any("머지되지 않았습니다" in e for e in finish.errors), finish.errors)
-        self.assertEqual((fake.labels[7], fake.comments[7], fake.state[7]), (["h:direct"], [], "OPEN"))
+        self.assertEqual((fake.labels[7], fake.comments[7], fake.state[7]), (["baton:direct"], [], "OPEN"))
 
 
 if __name__ == "__main__":

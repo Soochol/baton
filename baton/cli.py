@@ -76,9 +76,9 @@ def _cmd_issue_create(args: argparse.Namespace) -> int:
 
     sys.stdout.write(f"등록됨: #{ref.number} {ref.url}\n")
     if args.hold:
-        sys.stdout.write("h:ready 대신 h:followup을 붙였습니다. 사람이 h:ready를 붙이면 baton이 받습니다.\n")
+        sys.stdout.write("baton:ready 대신 baton:followup을 붙였습니다. 사람이 baton:ready를 붙이면 baton이 받습니다.\n")
     elif ref.held_reason:
-        sys.stdout.write(f"{ref.held_reason}. 사람이 h:ready를 붙이면 baton이 받습니다.\n")
+        sys.stdout.write(f"{ref.held_reason}. 사람이 baton:ready를 붙이면 baton이 받습니다.\n")
     return 0
 
 
@@ -114,7 +114,7 @@ def _cmd_notes_clear(args: argparse.Namespace) -> int:
     write_notes(entries, sys.stdout)
     clear_notes(gh, entries)
     if entries:
-        sys.stdout.write(f"\nh:notes를 {len(entries)}건에서 뗐습니다.\n")
+        sys.stdout.write(f"\nbaton:notes를 {len(entries)}건에서 뗐습니다.\n")
     return 0
 
 
@@ -136,7 +136,7 @@ def _cmd_notes_post(args: argparse.Namespace) -> int:
     if text is None:
         return 1
     labeled = post_notes(GitHubClient(), repo_slug, number, text)
-    sys.stdout.write(f"남김: {repo_slug}#{number} '사람이 알 것' 댓글{', h:notes 붙임' if labeled else ''}\n")
+    sys.stdout.write(f"남김: {repo_slug}#{number} '사람이 알 것' 댓글{', baton:notes 붙임' if labeled else ''}\n")
     return 0
 
 
@@ -156,7 +156,7 @@ def _cmd_direct_start(args: argparse.Namespace) -> int:
             sys.stderr.write(f"오류: {err}\n")
         return 1
     sys.stdout.write(f"등록됨: #{ref.number} {ref.url}\n")
-    sys.stdout.write("h:direct를 붙이고 나에게 배정했습니다. baton은 이 이슈를 받지 않습니다.\n")
+    sys.stdout.write("baton:direct를 붙이고 나에게 배정했습니다. baton은 이 이슈를 받지 않습니다.\n")
     sys.stdout.write(f"{moved}\n")
     return 0
 
@@ -328,38 +328,38 @@ def build_parser() -> argparse.ArgumentParser:
     p_create.add_argument("--file", required=True, help="이슈 초안 마크다운 파일")
     p_create.add_argument("--title", help="이슈 제목(파일 첫 줄 '# 제목' 대신 지정)")
     p_create.add_argument("--lead", choices=LEAD_LABEL_CHOICES, action="append", help="세션 리드 라벨(lead:<값>)을 함께 붙인다. 에이전트(claude, agy) 하나와 흐름(matt, plain) 하나를 함께 줄 수 있다")
-    p_create.add_argument("--hold", action="store_true", help="h:ready 대신 h:followup을 붙여 사람이 h:ready를 붙일 때까지 baton이 받지 않게 한다")
+    p_create.add_argument("--hold", action="store_true", help="baton:ready 대신 baton:followup을 붙여 사람이 baton:ready를 붙일 때까지 baton이 받지 않게 한다")
     p_create.add_argument("--after", type=int, action="append", metavar="번호", help="먼저 머지돼야 하는 같은 저장소 이슈 번호. '## 선행' 절로 넣고, baton은 그 이슈가 머지되기 전에는 받지 않는다. 여러 번 쓸 수 있다")
     p_create.add_argument("--from", dest="origin", type=int, metavar="번호", help="이 이슈를 남긴 이슈 번호. '## 출처' 절로 넣는다. --lead로 흐름을 주지 않으면 lead:plain을 붙인다. 후속이 3단계를 넘으면 --hold처럼 보류로 올린다")
     p_create.set_defaults(func=_cmd_issue_create)
 
     p_labels = sub.add_parser("labels", help="저장소 baton 라벨 관리")
     labels_sub = p_labels.add_subparsers(dest="labels_command", required=True)
-    p_ensure = labels_sub.add_parser("ensure", help="h:·lead: 라벨 생성")
+    p_ensure = labels_sub.add_parser("ensure", help="baton:·lead: 라벨 생성")
     p_ensure.add_argument("--repo", required=True, help="저장소 경로 또는 owner/name")
     p_ensure.set_defaults(func=_cmd_labels_ensure)
 
-    p_notes = sub.add_parser("notes", help="사람이 알 것(h:notes) 모아 보기·떼기·남기기")
+    p_notes = sub.add_parser("notes", help="사람이 알 것(baton:notes) 모아 보기·떼기·남기기")
     notes_sub = p_notes.add_subparsers(dest="notes_command", required=True)
-    p_notes_list = notes_sub.add_parser("list", help="h:notes 이슈의 배포 때 할 일과 대신 정한 것을 한 목록으로 출력")
+    p_notes_list = notes_sub.add_parser("list", help="baton:notes 이슈의 배포 때 할 일과 대신 정한 것을 한 목록으로 출력")
     p_notes_list.add_argument("--repo", help="저장소 경로 또는 owner/name(생략하면 등록된 저장소 모두)")
     p_notes_list.set_defaults(func=_cmd_notes_list)
-    p_notes_clear = notes_sub.add_parser("clear", help="목록을 출력한 뒤 그 이슈들에서 h:notes를 뗀다")
+    p_notes_clear = notes_sub.add_parser("clear", help="목록을 출력한 뒤 그 이슈들에서 baton:notes를 뗀다")
     p_notes_clear.add_argument("--repo", help="저장소 경로 또는 owner/name(생략하면 등록된 저장소 모두)")
     p_notes_clear.set_defaults(func=_cmd_notes_clear)
-    p_notes_post = notes_sub.add_parser("post", help="'사람이 알 것' 댓글을 남기고 알릴 것이 있으면 h:notes를 붙인다")
+    p_notes_post = notes_sub.add_parser("post", help="'사람이 알 것' 댓글을 남기고 알릴 것이 있으면 baton:notes를 붙인다")
     p_notes_post.add_argument("ticket", help="티켓 식별자 (<owner/name>#<번호>)")
     p_notes_post.add_argument("--file", required=True, help="다섯 칸을 채운 '사람이 알 것' 파일")
     p_notes_post.set_defaults(func=_cmd_notes_post)
 
     p_direct = sub.add_parser("direct", help="대화 중인 세션이 직접 구현하는 이슈의 등록과 마무리")
     direct_sub = p_direct.add_subparsers(dest="direct_command", required=True)
-    p_direct_start = direct_sub.add_parser("start", help="형식 검사 후 h:direct로 등록하고 나에게 배정하고 이 세션을 티켓 space로 옮긴다")
+    p_direct_start = direct_sub.add_parser("start", help="형식 검사 후 baton:direct로 등록하고 나에게 배정하고 이 세션을 티켓 space로 옮긴다")
     p_direct_start.add_argument("--repo", required=True, help="저장소 경로")
     p_direct_start.add_argument("--file", required=True, help="이슈 초안 마크다운 파일")
     p_direct_start.add_argument("--branch", help="작업할 브랜치 이름. 이슈 댓글로 남긴다")
     p_direct_start.set_defaults(func=_cmd_direct_start)
-    p_direct_finish = direct_sub.add_parser("finish", help="PR 머지를 확인하고 '사람이 알 것' 댓글, 이슈 닫기, h:direct 떼기를 한다")
+    p_direct_finish = direct_sub.add_parser("finish", help="PR 머지를 확인하고 '사람이 알 것' 댓글, 이슈 닫기, baton:direct 떼기를 한다")
     p_direct_finish.add_argument("ticket", help="티켓 식별자 (<owner/name>#<번호>)")
     p_direct_finish.add_argument("--pr", type=int, required=True, help="이 이슈를 닫는 머지된 PR 번호")
     p_direct_finish.add_argument("--notes", required=True, help="다섯 칸을 채운 '사람이 알 것' 파일")

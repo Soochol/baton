@@ -4,11 +4,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from baton.github import H_LABELS, GitHubClient, IssueRef
+from baton.github import BATON_LABELS, GitHubClient, IssueRef
 from baton.issue import LintResult, create_issue_from_file, resolve_repo_target
 from baton.notes import has_notes, notes_errors, post_notes
 
-DIRECT_LABEL = "h:direct"
+DIRECT_LABEL = "baton:direct"
 BRANCH_COMMENT_PREFIX = "브랜치:"
 
 MoveToTicketSpace = Callable[[Path, int, str], str]
@@ -23,7 +23,7 @@ class DirectFinish:
 def _ensure_direct_label(gh: GitHubClient, repo_slug: str) -> None:
     if DIRECT_LABEL in gh.list_labels(repo_slug):
         return
-    name, color, description = next(label for label in H_LABELS if label[0] == DIRECT_LABEL)
+    name, color, description = next(label for label in BATON_LABELS if label[0] == DIRECT_LABEL)
     gh.create_label(repo_slug, name, color, description)
 
 
@@ -61,7 +61,7 @@ def finish_direct(gh: GitHubClient, repo_slug: str, number: int, *, pr: int, not
         done.append("'사람이 알 것' 댓글이 이미 있어 다시 남기지 않음")
     else:
         labeled = post_notes(gh, repo_slug, number, notes_text)
-        done.append("'사람이 알 것' 댓글 남김" + (", h:notes 붙임" if labeled else ""))
+        done.append("'사람이 알 것' 댓글 남김" + (", baton:notes 붙임" if labeled else ""))
     progress = gh.get_issue_progress(repo_slug, number)
     if progress.state.upper() == "OPEN":
         gh.close_issue(repo_slug, number)

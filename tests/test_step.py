@@ -47,7 +47,7 @@ class StepHarnessEnv:
         self.push_fails = False
 
         self.state: dict[str, Any] = {
-            "labels": ["h:impl"],
+            "labels": ["baton:impl"],
             "comments": [],
             "pr_state": "OPEN",
             "pr_mergeable": "MERGEABLE",
@@ -298,7 +298,7 @@ class StepModeTest(unittest.TestCase):
     def test_step_run_creates_decision_without_human_label_for_escalate_sites(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             env = StepHarnessEnv(Path(tmp))
-            env.state["labels"] = ["h:verify"]
+            env.state["labels"] = ["baton:verify"]
             lead = env.make_lead()
             (lead.issue_dir / "verify.1.json").write_text(
                 json.dumps({"head": env.sha, "passed": False, "failed_command": "pytest"}),
@@ -306,7 +306,7 @@ class StepModeTest(unittest.TestCase):
             )
             (lead.issue_dir / "verify.1.log").write_text("SECRET_KEY=topsecret123\nFAIL\n", encoding="utf-8")
             lead.runtime_path.write_text(
-                json.dumps({"stage": "h:verify", "stage_started_at": 1000.0, "verify_bounces": 2, "pr_number": 42}),
+                json.dumps({"stage": "baton:verify", "stage_started_at": 1000.0, "verify_bounces": 2, "pr_number": 42}),
                 encoding="utf-8",
             )
 
@@ -318,11 +318,11 @@ class StepModeTest(unittest.TestCase):
             self.assertEqual(lines[0], "결과: 판단 필요: send_back_limit")
             dec_path = lead.issue_dir / "decision-1.json"
             self.assertEqual(lines[2], str(dec_path))
-            self.assertNotIn("h:human", env.state["labels"])
+            self.assertNotIn("baton:human", env.state["labels"])
 
             dec = json.loads(dec_path.read_text(encoding="utf-8"))
             self.assertEqual(dec["kind"], "send_back_limit")
-            self.assertEqual(dec["stage"], "h:verify")
+            self.assertEqual(dec["stage"], "baton:verify")
             self.assertEqual(dec["head"], env.sha)
             self.assertEqual(dec["pr"], 42)
             self.assertNotIn("\n", dec["reason"])
@@ -359,7 +359,7 @@ class StepModeTest(unittest.TestCase):
             self.assertEqual(lines[0], "결과: 판단 필요: pr_publish_failed")
             self.assertNotIn("ghp_secret1234567890", buf.getvalue())
             self.assertIn("[REDACTED]", lines[1])
-            self.assertNotIn("h:human", env.state["labels"])
+            self.assertNotIn("baton:human", env.state["labels"])
 
     def test_worker_blocked_stops_immediately_in_decision_mode_but_not_script_mode(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -390,14 +390,14 @@ class StepModeTest(unittest.TestCase):
     def test_step_run_stops_at_ship_wait_and_timeout(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             env = StepHarnessEnv(Path(tmp))
-            env.state["labels"] = ["h:review"]
+            env.state["labels"] = ["baton:review"]
             lead = env.make_lead()
             (lead.issue_dir / "review.1.json").write_text(
                 json.dumps({"head": env.sha, "findings": []}),
                 encoding="utf-8",
             )
             lead.runtime_path.write_text(
-                json.dumps({"stage": "h:review", "stage_started_at": 1000.0, "active_review_index": 1}),
+                json.dumps({"stage": "baton:review", "stage_started_at": 1000.0, "active_review_index": 1}),
                 encoding="utf-8",
             )
 
@@ -407,9 +407,9 @@ class StepModeTest(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertLessEqual(len(lines), 3)
             self.assertEqual(lines[0], "결과: ship-wait")
-            self.assertIn("h:ship-wait", env.state["labels"])
+            self.assertIn("baton:ship-wait", env.state["labels"])
 
-            # Already in h:ship-wait also returns 0 without waiting for merge
+            # Already in baton:ship-wait also returns 0 without waiting for merge
             buf2 = io.StringIO()
             rc2 = lead.step_run(out=buf2)
             self.assertEqual(rc2, 0)
@@ -418,7 +418,7 @@ class StepModeTest(unittest.TestCase):
         # --max-minutes timeout returns 11
         with tempfile.TemporaryDirectory() as tmp:
             env = StepHarnessEnv(Path(tmp))
-            env.state["labels"] = ["h:impl"]
+            env.state["labels"] = ["baton:impl"]
             env.state["terminals"]["t-impl"] = {
                 "address": "t-impl",
                 "name": "baton-sandbox-77-impl",
@@ -438,7 +438,7 @@ class StepModeTest(unittest.TestCase):
     def test_decide_send_back_allows_once_then_stops_again(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             env = StepHarnessEnv(Path(tmp))
-            env.state["labels"] = ["h:verify"]
+            env.state["labels"] = ["baton:verify"]
             lead = env.make_lead()
             (lead.issue_dir / "impl.json").write_text(
                 json.dumps({"head": env.sha, "title": "t", "summary": "s"}),
@@ -449,7 +449,7 @@ class StepModeTest(unittest.TestCase):
                 encoding="utf-8",
             )
             lead.runtime_path.write_text(
-                json.dumps({"stage": "h:verify", "stage_started_at": 1000.0, "verify_bounces": 2, "pr_number": 42}),
+                json.dumps({"stage": "baton:verify", "stage_started_at": 1000.0, "verify_bounces": 2, "pr_number": 42}),
                 encoding="utf-8",
             )
 
@@ -459,7 +459,7 @@ class StepModeTest(unittest.TestCase):
             rc = lead.step_decide("send-back", note="check edge case TOKEN=ghp_1234567890abcdef", out=out)
             self.assertEqual(rc, 0)
             self.assertEqual(out.getvalue().strip(), "기록: send-back")
-            self.assertIn("h:impl", env.state["labels"])
+            self.assertIn("baton:impl", env.state["labels"])
             self.assertFalse((lead.issue_dir / "impl.json").exists())
             self.assertTrue((lead.issue_dir / "impl.1.json").exists())
 
@@ -486,7 +486,7 @@ class StepModeTest(unittest.TestCase):
     def test_decide_retry_checks_reruns_failed_and_waits(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             env = StepHarnessEnv(Path(tmp), checks_required=True)
-            env.state["labels"] = ["h:verify"]
+            env.state["labels"] = ["baton:verify"]
             lead = env.make_lead()
             (lead.issue_dir / "verify.1.json").write_text(
                 json.dumps({"head": env.sha, "passed": True}),
@@ -497,7 +497,7 @@ class StepModeTest(unittest.TestCase):
                 encoding="utf-8",
             )
             lead.runtime_path.write_text(
-                json.dumps({"stage": "h:verify", "stage_started_at": 1000.0, "verify_bounces": 2, "pr_number": 42}),
+                json.dumps({"stage": "baton:verify", "stage_started_at": 1000.0, "verify_bounces": 2, "pr_number": 42}),
                 encoding="utf-8",
             )
 
@@ -520,10 +520,10 @@ class StepModeTest(unittest.TestCase):
     def test_decide_dismiss_review_and_rejections(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             env = StepHarnessEnv(Path(tmp))
-            env.state["labels"] = ["h:impl"]
+            env.state["labels"] = ["baton:impl"]
             lead = env.make_lead()
             (lead.issue_dir / "decision-1.json").write_text(
-                json.dumps({"id": 1, "kind": "worker_stalled", "reason": "stalled", "stage": "h:impl"}),
+                json.dumps({"id": 1, "kind": "worker_stalled", "reason": "stalled", "stage": "baton:impl"}),
                 encoding="utf-8",
             )
             # Wrong stage -> rejected, decision stays open
@@ -533,8 +533,8 @@ class StepModeTest(unittest.TestCase):
             self.assertEqual(len(rej.getvalue().splitlines()), 1)
             self.assertNotIn("choice", json.loads((lead.issue_dir / "decision-1.json").read_text()))
 
-            # Switch to h:review with high finding
-            env.state["labels"] = ["h:review"]
+            # Switch to baton:review with high finding
+            env.state["labels"] = ["baton:review"]
             (lead.issue_dir / "review.1.json").write_text(
                 json.dumps(
                     {
@@ -547,7 +547,7 @@ class StepModeTest(unittest.TestCase):
             lead.runtime_path.write_text(
                 json.dumps(
                     {
-                        "stage": "h:review",
+                        "stage": "baton:review",
                         "stage_started_at": 1000.0,
                         "active_review_index": 1,
                         "review_bounces": 1,
@@ -564,7 +564,7 @@ class StepModeTest(unittest.TestCase):
             rc = lead.step_decide("dismiss-review", note="tested safe in caller", out=ok)
             self.assertEqual(rc, 0)
             self.assertEqual(ok.getvalue().strip(), "기록: dismiss-review")
-            self.assertIn("h:ship-wait", env.state["labels"])
+            self.assertIn("baton:ship-wait", env.state["labels"])
 
             rt = json.loads(lead.runtime_path.read_text(encoding="utf-8"))
             self.assertTrue(
@@ -607,14 +607,14 @@ class StepModeTest(unittest.TestCase):
             out2 = io.StringIO()
             self.assertEqual(lead.step_decide("ask-human", note="API 키를 어디에 둘까요? sk-1234567890abcdef1234", out=out2), 0)
             self.assertEqual(out2.getvalue().strip(), "기록: ask-human")
-            self.assertIn("h:human", env.state["labels"])
-            self.assertIn("h:needs-you", env.state["labels"])
+            self.assertIn("baton:human", env.state["labels"])
+            self.assertIn("baton:needs-you", env.state["labels"])
             human_comments = [c["body"] for c in env.state["comments"] if c["body"].startswith(HUMAN_COMMENT_MARKER)]
             self.assertEqual(len(human_comments), 1)
             self.assertIn("API 키를 어디에 둘까요?", human_comments[0])
             self.assertNotIn("sk-1234567890abcdef1234", human_comments[0])
 
-            # step_run while h:human is set returns exit 2 immediately
+            # step_run while baton:human is set returns exit 2 immediately
             err_buf = io.StringIO()
             self.assertEqual(lead.step_run(out=err_buf), 2)
             self.assertTrue(err_buf.getvalue().startswith("결과: 오류: "))
@@ -643,23 +643,23 @@ class StepModeTest(unittest.TestCase):
             lines = buf.getvalue().splitlines()
             self.assertIn("판단 상한(3회) 초과", lines[0])
             self.assertFalse((lead.issue_dir / "decision-4.json").exists())
-            self.assertIn("h:human", env.state["labels"])
-            self.assertIn("h:needs-you", env.state["labels"])
+            self.assertIn("baton:human", env.state["labels"])
+            self.assertIn("baton:needs-you", env.state["labels"])
 
     def test_step_status_and_cli_integration(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             env = StepHarnessEnv(Path(tmp))
-            env.state["labels"] = ["h:verify", "h:needs-you"]
+            env.state["labels"] = ["baton:verify", "baton:needs-you"]
             lead = env.make_lead()
             lead.runtime_path.write_text(
                 json.dumps(
                     {
-                        "stage": "h:verify",
+                        "stage": "baton:verify",
                         "pr_number": 42,
                         "history": [
-                            {"at": "11:00", "stage": "h:ready", "result": "worktree 생성", "note": "h/77"},
-                            {"at": "11:05", "stage": "h:impl", "result": "PR 생성", "note": "#42"},
-                            {"at": "11:10", "stage": "h:verify", "result": "검증 #1 실패", "note": "TOKEN=ghp_1234567890abcdef"},
+                            {"at": "11:00", "stage": "baton:ready", "result": "worktree 생성", "note": "h/77"},
+                            {"at": "11:05", "stage": "baton:impl", "result": "PR 생성", "note": "#42"},
+                            {"at": "11:10", "stage": "baton:verify", "result": "검증 #1 실패", "note": "TOKEN=ghp_1234567890abcdef"},
                         ],
                     }
                 ),
@@ -679,8 +679,8 @@ class StepModeTest(unittest.TestCase):
             self.assertEqual(rc, 0)
             lines = status_buf.getvalue().splitlines()
             self.assertLessEqual(len(lines), 5)
-            self.assertIn("h:verify", lines[0])
-            self.assertIn("h:needs-you", lines[0])
+            self.assertIn("baton:verify", lines[0])
+            self.assertIn("baton:needs-you", lines[0])
             self.assertIn("#42", lines[1])
             self.assertIn(env.sha[:8], lines[1])
             self.assertIn("PR 생성", lines[2])
@@ -717,20 +717,20 @@ class StepModeTest(unittest.TestCase):
     def test_script_mode_lead_unchanged(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             env = StepHarnessEnv(Path(tmp))
-            env.state["labels"] = ["h:verify"]
+            env.state["labels"] = ["baton:verify"]
             lead = env.make_lead()
             (lead.issue_dir / "verify.1.json").write_text(
                 json.dumps({"head": env.sha, "passed": False, "failed_command": "pytest"}),
                 encoding="utf-8",
             )
             lead.runtime_path.write_text(
-                json.dumps({"stage": "h:verify", "stage_started_at": 1000.0, "verify_bounces": 2}),
+                json.dumps({"stage": "baton:verify", "stage_started_at": 1000.0, "verify_bounces": 2}),
                 encoding="utf-8",
             )
             rc = lead.run(once=True)
             self.assertEqual(rc, 0)
-            self.assertIn("h:human", env.state["labels"])
-            self.assertIn("h:needs-you", env.state["labels"])
+            self.assertIn("baton:human", env.state["labels"])
+            self.assertIn("baton:needs-you", env.state["labels"])
             self.assertFalse((lead.issue_dir / "decision-1.json").exists())
             act, _, _, _ = lead.step()
             self.assertIsInstance(act, Wait)
@@ -770,7 +770,7 @@ class StepModeTest(unittest.TestCase):
     def test_review_high_limit_restart_worker_advances_review_index(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             env = StepHarnessEnv(Path(tmp))
-            env.state["labels"] = ["h:review"]
+            env.state["labels"] = ["baton:review"]
             env.state["terminals"]["t-rev"] = {
                 "address": "t-rev",
                 "name": "baton-sandbox-77-review",
@@ -787,7 +787,7 @@ class StepModeTest(unittest.TestCase):
             lead.runtime_path.write_text(
                 json.dumps(
                     {
-                        "stage": "h:review",
+                        "stage": "baton:review",
                         "stage_started_at": 1000.0,
                         "active_review_index": 1,
                         "review_bounces": 1,
@@ -815,7 +815,7 @@ class StepModeTest(unittest.TestCase):
         # 1. Mixed runs: reruns only latest failed non-STALE check
         with tempfile.TemporaryDirectory() as tmp:
             env = StepHarnessEnv(Path(tmp), checks_required=True)
-            env.state["labels"] = ["h:verify"]
+            env.state["labels"] = ["baton:verify"]
             env.state["check_runs"] = [
                 {
                     "name": "ci-pass",
@@ -867,7 +867,7 @@ class StepModeTest(unittest.TestCase):
                 encoding="utf-8",
             )
             lead.runtime_path.write_text(
-                json.dumps({"stage": "h:verify", "stage_started_at": 1000.0, "verify_bounces": 2, "pr_number": 42}),
+                json.dumps({"stage": "baton:verify", "stage_started_at": 1000.0, "verify_bounces": 2, "pr_number": 42}),
                 encoding="utf-8",
             )
             self.assertEqual(lead.step_run(out=io.StringIO()), 10)
@@ -878,7 +878,7 @@ class StepModeTest(unittest.TestCase):
         # 2. head_oid mismatch rejected without rerun
         with tempfile.TemporaryDirectory() as tmp:
             env = StepHarnessEnv(Path(tmp), checks_required=True)
-            env.state["labels"] = ["h:verify"]
+            env.state["labels"] = ["baton:verify"]
             env.state["check_head_oid"] = "0000000000000000000000000000000000000000"
             lead = env.make_lead()
             (lead.issue_dir / "verify.1.json").write_text(json.dumps({"head": env.sha, "passed": True}), encoding="utf-8")
@@ -898,7 +898,7 @@ class StepModeTest(unittest.TestCase):
         # 3. checks_timeout with no failed runs resumes waiting without gh run rerun
         with tempfile.TemporaryDirectory() as tmp:
             env = StepHarnessEnv(Path(tmp), checks_required=True)
-            env.state["labels"] = ["h:verify"]
+            env.state["labels"] = ["baton:verify"]
             env.state["check_runs"] = [
                 {
                     "name": "ci-pass",
@@ -920,7 +920,7 @@ class StepModeTest(unittest.TestCase):
                 encoding="utf-8",
             )
             lead.runtime_path.write_text(
-                json.dumps({"stage": "h:verify", "stage_started_at": 1000.0, "checks_started_at": 1000.0, "pr_number": 42}),
+                json.dumps({"stage": "baton:verify", "stage_started_at": 1000.0, "checks_started_at": 1000.0, "pr_number": 42}),
                 encoding="utf-8",
             )
             env.clock[0] = 3000.0
@@ -937,7 +937,7 @@ class StepModeTest(unittest.TestCase):
         # 4. checks_timeout with a failed run reruns only the failed run
         with tempfile.TemporaryDirectory() as tmp:
             env = StepHarnessEnv(Path(tmp), checks_required=True)
-            env.state["labels"] = ["h:verify"]
+            env.state["labels"] = ["baton:verify"]
             env.state["check_runs"] = [
                 {
                     "name": "ci-pass",
@@ -969,7 +969,7 @@ class StepModeTest(unittest.TestCase):
         # 5. checks_failed_limit with no failed run IDs is rejected
         with tempfile.TemporaryDirectory() as tmp:
             env = StepHarnessEnv(Path(tmp), checks_required=True)
-            env.state["labels"] = ["h:verify"]
+            env.state["labels"] = ["baton:verify"]
             env.state["check_runs"] = [
                 {
                     "name": "ci-pass",
@@ -1007,7 +1007,7 @@ class StepModeTest(unittest.TestCase):
             lead.runtime_path.write_text(
                 json.dumps(
                     {
-                        "stage": "h:impl",
+                        "stage": "baton:impl",
                         "stage_started_at": 1000.0,
                         "nudge_count": 1,
                         "worker_turns": {"implementer": 1},
@@ -1102,10 +1102,10 @@ class StepModeTest(unittest.TestCase):
                 self.assertNotIn("ghp_secret1234567890", cli_st_out2.getvalue())
 
     def test_review_send_back_rejected_without_review_json_and_max_minutes_non_wait(self) -> None:
-        # 1. h:review worker_blocked without review JSON rejects send-back
+        # 1. baton:review worker_blocked without review JSON rejects send-back
         with tempfile.TemporaryDirectory() as tmp:
             env = StepHarnessEnv(Path(tmp))
-            env.state["labels"] = ["h:review"]
+            env.state["labels"] = ["baton:review"]
             env.state["terminals"]["t-rev"] = {
                 "address": "t-rev",
                 "name": "baton-sandbox-77-review",
@@ -1124,19 +1124,19 @@ class StepModeTest(unittest.TestCase):
         # 2. --max-minutes=0 stops after non-Wait action (ChangeStage) without continuing loop
         with tempfile.TemporaryDirectory() as tmp:
             env = StepHarnessEnv(Path(tmp))
-            env.state["labels"] = ["h:ready"]
+            env.state["labels"] = ["baton:ready"]
             lead = env.make_lead()
             buf = io.StringIO()
             rc = lead.step_run(max_minutes=0, out=buf)
             self.assertEqual(rc, 11)
             self.assertEqual(buf.getvalue().splitlines()[0], "결과: 시간 초과")
-            self.assertIn("h:impl", env.state["labels"])
+            self.assertIn("baton:impl", env.state["labels"])
 
     def test_review_and_ship_wait_bounce_limits_allow_once_then_stop(self) -> None:
-        # h:review review_high_limit -> send-back -> 2nd high finding stops immediately
+        # baton:review review_high_limit -> send-back -> 2nd high finding stops immediately
         with tempfile.TemporaryDirectory() as tmp:
             env = StepHarnessEnv(Path(tmp))
-            env.state["labels"] = ["h:review"]
+            env.state["labels"] = ["baton:review"]
             lead = env.make_lead()
             (lead.issue_dir / "impl.json").write_text(
                 json.dumps({"head": env.sha, "title": "t", "summary": "s"}),
@@ -1149,7 +1149,7 @@ class StepModeTest(unittest.TestCase):
             lead.runtime_path.write_text(
                 json.dumps(
                     {
-                        "stage": "h:review",
+                        "stage": "baton:review",
                         "stage_started_at": 1000.0,
                         "active_review_index": 1,
                         "review_bounces": 1,
@@ -1160,15 +1160,15 @@ class StepModeTest(unittest.TestCase):
             )
             self.assertEqual(lead.step_run(out=io.StringIO()), 10)
             self.assertEqual(lead.step_decide("send-back", note="fix high", out=io.StringIO()), 0)
-            self.assertIn("h:impl", env.state["labels"])
+            self.assertIn("baton:impl", env.state["labels"])
             rt = json.loads(lead.runtime_path.read_text(encoding="utf-8"))
             self.assertEqual(rt["review_bounces"], 2)
 
-            # Implementer fixes, verify passes -> back to h:review with review.2.json high finding -> stops immediately
+            # Implementer fixes, verify passes -> back to baton:review with review.2.json high finding -> stops immediately
             new_sha = "c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"
             env.sha = new_sha
-            env.state["labels"] = ["h:review"]
-            rt["stage"] = "h:review"
+            env.state["labels"] = ["baton:review"]
+            rt["stage"] = "baton:review"
             rt["active_review_index"] = 2
             rt["active_review_head"] = new_sha
             lead.runtime_path.write_text(json.dumps(rt), encoding="utf-8")
@@ -1182,19 +1182,19 @@ class StepModeTest(unittest.TestCase):
             self.assertEqual(buf.getvalue().splitlines()[0], "결과: 판단 필요: review_high_limit")
             self.assertTrue((lead.issue_dir / "decision-2.json").exists())
 
-        # h:ship-wait CONFLICTING base_update_failed -> send-back -> stalled update_base stops immediately
+        # baton:ship-wait CONFLICTING base_update_failed -> send-back -> stalled update_base stops immediately
         with tempfile.TemporaryDirectory() as tmp:
             env = StepHarnessEnv(Path(tmp))
-            env.state["labels"] = ["h:ship-wait", "h:needs-you"]
+            env.state["labels"] = ["baton:ship-wait", "baton:needs-you"]
             env.state["pr_mergeable"] = "CONFLICTING"
             lead = env.make_lead()
             lead.runtime_path.write_text(
-                json.dumps({"stage": "h:ship-wait", "stage_started_at": 1000.0, "base_updates": 2, "pr_number": 42}),
+                json.dumps({"stage": "baton:ship-wait", "stage_started_at": 1000.0, "base_updates": 2, "pr_number": 42}),
                 encoding="utf-8",
             )
             self.assertEqual(lead.step_run(out=io.StringIO()), 10)
             self.assertEqual(lead.step_decide("send-back", note="rebase manually", out=io.StringIO()), 0)
-            self.assertIn("h:impl", env.state["labels"])
+            self.assertIn("baton:impl", env.state["labels"])
             rt = json.loads(lead.runtime_path.read_text(encoding="utf-8"))
             self.assertEqual(rt["base_updates"], 2)
             self.assertTrue(rt["in_update_base"])
