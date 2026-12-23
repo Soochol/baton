@@ -33,6 +33,8 @@ baton은 `/home/dev/code/baton/bin/baton`에 있는 CLI다. Hermes cron이 1분�
 
 사용자가 chore가 아닌 티켓에 plain을 고르면 그대로 붙인다. baton은 plain을 종류·크기·위험으로 막지 않는다. matt(Matt Pocock 스킬 한 세션)는 사용자가 직접 고를 때만 `--lead matt`로 붙인다.
 
+진행 중인 세션이 `--from`으로 올리는 후속 이슈는 종류와 상관없이 baton이 `lead:plain`을 붙인다. 이 표로 정하지 않는다.
+
 에이전트와 모델은 사용자가 정해 둔 기본값을 쓴다. `baton setup show`가 저장소별 실제 값을 보여 준다. 이슈의 `lead:claude`·`lead:agy` 라벨은 그 기본값보다 앞서므로, `--lead <claude|agy>`는 사용자가 이 티켓만 다른 에이전트로 하자고 할 때 붙인다. 기본값을 바꾸는 일은 **setup-baton** 스킬이 맡는다.
 
 ## 등록
