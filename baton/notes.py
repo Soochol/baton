@@ -80,6 +80,10 @@ def collect_notes(gh: GitHubClient, repo_slug: str) -> list[NotesEntry]:
     return entries
 
 
+def has_deploy_work(entry: NotesEntry) -> bool:
+    return entry.fields is not None and not is_none(entry.fields.get(DEPLOY_FIELD, ""))
+
+
 def _write_field(out: TextIO, heading: str, entries: Sequence[NotesEntry], field: str) -> None:
     chosen = [entry for entry in entries if entry.fields is not None and not is_none(entry.fields.get(field, ""))]
     if not chosen:
@@ -109,6 +113,16 @@ def write_notes(entries: Sequence[NotesEntry], out: TextIO) -> None:
         out.write(f"\n두 칸 모두 {NONE_VALUE} ({len(quiet)}건)\n")
         for entry in quiet:
             out.write(f"{entry.ticket} {entry.title}\n")
+
+
+def write_deploy_notes(entries: Sequence[NotesEntry], out: TextIO) -> None:
+    unread = sum(entry.fields is None for entry in entries)
+    if any(has_deploy_work(entry) for entry in entries):
+        _write_field(out, DEPLOY_FIELD, entries, DEPLOY_FIELD)
+    else:
+        out.write(f"{DEPLOY_FIELD}이 없습니다.\n")
+    if unread:
+        out.write(f"\n양식에 맞는 댓글이 없어 확인하지 못한 이슈 {unread}건은 --deploy 없이 봅니다.\n")
 
 
 def clear_notes(gh: GitHubClient, entries: Sequence[NotesEntry]) -> None:

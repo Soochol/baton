@@ -14,7 +14,7 @@ baton은 `/home/dev/code/baton/bin/baton`에 있는 CLI다. Hermes cron이 1분�
 | `baton:ready` | baton이 받을 차례. 다음 tick이 세션을 띄운다 |
 | `baton:impl` | 세션 진행 중 |
 | `baton:direct` | baton이 아니라 사용자와 대화 중인 세션이 직접 구현 중(`/ticket direct`). baton은 받지 않는다 |
-| `baton:human`, `baton:needs-you` | 세션이 질문을 남기고 멈춤. 사람이 답한 뒤 `baton:human`을 떼면 이어간다 |
+| `baton:human`, `baton:needs-you` | 세션이 질문을 남기고 멈춤. `baton answer <owner/name>#<번호> "<답>"`이 답을 댓글로 남기고 `baton:human`을 떼면 다음 tick에 이어간다. 답은 사용자가 정한 것만 넣는다 |
 | `baton:followup` | 보류된 이슈. 사람이 `baton:ready`를 붙이기 전에는 실행되지 않는다. 세션은 후속 이슈를 보통 바로 실행(`baton:ready`)으로 올리고, 위험·운영 서버·비밀값·배포·실계좌를 건드리는 일, 측정이 먼저인 일, 3단계를 넘는 후속의 후속만 보류한다. 정책·제품 결정은 세션이 정해 바로 실행하고 `baton:notes`로 알린다 |
 | `baton:notes` | 사람이 알 것이 있다(배포 때 사람이 손으로 할 일, 이슈와 다르게 정한 것, 또는 세션이 마무리 댓글을 남기지 않음). 아래 "사람이 알 것" 절에서 모아 보고 뗀다 |
 | `lead:claude`, `lead:agy` | 세션 에이전트. 없으면 저장소 `[lead] agent` |
@@ -65,9 +65,9 @@ baton은 `/home/dev/code/baton/bin/baton`에 있는 CLI다. Hermes cron이 1분�
 
 ## 사람이 알 것
 
-`baton notes list`가 `baton:notes` 이슈의 마무리 댓글에서 "배포 때 할 일"과 "에이전트가 대신 정한 것"을 한 목록으로 모은다. 저장소 하나만 보려면 `--repo <저장소 경로>`. 배포 전에는 이 목록의 "배포 때 할 일"을 사용자에게 보고한다.
+`baton notes list`가 `baton:notes` 이슈의 마무리 댓글에서 "배포 때 할 일"과 "에이전트가 대신 정한 것"을 한 목록으로 모은다. 저장소 하나만 보려면 `--repo <저장소 경로>`. 배포 전에는 `baton notes list --deploy`로 "배포 때 할 일"만 뽑아 사용자에게 보고한다.
 
-사용자가 목록을 확인했다고 하면 `baton notes clear`로 뗀다. 이 명령은 떼는 이슈의 목록을 다시 출력하므로, 그 사이 새로 붙은 이슈가 있으면 그 내용도 보고한다.
+사용자가 목록을 확인했다고 하면 `baton notes clear`로 뗀다. 일부만 확인했으면 `baton notes clear <owner/name>#<번호> ...`로 그 이슈만 뗀다. 이 명령은 떼는 이슈의 목록을 다시 출력하므로, 그 사이 새로 붙은 이슈가 있으면 그 내용도 보고한다.
 
 ## 후속 이슈 정리
 
