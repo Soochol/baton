@@ -11,6 +11,8 @@ from baton.github import ExternalCommandError, GitHubClient, IssueRef
 VALID_KINDS = ("bug", "feature", "chore")
 TITLE_LIMIT = 20
 VALID_SIZES = ("S", "M", "L")
+LARGE_SIZE = "L"
+NO_RISK = "없음"
 REQUIRED_SECTIONS = ("종류", "목표", "수락 기준", "크기", "위험")
 PREDECESSOR_SECTION = "선행"
 ORIGIN_SECTION = "출처"
@@ -137,6 +139,10 @@ def _issue_numbers(sections: dict[str, str], name: str, placeholder: str, errors
 def origin_of(text: str) -> int | None:
     origins = _issue_numbers(_parse_markdown(text)[1], ORIGIN_SECTION, ORIGIN_PLACEHOLDER, [])
     return origins[0] if origins else None
+
+
+def size_of(text: str) -> str:
+    return _parse_markdown(text)[1].get("크기", "").strip()
 
 
 def lint_issue(text: str, *, allowed_risks: Sequence[str] | None = None, require_repro_status: bool = False) -> LintResult:
@@ -286,7 +292,7 @@ def create_issue_from_file(
 
     held_reason = ""
     if not hold and not direct and result.issue.origin is not None:
-        held_reason = chained_followup_reason(gh, repo_slug, result.issue.origin)
+        held_reason = risky_followup_reason(result.issue.risk) or chained_followup_reason(gh, repo_slug, result.issue.origin)
         hold = bool(held_reason)
     if result.issue.origin is not None and not any(value in FLOW_LABEL_MODES for value in lead):
         lead = (*lead, PLAIN_MODE)
@@ -297,6 +303,10 @@ def create_issue_from_file(
         return IssueRef(number=0, url=""), LintResult(ok=False, errors=[str(exc)])
     ref = gh.create_issue(repo_slug, effective_title, result.issue.body, labels=labels)
     return replace(ref, held_reason=held_reason), result
+
+
+def risky_followup_reason(risk: str) -> str:
+    return "" if risk == NO_RISK else f"위험이 {NO_RISK}이 아니어서 자동 실행하지 않고 보류로 올렸습니다(위험: {risk})"
 
 
 def chained_followup_reason(gh: GitHubClient, repo_slug: str, origin: int) -> str:

@@ -181,7 +181,7 @@ class IssueTest(unittest.TestCase):
         self.assertEqual(res.issue.origin, 40)  # type: ignore[union-attr]
         self.assertFalse(lint_issue(VALID_FEATURE + "\n## 출처\n- #40\n- #41\n").ok)
 
-    def _create_from(self, origin_body: str | None, ancestors: dict[int, str] | None = None, lead: tuple[str, ...] = ()) -> tuple[list[list[str]], object]:
+    def _create_from(self, origin_body: str | None, ancestors: dict[int, str] | None = None, lead: tuple[str, ...] = (), text: str = VALID_FEATURE) -> tuple[list[list[str]], object]:
         calls: list[list[str]] = []
         bodies = {40: origin_body, **(ancestors or {})}
 
@@ -199,7 +199,7 @@ class IssueTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             draft = Path(tmp) / "draft.md"
-            draft.write_text(VALID_FEATURE, encoding="utf-8")
+            draft.write_text(text, encoding="utf-8")
             ref, lint = create_issue_from_file(GitHubClient(runner=fake_runner), "vally/baton-sandbox", draft, origin=40, lead=lead)
         self.assertTrue(lint.ok, lint.errors)
         created = [c for c in calls if c[:3] == ["gh", "issue", "create"]]
@@ -221,6 +221,12 @@ class IssueTest(unittest.TestCase):
         with_flow = self._create_from(VALID_FEATURE, lead=("matt",))[0][0]
         self.assertIn("lead:matt", with_flow)
         self.assertNotIn("lead:plain", with_flow)
+
+    def test_risky_followup_is_held_without_the_hold_flag(self) -> None:
+        created, ref = self._create_from(VALID_FEATURE, text=VALID_FEATURE.replace("## 위험\n없음", "## 위험\n주문"))
+        self.assertIn("baton:followup", created[0])
+        self.assertNotIn("baton:ready", created[0])
+        self.assertIn("위험: 주문", ref.held_reason)  # type: ignore[attr-defined]
 
     def test_followups_run_up_to_the_depth_limit(self) -> None:
         followup = lambda origin: VALID_FEATURE + f"\n## 출처\n- #{origin}\n"

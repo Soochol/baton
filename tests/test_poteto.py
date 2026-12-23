@@ -10,6 +10,7 @@ import stat
 import subprocess
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -2514,6 +2515,16 @@ class PlaybookRulesTest(unittest.TestCase):
     def test_matt_and_plain_prompts_leave_out_playbook_rules(self) -> None:
         for mode in ("matt", "plain"):
             self.assertNotIn("플레이북 규칙:", build_poteto_prompt(repo_slug="o/r", issue=self._issue(), mode=mode))
+
+    def test_plain_prompt_asks_for_review_only_when_large(self) -> None:
+        def prompt(size: str) -> str:
+            body = VALID_FEATURE.replace("## 크기\nS", f"## 크기\n{size}")
+            return build_poteto_prompt(repo_slug="o/r", issue=replace(self._issue(), body=body), mode="plain")
+
+        for size in ("S", "M"):
+            self.assertNotIn("독립 리뷰", prompt(size))
+        self.assertIn("독립 리뷰가 끝나면", prompt("L"))
+        self.assertIn("크기 L 규칙:", prompt("L"))
 
 
 if __name__ == "__main__":
