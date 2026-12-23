@@ -1225,7 +1225,8 @@ class PotetoModeTest(IsolatedTickTestCase):
             repo_cfg=cfg_queue_no_req,
         )
         self.assertIn(
-            "필수 검사가 통과하고 독립 검증·리뷰가 끝나면 gh pr edit <PR> --add-label merge-queue로 머지 큐에 올린다. "
+            "독립 검증·리뷰가 끝나면 PR을 올리고 바로 gh pr edit <PR> --add-label merge-queue로 머지 큐에 올린다. "
+            "PR의 필수 검사는 큐가 기다리므로 세션은 기다리지 않는다. "
             "gh pr merge는 쓰지 않는다.",
             p_queue_no_req,
         )
@@ -1234,6 +1235,7 @@ class PotetoModeTest(IsolatedTickTestCase):
         )
         self.assertIsNotNone(wait_command)
         self.assertTrue(Path(wait_command.group(1)).is_file())
+        self.assertNotIn("필수 검사가 통과하고", p_queue_no_req)
         self.assertNotIn("지켜본다", p_queue_no_req)
         self.assertNotIn("필수 검사:", p_queue_no_req)
 
@@ -2357,7 +2359,7 @@ class LeadLabelTest(IsolatedTickTestCase):
         self.assertTrue(prompts[0].startswith("이 이슈를 끝까지 처리한다."))
         self.assertNotIn("/pstack:poteto-mode", prompts[0])
         self.assertNotIn("Matt Pocock", prompts[0])
-        self.assertIn("필수 검사가 통과하고 수락 기준의 증거를 확인하면", prompts[0])
+        self.assertIn("수락 기준의 증거를 확인하면 PR을 올리고 바로", prompts[0])
         self.assertNotIn("독립 검증·리뷰", prompts[0])
         self.assertIn("gh issue comment", prompts[0])
 

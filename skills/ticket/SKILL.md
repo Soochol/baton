@@ -78,7 +78,7 @@ baton 방식이다. direct는 1번까지 같고 그 뒤는 "direct로 하기"를
 2. **작업 폴더**: `git fetch origin` 뒤 `origin/main`에서 새 브랜치와 worktree를 만든다. 사용자의 checkout은 고치지 않는다.
 3. **구현**: 저장소 규칙(`AGENTS.md`와 거기서 가리키는 문서)을 따른다. bug는 고치기 전에 실패하는 시험을 먼저 만든다. 저장소 `baton.toml`의 `[[verify.step]]` 가운데 바뀐 파일에 걸리는 검사와 관련 e2e를 돌린다.
 4. **PR**: 본문에 `Closes #<번호>`를 넣고, 수락 기준마다 증거를 이슈 댓글로 남긴다. 확인하지 못한 기준은 통과로 적지 않는다.
-5. **머지**: 모든 기준이 통과했을 때만 `baton.toml`의 `[merge]` 방식대로 머지한다. `queue`면 그 라벨을 붙인다. 그 뒤에는 타이머로 다시 깨어나 확인하지 않는다. `python3 /home/dev/code/baton/skills/ticket/wait_for_merge.py --repo <owner/name> --pr <PR 번호> --label <라벨>`을 백그라운드로 하나만 돌리고 바로 턴을 끝낸다. 중간에 출력이나 PR 상태를 조회하지 않고, 그 명령이 끝났을 때만 이어서 한다. 출력이 `merged`면 6번으로 간다. `label-removed`면 원인을 고친 뒤 라벨을 다시 붙이고 다시 돌린다. `closed`나 `timeout`(2시간)이면 멈추고 사용자에게 알린다. main에 직접 push하지 않는다.
+5. **머지**: 모든 기준이 통과했을 때만 `baton.toml`의 `[merge]` 방식대로 머지한다. `queue`면 PR을 올리자마자 그 라벨을 붙인다. PR의 CI는 큐가 기다리므로 통과를 기다리지 않는다. `direct`면 필수 검사가 통과한 뒤 머지한다. 라벨을 붙인 뒤에는 타이머로 다시 깨어나 확인하지 않는다. `python3 /home/dev/code/baton/skills/ticket/wait_for_merge.py --repo <owner/name> --pr <PR 번호> --label <라벨>`을 백그라운드로 하나만 돌리고 바로 턴을 끝낸다. 중간에 출력이나 PR 상태를 조회하지 않고, 그 명령이 끝났을 때만 이어서 한다. 출력이 `merged`면 6번으로 간다. `label-removed`면 원인을 고친 뒤 라벨을 다시 붙이고 다시 돌린다. `closed`나 `timeout`(2시간)이면 멈추고 사용자에게 알린다. main에 직접 push하지 않는다.
 6. **마무리**: `/home/dev/code/baton/roles/poteto-rules.md`의 "사람이 알 것" 다섯 칸을 초안 폴더의 `notes.md`에 쓰고 `/home/dev/code/baton/bin/baton direct finish <owner/name>#<번호> --pr <PR 번호> --notes <notes.md>`를 돌린다. 이 명령이 PR 머지를 확인하고, 그 댓글을 남기고(알릴 것이 있으면 `baton:notes`도 붙인다), 열려 있는 이슈를 닫고, `baton:direct`를 뗀다. PR 하나가 이슈 여러 개를 닫으면 이슈마다 돌린다. 그 뒤 자기가 만든 브랜치와 worktree와 초안 폴더를 지운다. 티켓 space와 탭은 그대로 둔다.
 
 여러 건이면 하나가 머지된 뒤 다음을 시작한다.
