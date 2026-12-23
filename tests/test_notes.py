@@ -195,6 +195,47 @@ class NotesTest(unittest.TestCase):
         self.assertEqual(out_io.getvalue(), "사람이 알 것이 없습니다.\n")
 
 
+    def test_deploy_list_leaves_out_other_notes(self) -> None:
+        fake = FakeGitHub()
+        decided = QUIET_NOTES.replace("없음. 이슈대로 했다.", "로그로 확인했다")
+        fake.add_issue(8, labels=["baton:notes"], comments=[f"{HUMAN_NOTES_MARKER}\n{DEPLOY_NOTES}"])
+        fake.add_issue(9, labels=["baton:notes"], comments=[f"{HUMAN_NOTES_MARKER}\n{decided}"])
+        fake.add_issue(10, labels=["baton:notes"], comments=["진행 기록"])
+        _, out, _ = run_cli(fake, ["notes", "list", "--repo", REPO, "--deploy"])
+        self.assertIn("FEED_URL", out)
+        self.assertNotIn("로그로 확인했다", out)
+        self.assertIn("확인하지 못한 이슈 1건", out)
+
+    def test_clear_takes_only_the_named_issues(self) -> None:
+        fake = FakeGitHub()
+        for number in (8, 9):
+            fake.add_issue(number, labels=["baton:notes"], comments=[f"{HUMAN_NOTES_MARKER}\n{DEPLOY_NOTES}"])
+        fake.add_issue(10, labels=[])
+        code, _, err = run_cli(fake, ["notes", "clear", f"{REPO}#8", f"{REPO}#10"])
+        self.assertEqual((code, fake.labels[8]), (1, ["baton:notes"]))
+        self.assertIn("#10", err)
+        self.assertEqual(run_cli(fake, ["notes", "clear", f"{REPO}#8"])[0], 0)
+        self.assertEqual((fake.labels[8], fake.labels[9]), ([], ["baton:notes"]))
+
+
+class AnswerTest(unittest.TestCase):
+    def test_answer_comments_and_lets_the_session_go_on(self) -> None:
+        fake = FakeGitHub()
+        fake.add_issue(7, labels=["baton:impl", "baton:human", "baton:needs-you"])
+        self.assertEqual(run_cli(fake, ["answer", f"{REPO}#7", "A안으로 해"])[0], 0)
+        self.assertEqual(fake.comments[7], ["A안으로 해"])
+        self.assertEqual(fake.labels[7], ["baton:impl", "baton:needs-you"])
+
+    def test_answer_changes_nothing_when_no_one_is_waiting(self) -> None:
+        fake = FakeGitHub()
+        fake.add_issue(7, labels=["baton:impl"])
+        fake.add_issue(8, labels=["baton:human"], state="CLOSED")
+        fake.add_issue(9, labels=["baton:human"])
+        for ticket, text in ((7, "답"), (8, "답"), (9, " ")):
+            self.assertEqual(run_cli(fake, ["answer", f"{REPO}#{ticket}", text])[0], 1)
+            self.assertEqual(fake.comments[ticket], [])
+
+
 class ReproStatusTest(unittest.TestCase):
     def test_a_bug_draft_must_say_whether_the_symptom_was_seen(self) -> None:
         res = lint_issue(BUG_DRAFT, require_repro_status=True)

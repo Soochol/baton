@@ -7,6 +7,7 @@ GitHub 이슈 티켓을 접수해 구현·검증·리뷰를 거쳐 "PR 준비됨
 - `bin/baton`: CLI 진입점 (`python3 -m baton.cli`)
 - `baton/config.py`: `projects.toml`, `models.toml`, 저장소 `baton.toml` 읽기
 - `baton/issue.py`: 이슈 형식 검사(`lint`) 및 등록(`create`)
+- `baton/answer.py`: 세션의 질문에 답하고 `baton:human` 떼기
 - `baton/notes.py`: "사람이 알 것" 댓글 읽기·남기기와 `baton:notes` 모아 보기
 - `baton/direct.py`: 대화 중인 세션이 직접 구현하는 이슈의 등록과 마무리
 - `baton/ticket_space.py`: 대화 중인 세션의 터미널을 티켓 space로 옮기기
@@ -29,8 +30,9 @@ bin/baton init <저장소 경로> [--dry-run] [--pr] [--no-trust]
 bin/baton issue lint <파일>
 bin/baton issue create --repo <경로> --file <파일> [--lead claude|agy|matt ...] [--hold] [--after <번호> ...]
 bin/baton labels ensure --repo <경로>
-bin/baton notes list [--repo <경로>]
-bin/baton notes clear [--repo <경로>]
+bin/baton notes list [--repo <경로>] [--deploy]
+bin/baton notes clear [--repo <경로> | <owner/name>#<번호> ...]
+bin/baton answer <owner/name>#<번호> "<답>"
 bin/baton notes post <owner/name>#<번호> --file <파일>
 bin/baton direct start --repo <경로> --file <파일> [--branch <이름>]
 bin/baton direct finish <owner/name>#<번호> --pr <PR 번호> --notes <파일>
@@ -139,7 +141,7 @@ ticket_space = "vally #{number}"
 - 지시문과 규칙: 첫 줄은 claude면 `/pstack:poteto-mode`, agy면 `/poteto-mode`이고, 저장소·이슈 번호·제목·본문 뒤에 `roles/poteto-rules.md` 규칙(새 브랜치 작업 및 `Closes #<이슈>`, 단계별 `gh issue comment`, 머지 방식, 배포 금지, `baton:human`/`baton:needs-you` 멈춤, 비밀값 금지)을 붙입니다. `[checks] required`가 있으면 필수 검사 이름도 규칙에 포함합니다. poteto 흐름이면 끝에 `roles/poteto-playbook-rules.md`(고른 플레이북 단계를 시작 때 이슈 댓글로 남기고, 단계마다 실행하거나 `skip: 이유`를 남기고, queue 전에 단계별 결과를 댓글로 남김, 독립 검증·리뷰는 1회만 하고 고친 결함은 시험으로 확인, 결함을 고치다 구조적 설계 변경이 필요하거나 이슈의 목표를 이룰 수 없을 때만 멈춤)를 붙입니다.
 - 머지 방식(`[merge]`): `method = "queue"`(기본, `label = "queue"`)이면 필수 검사 통과·독립 검증·리뷰 후 `gh pr edit <PR> --add-label <label>`로 머지 큐에 올리고(`gh pr merge` 금지, `skills/ticket/wait_for_merge.py`를 백그라운드로 돌리고 턴을 끝내 기다림, 라벨 해제 시 원인 수정 후 재등록), `method = "direct"`이면 `gh pr merge <PR> --squash --match-head-commit <검증한 HEAD>`로 머지합니다.
 - `baton:ready`: `baton:impl`이고 poteto 세션 터미널이 살아 있는 티켓 기준 동시 상한(20)을 지킨 뒤, 저장소 경로(`projects.toml` 경로)를 `cwd`로 `hc` 터미널을 먼저 띄우고 성공하면 `baton:ready`를 떼고 `baton:impl`을 붙입니다(라벨 변경 실패 시 터미널을 정리). worktree·브랜치 생성 및 단계 시간 상한 개입은 하지 않습니다.
-- `baton:human` 해제: 세션이 `baton:human`을 붙였다가 사람이 떼면, 세션 터미널이 살아 있을 때는 `"사람이 답했다. 이슈 댓글을 읽고 이어서 진행하라"`를 `hc send`로 전송하고, 죽었으면 같은 지시문 뒤에 `"이어서 진행, 이슈 댓글과 PR 상태부터 확인"`을 붙여 새 세션을 띄웁니다.
+- `baton:human` 해제: 세션이 `baton:human`을 붙였다가 사람이 떼면(`baton answer`가 답 댓글과 함께 뗀다), 세션 터미널이 살아 있을 때는 `"사람이 답했다. 이슈 댓글을 읽고 이어서 진행하라"`를 `hc send`로 전송하고, 죽었으면 같은 지시문 뒤에 `"이어서 진행, 이슈 댓글과 PR 상태부터 확인"`을 붙여 새 세션을 띄웁니다.
 - 이슈가 닫히면(`state = "closed"`, PR의 `Closes`로 닫힌 경우 포함) 해당 세션 터미널을 정리하고 `baton:impl` 라벨을 뗍니다. 세션이 살아 있으면 "사람이 알 것" 댓글이 올라올 때까지 기다리고, 닫힌 지 30분이 지나면 댓글이 없어도 정리합니다. 완료 없이(`NOT_PLANNED`) 닫힌 이슈는 기다리지 않습니다. 열려 있는 동안에는 종료된 터미널을 지우지 않습니다.
 - `baton status`와 `baton models --repo <경로>`에서 간단 모드의 `agent`·`model`을 확인할 수 있습니다.
 - 사용자 리드 설정(`~/.config/baton/lead.toml`, `BATON_LEAD_FILE`로 경로 변경): 기본 에이전트(`agent`)와 에이전트별 모델(`[models]`)을 저장소 `[lead]`보다 앞서 정합니다. 저장소를 고치지 않고 다음 tick부터 적용됩니다. `baton setup show`로 확인하고 `baton setup lead --agent <claude|agy> --model <모델>`, `baton setup model --agent <claude|agy> --model <모델>`, `baton setup reset`으로 바꿉니다. setup-baton 스킬이 이 명령을 씁니다.

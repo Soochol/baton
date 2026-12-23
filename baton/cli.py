@@ -7,6 +7,7 @@ from typing import Sequence
 
 from dataclasses import replace
 
+from baton.answer import answer_ticket
 from baton.config import (
     LEAD_LABEL_CHOICES,
     SESSION_LEAD_MODES,
@@ -27,7 +28,7 @@ from baton.github import ExternalCommandError, GitHubClient
 from baton.init import run_init
 from baton.issue import render_issue_template, create_issue_from_file, lint_issue, resolve_repo_target
 from baton.lead import TicketLead, parse_ticket_ref
-from baton.notes import NotesEntry, clear_notes, collect_notes, notes_errors, post_notes, write_notes
+from baton.notes import NotesEntry, clear_notes, collect_notes, notes_errors, post_notes, write_deploy_notes, write_notes
 from baton.statusboard import redact_secrets
 from baton.tick import collect_status, run_tick
 from baton.ticket_space import move_to_ticket_space
@@ -104,13 +105,25 @@ def _notes_entries(gh: GitHubClient, repo_arg: str | None) -> list[NotesEntry]:
 
 
 def _cmd_notes_list(args: argparse.Namespace) -> int:
-    write_notes(_notes_entries(GitHubClient(), args.repo), sys.stdout)
+    write = write_deploy_notes if args.deploy else write_notes
+    write(_notes_entries(GitHubClient(), args.repo), sys.stdout)
     return 0
+
+
+def _picked_notes_entries(gh: GitHubClient, tickets: Sequence[str]) -> list[NotesEntry]:
+    picked = dict.fromkeys(parse_ticket_ref(ticket) for ticket in tickets)
+    found = {(entry.repo_slug, entry.number): entry for slug in dict.fromkeys(slug for slug, _ in picked) for entry in collect_notes(gh, slug)}
+    missing = [f"{slug}#{number}" for slug, number in picked if (slug, number) not in found]
+    if missing:
+        raise ValueError(f"baton:notes가 없는 이슈입니다: {', '.join(missing)}. 아무것도 떼지 않았습니다")
+    return [found[ref] for ref in picked]
 
 
 def _cmd_notes_clear(args: argparse.Namespace) -> int:
     gh = GitHubClient()
-    entries = _notes_entries(gh, args.repo)
+    if args.tickets and args.repo:
+        raise ValueError("이슈를 고를 때는 --repo를 함께 쓰지 않습니다")
+    entries = _picked_notes_entries(gh, args.tickets) if args.tickets else _notes_entries(gh, args.repo)
     write_notes(entries, sys.stdout)
     clear_notes(gh, entries)
     if entries:
@@ -137,6 +150,16 @@ def _cmd_notes_post(args: argparse.Namespace) -> int:
         return 1
     labeled = post_notes(GitHubClient(), repo_slug, number, text)
     sys.stdout.write(f"남김: {repo_slug}#{number} '사람이 알 것' 댓글{', baton:notes 붙임' if labeled else ''}\n")
+    return 0
+
+
+def _cmd_answer(args: argparse.Namespace) -> int:
+    repo_slug, number = parse_ticket_ref(args.ticket)
+    error = answer_ticket(GitHubClient(), repo_slug, number, args.text)
+    if error:
+        sys.stderr.write(f"오류: {error}\n")
+        return 1
+    sys.stdout.write(f"답함: {repo_slug}#{number}. 다음 tick에 세션이 이어서 진행합니다.\n")
     return 0
 
 
@@ -343,14 +366,21 @@ def build_parser() -> argparse.ArgumentParser:
     notes_sub = p_notes.add_subparsers(dest="notes_command", required=True)
     p_notes_list = notes_sub.add_parser("list", help="baton:notes 이슈의 배포 때 할 일과 대신 정한 것을 한 목록으로 출력")
     p_notes_list.add_argument("--repo", help="저장소 경로 또는 owner/name(생략하면 등록된 저장소 모두)")
+    p_notes_list.add_argument("--deploy", action="store_true", help="배포 때 할 일만 출력")
     p_notes_list.set_defaults(func=_cmd_notes_list)
     p_notes_clear = notes_sub.add_parser("clear", help="목록을 출력한 뒤 그 이슈들에서 baton:notes를 뗀다")
+    p_notes_clear.add_argument("tickets", nargs="*", help="뗄 티켓 (<owner/name>#<번호>). 생략하면 모두")
     p_notes_clear.add_argument("--repo", help="저장소 경로 또는 owner/name(생략하면 등록된 저장소 모두)")
     p_notes_clear.set_defaults(func=_cmd_notes_clear)
     p_notes_post = notes_sub.add_parser("post", help="'사람이 알 것' 댓글을 남기고 알릴 것이 있으면 baton:notes를 붙인다")
     p_notes_post.add_argument("ticket", help="티켓 식별자 (<owner/name>#<번호>)")
     p_notes_post.add_argument("--file", required=True, help="다섯 칸을 채운 '사람이 알 것' 파일")
     p_notes_post.set_defaults(func=_cmd_notes_post)
+
+    p_answer = sub.add_parser("answer", help="세션의 질문에 답을 댓글로 남기고 baton:human을 떼어 이어가게 한다")
+    p_answer.add_argument("ticket", help="티켓 식별자 (<owner/name>#<번호>)")
+    p_answer.add_argument("text", help="답")
+    p_answer.set_defaults(func=_cmd_answer)
 
     p_direct = sub.add_parser("direct", help="대화 중인 세션이 직접 구현하는 이슈의 등록과 마무리")
     direct_sub = p_direct.add_subparsers(dest="direct_command", required=True)
