@@ -125,7 +125,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
 
         def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
             if cmd[:3] == ["gh", "label", "list"]:
-                return FakeResult(0, json.dumps([{"name": "h:ready"}, {"name": "bug"}]))
+                return FakeResult(0, json.dumps([{"name": "baton:ready"}, {"name": "bug"}]))
             if cmd[:3] == ["gh", "label", "create"]:
                 created_names.append(cmd[3])
                 return FakeResult(0, "")
@@ -133,9 +133,9 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
 
         gh = GitHubClient(runner=runner)
         created, skipped = gh.ensure_labels("o/r")
-        self.assertEqual(skipped, ["h:ready"])
-        self.assertIn("h:followup", created)
-        self.assertIn("h:merged", created)
+        self.assertEqual(skipped, ["baton:ready"])
+        self.assertIn("baton:followup", created)
+        self.assertIn("baton:merged", created)
         self.assertIn("lead:claude", created)
         self.assertIn("lead:agy", created)
         self.assertEqual(len(created), len(BATON_LABELS) - 1)
@@ -162,7 +162,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
 
         gh = GitHubClient(runner=runner)
         body = render_statusboard(
-            "h:ship-wait",
+            "baton:ship-wait",
             pr_url="https://github.com/o/r/pull/5",
             status_note="PR 준비됨 (TOKEN=secret12345)",
             reviews=[
@@ -172,7 +172,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                 }
             ],
             followup_issue="#11 (https://github.com/o/r/issues/11)",
-            history=[{"at": "2026-12-13 18:00", "stage": "h:ready", "result": "ok", "note": "ghp_1234567890abcdef"}],
+            history=[{"at": "2026-12-13 18:00", "stage": "baton:ready", "result": "ok", "note": "ghp_1234567890abcdef"}],
         )
         self.assertNotIn("secret12345", body)
         self.assertNotIn("ghp_1234567890abcdef", body)
@@ -208,7 +208,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                     "title": "ship wait",
                     "body": VALID_FEATURE,
                     "author": {"login": "vally"},
-                    "labels": [{"name": "h:ship-wait"}, {"name": "h:needs-you"}],
+                    "labels": [{"name": "baton:ship-wait"}, {"name": "baton:needs-you"}],
                     "state": "OPEN",
                     "url": "https://github.com/vally/baton-sandbox/issues/1",
                 },
@@ -218,7 +218,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                     "title": "ship wait live",
                     "body": VALID_FEATURE,
                     "author": {"login": "vally"},
-                    "labels": [{"name": "h:ship-wait"}, {"name": "h:needs-you"}],
+                    "labels": [{"name": "baton:ship-wait"}, {"name": "baton:needs-you"}],
                     "state": "OPEN",
                     "url": "https://github.com/vally/baton-sandbox/issues/2",
                 },
@@ -228,7 +228,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                     "title": "impl 1",
                     "body": VALID_FEATURE,
                     "author": {"login": "vally"},
-                    "labels": [{"name": "h:impl"}],
+                    "labels": [{"name": "baton:impl"}],
                     "state": "OPEN",
                     "url": "https://github.com/vally/baton-sandbox/issues/3",
                 },
@@ -238,7 +238,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                     "title": "ready 2",
                     "body": VALID_FEATURE,
                     "author": {"login": "vally"},
-                    "labels": [{"name": "h:ready"}],
+                    "labels": [{"name": "baton:ready"}],
                     "state": "OPEN",
                     "url": "https://github.com/vally/baton-sandbox/issues/4",
                 },
@@ -248,7 +248,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                     "title": "ready 3",
                     "body": VALID_FEATURE,
                     "author": {"login": "vally"},
-                    "labels": [{"name": "h:ready"}],
+                    "labels": [{"name": "baton:ready"}],
                     "state": "OPEN",
                     "url": "https://github.com/vally/baton-sandbox/issues/5",
                 },
@@ -338,10 +338,10 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                 err=io.StringIO(),
                 tab_rename_sleep_fn=lambda _: None,
             )
-            self.assertEqual(issue_list_labels, ["h:ready", "h:impl", "h:verify", "h:review", "h:ship-wait"])
+            self.assertEqual(issue_list_labels, ["baton:ready", "baton:impl", "baton:verify", "baton:review", "baton:ship-wait"])
             self.assertEqual(removed_leads, ["t-finished-old"])
             by_num = {d.issue_number: d for d in decisions}
-            self.assertEqual(by_num[1].action, "launch")  # h:ship-wait recovered!
+            self.assertEqual(by_num[1].action, "launch")  # baton:ship-wait recovered!
             self.assertEqual(by_num[2].action, "skip")    # already live
             self.assertEqual(by_num[3].action, "skip")    # already live
             self.assertEqual(by_num[4].action, "launch")  # 2nd active impl slot!
@@ -370,14 +370,14 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
             projects = root / "projects.toml"
             projects.write_text(f'[[project]]\npath = "{repo}"\n', encoding="utf-8")
 
-            # Case A (M1): 2 h:ready tickets already have live leads -> 3rd h:ready must be capped!
+            # Case A (M1): 2 baton:ready tickets already have live leads -> 3rd baton:ready must be capped!
             issues = [
                 {
                     "number": 1,
                     "title": "first",
                     "body": VALID_FEATURE,
                     "author": {"login": "vally"},
-                    "labels": [{"name": "h:ready"}],
+                    "labels": [{"name": "baton:ready"}],
                     "state": "OPEN",
                     "url": "https://github.com/vally/baton-sandbox/issues/1",
                 },
@@ -386,7 +386,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                     "title": "second",
                     "body": VALID_FEATURE,
                     "author": {"login": "vally"},
-                    "labels": [{"name": "h:ready"}],
+                    "labels": [{"name": "baton:ready"}],
                     "state": "OPEN",
                     "url": "https://github.com/vally/baton-sandbox/issues/2",
                 },
@@ -395,7 +395,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                     "title": "third",
                     "body": VALID_FEATURE,
                     "author": {"login": "vally"},
-                    "labels": [{"name": "h:ready"}],
+                    "labels": [{"name": "baton:ready"}],
                     "state": "OPEN",
                     "url": "https://github.com/vally/baton-sandbox/issues/3",
                 },
@@ -434,7 +434,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                     )
                 if cmd[:3] == ["gh", "issue", "list"]:
                     lbl = cmd[cmd.index("--label") + 1]
-                    return FakeResult(0, json.dumps(issues if lbl == "h:ready" else []))
+                    return FakeResult(0, json.dumps(issues if lbl == "baton:ready" else []))
                 return FakeResult(1, "", f"unexpected: {cmd}")
 
             decisions = run_tick(
@@ -483,12 +483,12 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                             "title": "아주 긴 제목으로 스물네 글자가 넘어가면 자른다",
                             "body": VALID_FEATURE,
                             "author": {"login": "vally"},
-                            "labels": [{"name": "h:ready"}],
+                            "labels": [{"name": "baton:ready"}],
                             "state": "OPEN",
                             "url": "https://github.com/vally/baton-sandbox/issues/10",
                         }
                     ]
-                    return FakeResult(0, json.dumps(one if lbl == "h:ready" else []))
+                    return FakeResult(0, json.dumps(one if lbl == "baton:ready" else []))
                 return FakeResult(1, "", f"unexpected: {cmd}")
 
             err_buf = io.StringIO()
@@ -559,7 +559,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
             deleted_branches: list[list[str]] = []
 
             state: dict[str, object] = {
-                "labels": ["h:ready"],
+                "labels": ["baton:ready"],
                 "issue_state": "OPEN",
                 # Ordinary comment accidentally containing "PR 준비됨" must NOT suppress <!-- baton:ready -->!
                 "comments": [{"id": 1, "body": "참고: 곧 PR 준비됨 상태가 됩니다."}],
@@ -772,7 +772,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                         return FakeResult(0, json.dumps({"ended": True, "reason": "exited"}))
                     for t in state["terminals"]:  # type: ignore[attr-defined]
                         if (
-                            "h:impl" in state["labels"]  # type: ignore[operator]
+                            "baton:impl" in state["labels"]  # type: ignore[operator]
                             and t["labels"]["harness.role"] == "implementer"
                             and t["state"] == "live"
                         ):
@@ -809,7 +809,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                                     0, json.dumps({"children": [{"address": t["address"]}], "ended": True, "reason": "children"})
                                 )
                         if (
-                            "h:review" in state["labels"]  # type: ignore[operator]
+                            "baton:review" in state["labels"]  # type: ignore[operator]
                             and t["labels"]["harness.role"] == "reviewer"
                             and t["state"] == "live"
                             and t["turn"] == 0
@@ -854,7 +854,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
             def fake_sleep(sec: float) -> None:
                 sleeps.append(sec)
                 clock[0] += sec
-                if "h:ship-wait" in state["labels"]:  # type: ignore[operator]
+                if "baton:ship-wait" in state["labels"]:  # type: ignore[operator]
                     state["ship_wait_polls"] = int(state["ship_wait_polls"]) + 1  # type: ignore[arg-type]
                     if state["ship_wait_polls"] >= 2:
                         state["pr"]["state"] = "MERGED"  # type: ignore[index]
@@ -898,10 +898,10 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                 self.assertIsNotNone(r1)
                 assert r1 is not None
                 self.assertEqual(r1.head, sha1)
-                # Follow-up issue created once with h:followup (NOT h:ready)
+                # Follow-up issue created once with baton:followup (NOT baton:ready)
                 self.assertEqual(len(followup_creates), 1)
-                self.assertIn("h:followup", followup_creates[0])
-                self.assertNotIn("h:ready", followup_creates[0])
+                self.assertIn("baton:followup", followup_creates[0])
+                self.assertNotIn("baton:ready", followup_creates[0])
                 self.assertIn("후속: #9 리뷰 지적 1건", followup_creates[0])
                 # Ready comment posted despite "PR 준비됨" in ordinary comment, and Merged comment posted
                 ready_comments = [c for c in state["comments"] if c["body"].startswith(READY_COMMENT_MARKER)]  # type: ignore[index]
@@ -909,11 +909,11 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                 self.assertEqual(len(ready_comments), 1)
                 self.assertEqual(len(merged_comments), 1)
                 self.assertIn(merge_sha, merged_comments[0]["body"])
-                # h:ship-wait reported blocked and slept 60s before merge, then closed issue, cleaned worktree/branches, done!
+                # baton:ship-wait reported blocked and slept 60s before merge, then closed issue, cleaned worktree/branches, done!
                 self.assertEqual(sleeps, [60, 60])
                 self.assertIn("blocked", statuses)
                 self.assertEqual(statuses[-1], "done")
-                self.assertEqual(state["labels"], ["h:merged"])
+                self.assertEqual(state["labels"], ["baton:merged"])
                 self.assertEqual(state["issue_state"], "CLOSED")
                 self.assertEqual(len(issue_closes), 1)
                 self.assertEqual(len(worktree_removes), 1)
@@ -923,7 +923,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                 self.assertNotIn("t-lead-self", killed_or_removed)
                 self.assertNotIn("baton-sandbox-9", killed_or_removed)
 
-                # Idempotency check in h:merged
+                # Idempotency check in baton:merged
                 comment_count_before = len(state["comments"])  # type: ignore[arg-type]
                 act_again, done_again, _, _ = lead.step()
                 self.assertIsInstance(act_again, CompleteMerged)
@@ -938,7 +938,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
             repo.mkdir()
             (repo / "baton.toml").write_text('[verify]\nlocal = []\n[workspace]\nworktrees = "../wt"\n', encoding="utf-8")
 
-            state: dict[str, object] = {"labels": ["h:ship-wait", "h:needs-you"], "comments": []}
+            state: dict[str, object] = {"labels": ["baton:ship-wait", "baton:needs-you"], "comments": []}
 
             def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
                 if cmd[:3] == ["gh", "repo", "view"]:
@@ -1010,8 +1010,8 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
             act, finished, _, labels = lead.step()
             self.assertIsInstance(act, EscalateHuman)
             self.assertFalse(finished)
-            self.assertIn("h:human", labels)
-            self.assertIn("h:needs-you", labels)
+            self.assertIn("baton:human", labels)
+            self.assertIn("baton:needs-you", labels)
             self.assertTrue(any("머지 없이 닫혔습니다" in c["body"] for c in state["comments"]))  # type: ignore[index]
 
     def test_ship_wait_conflict_reopened_pr_and_missing_worktree_remote_race(self) -> None:
@@ -1042,7 +1042,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                 "mergeable": "CONFLICTING",
             }
             state: dict[str, object] = {
-                "labels": ["h:ship-wait", "h:needs-you"],
+                "labels": ["baton:ship-wait", "baton:needs-you"],
                 "issue_state": "OPEN",
                 "comments": [{"id": 1, "body": f"{READY_COMMENT_MARKER}\nPR 준비됨"}],
                 "prs": [pr_old, pr_new],
@@ -1126,8 +1126,8 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                 hc=HcClient(runner=runner),
                 status_reporter=lambda s: True,
             )
-            # Pre-seed runtime with CLOSED PR #20 (M2), ship_announced=True, and base_updates=2 (2 consecutive failures -> h:human)
-            rt = lead._load_runtime("h:ship-wait")
+            # Pre-seed runtime with CLOSED PR #20 (M2), ship_announced=True, and base_updates=2 (2 consecutive failures -> baton:human)
+            rt = lead._load_runtime("baton:ship-wait")
             rt["pr_number"] = 20
             rt["ship_announced"] = True
             rt["base_updates"] = 2
@@ -1136,26 +1136,26 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
             # 1. M2 picks up new OPEN PR #25 and detects 2nd CONFLICTING -> EscalateHuman once
             act1, _, _, labels1 = lead.step()
             self.assertEqual(act1, EscalateHuman(reason="기본 브랜치와 충돌합니다"))
-            self.assertIn("h:human", labels1)
-            self.assertIn("h:needs-you", labels1)
-            self.assertEqual(lead._load_runtime("h:ship-wait")["pr_number"], 25)
+            self.assertIn("baton:human", labels1)
+            self.assertIn("baton:needs-you", labels1)
+            self.assertEqual(lead._load_runtime("baton:ship-wait")["pr_number"], 25)
             conflict_comments = [c for c in state["comments"] if c["body"].startswith(CONFLICT_COMMENT_MARKER)]  # type: ignore[index]
             self.assertEqual(len(conflict_comments), 1)
 
-            # 2. While h:human is attached and STILL CONFLICTING, step() waits blocked and does NOT post duplicate comment
-            state["labels"] = ["h:ship-wait", "h:human", "h:needs-you"]
+            # 2. While baton:human is attached and STILL CONFLICTING, step() waits blocked and does NOT post duplicate comment
+            state["labels"] = ["baton:ship-wait", "baton:human", "baton:needs-you"]
             act2, _, _, _ = lead.step()
-            self.assertEqual(act2, Wait(lead_status="blocked", reason="h:human 대기 중"))
+            self.assertEqual(act2, Wait(lead_status="blocked", reason="baton:human 대기 중"))
             conflict_comments = [c for c in state["comments"] if c["body"].startswith(CONFLICT_COMMENT_MARKER)]  # type: ignore[index]
             self.assertEqual(len(conflict_comments), 1)
 
-            # 3. Conflict resolved -> MERGEABLE + human removes BOTH h:human & h:needs-you -> resets base_updates and restores h:needs-you for h:ship-wait
+            # 3. Conflict resolved -> MERGEABLE + human removes BOTH baton:human & baton:needs-you -> resets base_updates and restores baton:needs-you for baton:ship-wait
             pr_new["mergeable"] = "MERGEABLE"
-            state["labels"] = ["h:ship-wait"]
+            state["labels"] = ["baton:ship-wait"]
             act3, _, _, labels3 = lead.step()
-            self.assertEqual(act3, Wait(lead_status="blocked", reason="h:ship-wait 머지 대기 중"))
-            self.assertIn("h:needs-you", labels3)
-            self.assertEqual(lead._load_runtime("h:ship-wait")["base_updates"], 0)
+            self.assertEqual(act3, Wait(lead_status="blocked", reason="baton:ship-wait 머지 대기 중"))
+            self.assertIn("baton:needs-you", labels3)
+            self.assertEqual(lead._load_runtime("baton:ship-wait")["base_updates"], 0)
 
             # 4. Merged with missing worktree dir on disk & remote delete race -> prunes worktree & succeeds!
             pr_new["state"] = "MERGED"
@@ -1164,7 +1164,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
             self.assertIsInstance(act4, CompleteMerged)
             self.assertTrue(done4)
             self.assertEqual(len(prunes), 1)
-            self.assertEqual(state["labels"], ["h:merged"])
+            self.assertEqual(state["labels"], ["baton:merged"])
 
     def test_ship_wait_conflict_update_base_full_run_loop_and_skip_review(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1203,7 +1203,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                 "mergeable": "UNKNOWN",
             }
             state: dict[str, object] = {
-                "labels": ["h:ship-wait", "h:needs-you"],
+                "labels": ["baton:ship-wait", "baton:needs-you"],
                 "issue_state": "OPEN",
                 "comments": [{"id": 1, "body": f"{READY_COMMENT_MARKER}\nPR 준비됨"}],
                 "head": sha_old,
@@ -1405,10 +1405,10 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                     # 1st poll: UNKNOWN -> CONFLICTING
                     pr["mergeable"] = "CONFLICTING"
                 elif state["ship_wait_round"] == 2:
-                    # After 1st update_base returned to h:ship-wait (resetting base_updates=0), another PR merges -> 2nd conflict!
+                    # After 1st update_base returned to baton:ship-wait (resetting base_updates=0), another PR merges -> 2nd conflict!
                     pr["mergeable"] = "CONFLICTING"
                 elif state["ship_wait_round"] >= 3:
-                    # After 2nd update_base returned to h:ship-wait: MERGED!
+                    # After 2nd update_base returned to baton:ship-wait: MERGED!
                     pr["state"] = "MERGED"
                     pr["mergeCommit"] = {"oid": merge_commit}
 
@@ -1425,7 +1425,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                     tab_rename_sleep_fn=lambda _: None,
                     now_fn=lambda: clock[0],
                 )
-                rt = lead._load_runtime("h:ship-wait")
+                rt = lead._load_runtime("baton:ship-wait")
                 rt["pr_number"] = 30
                 rt["ship_announced"] = True
                 lead._save_runtime(rt)
@@ -1450,14 +1450,14 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                 self.assertIn("ticket.md:", task_str)
                 # Review was SKIPPED!
                 self.assertEqual(reviewer_launches, [])
-                # History contains "기본 브랜치 반영" and base_updates was reset to 0 upon returning to h:ship-wait
-                rt_end = lead._load_runtime("h:merged")
+                # History contains "기본 브랜치 반영" and base_updates was reset to 0 upon returning to baton:ship-wait
+                rt_end = lead._load_runtime("baton:merged")
                 self.assertEqual(rt_end["base_updates"], 0)
                 self.assertEqual(
                     sum(1 for row in rt_end["history"] if row.get("result") == "기본 브랜치 반영"),
                     2,
                 )
-                self.assertEqual(state["labels"], ["h:merged"])
+                self.assertEqual(state["labels"], ["baton:merged"])
                 self.assertEqual(state["issue_state"], "CLOSED")
 
     def test_update_base_extra_commit_runs_review_and_second_conflict_escalates(self) -> None:
@@ -1479,7 +1479,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
             sha_extra = "eeee000000000000000000000000000000000005"
 
             state: dict[str, object] = {
-                "labels": ["h:verify"],
+                "labels": ["baton:verify"],
                 "comments": [],
                 "head": sha_extra,
             }
@@ -1566,7 +1566,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                 hc=HcClient(runner=runner),
                 status_reporter=lambda s: True,
             )
-            rt = lead._load_runtime("h:verify")
+            rt = lead._load_runtime("baton:verify")
             rt["pr_number"] = 31
             rt["last_bounce_kind"] = "update_base"
             rt["pre_update_head"] = sha_old
@@ -1577,19 +1577,19 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                 encoding="utf-8",
             )
 
-            # 1. Extra commit mixed with merge -> transitions to h:review instead of skipping!
+            # 1. Extra commit mixed with merge -> transitions to baton:review instead of skipping!
             act1, _, _, _ = lead.step()
-            self.assertEqual(act1, ChangeStage(next_stage="h:review"))
+            self.assertEqual(act1, ChangeStage(next_stage="baton:review"))
 
-            # 2. Later in h:ship-wait with base_updates == 2 and CONFLICTING -> escalates to h:human!
-            rt2 = lead._load_runtime("h:ship-wait")
+            # 2. Later in baton:ship-wait with base_updates == 2 and CONFLICTING -> escalates to baton:human!
+            rt2 = lead._load_runtime("baton:ship-wait")
             rt2["base_updates"] = 2
             lead._save_runtime(rt2)
-            state["labels"] = ["h:ship-wait", "h:needs-you"]
+            state["labels"] = ["baton:ship-wait", "baton:needs-you"]
             act2, _, _, labels2 = lead.step()
             self.assertEqual(act2, EscalateHuman(reason="기본 브랜치와 충돌합니다"))
-            self.assertIn("h:human", labels2)
-            self.assertIn("h:needs-you", labels2)
+            self.assertIn("baton:human", labels2)
+            self.assertIn("baton:needs-you", labels2)
 
     def test_update_base_two_consecutive_verify_failures_escalate_and_human_clear_resets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1607,7 +1607,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
             sha2 = "2222000000000000000000000000000000000002"
 
             state: dict[str, object] = {
-                "labels": ["h:verify"],
+                "labels": ["baton:verify"],
                 "comments": [],
                 "head": sha1,
                 "terminals": [
@@ -1708,7 +1708,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                 hc=HcClient(runner=runner),
                 status_reporter=lambda s: True,
             )
-            rt = lead._load_runtime("h:verify")
+            rt = lead._load_runtime("baton:verify")
             rt["in_update_base"] = True
             rt["last_bounce_kind"] = "update_base"
             rt["base_updates"] = 0
@@ -1721,10 +1721,10 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
             )
             act1, _, _, _ = lead.step()
             self.assertEqual(act1.kind, "verify_failed")
-            self.assertEqual(lead._load_runtime("h:impl")["base_updates"], 1)
+            self.assertEqual(lead._load_runtime("baton:impl")["base_updates"], 1)
 
-            # 2nd verify failure during update_base -> escalates to h:human!
-            state["labels"] = ["h:verify"]
+            # 2nd verify failure during update_base -> escalates to baton:human!
+            state["labels"] = ["baton:verify"]
             state["head"] = sha2
             (lead.issue_dir / "verify.2.json").write_text(
                 json.dumps({"head": sha2, "passed": False, "failed_command": "pytest"}),
@@ -1732,14 +1732,14 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
             )
             act2, _, _, labels2 = lead.step()
             self.assertIsInstance(act2, EscalateHuman)
-            self.assertIn("h:human", labels2)
-            self.assertIn("h:needs-you", labels2)
+            self.assertIn("baton:human", labels2)
+            self.assertIn("baton:needs-you", labels2)
 
-            # Human removes h:human -> resets base_updates and in_update_base to 0/False
-            state["labels"] = ["h:verify"]
+            # Human removes baton:human -> resets base_updates and in_update_base to 0/False
+            state["labels"] = ["baton:verify"]
             act3, _, _, _ = lead.step()
             self.assertIsInstance(act3, RunVerify)
-            rt_cleared = lead._load_runtime("h:verify")
+            rt_cleared = lead._load_runtime("baton:verify")
             self.assertEqual(rt_cleared["base_updates"], 0)
             self.assertFalse(rt_cleared["in_update_base"])
 
@@ -1770,7 +1770,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
         git_ok = GitClient(runner=runner_m2_valid)
         self.assertTrue(git_ok.is_only_base_merge(Path("."), prev_head, merge_sha, "origin/main"))
 
-        # L1: removing ONLY h:human while leaving h:needs-you in h:impl resumes and strips h:needs-you
+        # L1: removing ONLY baton:human while leaving baton:needs-you in baton:impl resumes and strips baton:needs-you
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             repo = root / "baton-sandbox"
@@ -1780,7 +1780,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
             wt.mkdir(parents=True)
             (wt / ".git").write_text("gitdir: ...", encoding="utf-8")
 
-            state: dict[str, object] = {"labels": ["h:impl", "h:needs-you"], "comments": []}
+            state: dict[str, object] = {"labels": ["baton:impl", "baton:needs-you"], "comments": []}
 
             def runner_l1(cmd: list[str], cwd: Path | None = None) -> FakeResult:
                 if cmd[:3] == ["gh", "repo", "view"]:
@@ -1852,15 +1852,15 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                 hc=HcClient(runner=runner_l1),
                 status_reporter=lambda s: True,
             )
-            rt = lead._load_runtime("h:impl")
+            rt = lead._load_runtime("baton:impl")
             rt["was_human_blocked"] = True
             rt["nudge_count"] = 1
             lead._save_runtime(rt)
 
             act, _, _, _ = lead.step()
             self.assertEqual(act, LaunchWorker(role="implementer"))
-            self.assertEqual(state["labels"], ["h:impl"])
-            self.assertEqual(lead._load_runtime("h:impl")["nudge_count"], 0)
+            self.assertEqual(state["labels"], ["baton:impl"])
+            self.assertEqual(lead._load_runtime("baton:impl")["nudge_count"], 0)
 
     def test_worker_tab_skipped_without_space_and_warns_on_rename_failure(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1887,7 +1887,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                                 "title": "tab fallback",
                                 "body": VALID_FEATURE,
                                 "author": {"login": "vally"},
-                                "labels": [{"name": "h:impl"}],
+                                "labels": [{"name": "baton:impl"}],
                                 "state": "OPEN",
                                 "url": "https://github.com/vally/baton-sandbox/issues/18",
                             }
@@ -1986,7 +1986,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                 pass
 
             state: dict[str, object] = {
-                "labels": ["h:impl", "h:human", "h:needs-you"],
+                "labels": ["baton:impl", "baton:human", "baton:needs-you"],
                 "terminals": [
                     {
                         "address": "t-lead-15",
@@ -2063,7 +2063,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
             def fake_sleep(s: float) -> None:
                 sleeps.append(s)
                 clock[0] += s
-                state["labels"] = ["h:impl"]
+                state["labels"] = ["baton:impl"]
 
             lead = TicketLead(
                 "vally/baton-sandbox#3",
@@ -2076,7 +2076,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                 sleep_fn=fake_sleep,
                 now_fn=lambda: clock[0],
             )
-            rt = lead._load_runtime("h:impl")
+            rt = lead._load_runtime("baton:impl")
             rt["nudge_count"] = 1
             rt["stage_started_at"] = 0.0
             lead._save_runtime(rt)
@@ -2086,7 +2086,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
 
             self.assertEqual(sleeps, [60])
             self.assertEqual(len(wait_calls), 1)
-            rt_after = lead._load_runtime("h:impl")
+            rt_after = lead._load_runtime("baton:impl")
             self.assertEqual(rt_after["nudge_count"], 0)
             self.assertGreaterEqual(rt_after["stage_started_at"], 5060.0)
 
@@ -2107,7 +2107,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
 
             clock = [1000.0]
             wait_timeouts: list[int] = []
-            state: dict[str, object] = {"labels": ["h:verify"], "comments": [], "head": sha1}
+            state: dict[str, object] = {"labels": ["baton:verify"], "comments": [], "head": sha1}
 
             def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
                 if cmd[:3] == ["gh", "repo", "view"]:
@@ -2205,13 +2205,13 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
             act, _, _, _ = lead.step()
             self.assertIsInstance(act, EscalateHuman)
 
-            # 2. Human clears h:human & h:needs-you WITHOUT changing HEAD -> re-runs verify instead of re-escalating!
-            state["labels"] = ["h:verify"]
+            # 2. Human clears baton:human & baton:needs-you WITHOUT changing HEAD -> re-runs verify instead of re-escalating!
+            state["labels"] = ["baton:verify"]
             act_rerun, _, _, _ = lead.step()
             self.assertIsInstance(act_rerun, RunVerify)
 
             # 3. Verify-2 New Issue #2: during 2nd review on sha2 with runtime.json lost, old review.1.json (head=sha1) is ignored!
-            state["labels"] = ["h:review"]
+            state["labels"] = ["baton:review"]
             state["head"] = sha2
             (lead.issue_dir / "review.1.json").write_text(
                 json.dumps({"head": sha1, "findings": []}), encoding="utf-8"
@@ -2245,7 +2245,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                     return FakeResult(0, json.dumps({"nameWithOwner": "vally/baton-sandbox"}))
                 if cmd[:3] == ["gh", "issue", "list"]:
                     lbl = cmd[cmd.index("--label") + 1]
-                    if lbl != "h:impl":
+                    if lbl != "baton:impl":
                         return FakeResult(0, "[]")
                     return FakeResult(
                         0,
@@ -2256,7 +2256,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                                     "title": "x",
                                     "body": "",
                                     "author": {"login": "vally"},
-                                    "labels": [{"name": "h:impl"}, {"name": "h:needs-you"}],
+                                    "labels": [{"name": "baton:impl"}, {"name": "baton:needs-you"}],
                                     "state": "OPEN",
                                     "url": "https://github.com/vally/baton-sandbox/issues/1",
                                     "createdAt": "2026-12-13T09:00:00Z",
@@ -2304,7 +2304,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
             sha_origin = "bbbb000000000000000000000000000000000002"
             sha_new = "cccc000000000000000000000000000000000003"
             state: dict[str, object] = {
-                "labels": ["h:verify"],
+                "labels": ["baton:verify"],
                 "comments": [],
                 "mergeable": "CONFLICTING",
                 "only_merge": True,
@@ -2390,7 +2390,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                 hc=HcClient(runner=runner),
                 status_reporter=lambda s: True,
             )
-            rt = lead._load_runtime("h:verify")
+            rt = lead._load_runtime("baton:verify")
             rt["pr_number"] = 40
             rt["in_update_base"] = True
             rt["last_bounce_kind"] = "update_base"
@@ -2404,26 +2404,26 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
 
             # M1: EnterShipWait while still CONFLICTING does NOT reset base_updates!
             lead.step()
-            rt_ship = lead._load_runtime("h:ship-wait")
+            rt_ship = lead._load_runtime("baton:ship-wait")
             self.assertEqual(rt_ship["base_updates"], 1)
             self.assertFalse(rt_ship["in_update_base"])
 
             # Once MERGEABLE is observed, base_updates resets to 0
             state["mergeable"] = "MERGEABLE"
             lead.step()
-            self.assertEqual(lead._load_runtime("h:ship-wait")["base_updates"], 0)
+            self.assertEqual(lead._load_runtime("baton:ship-wait")["base_updates"], 0)
 
-            # M2: Transitioning to h:review after update_base clears in_update_base
-            state["labels"] = ["h:verify"]
+            # M2: Transitioning to baton:review after update_base clears in_update_base
+            state["labels"] = ["baton:verify"]
             state["only_merge"] = False
-            rt_m2 = lead._load_runtime("h:verify")
+            rt_m2 = lead._load_runtime("baton:verify")
             rt_m2["in_update_base"] = True
             rt_m2["last_bounce_kind"] = "update_base"
             rt_m2["base_updates"] = 1
             lead._save_runtime(rt_m2)
             act_m2, _, _, _ = lead.step()
-            self.assertEqual(act_m2, ChangeStage(next_stage="h:review"))
-            self.assertFalse(lead._load_runtime("h:review")["in_update_base"])
+            self.assertEqual(act_m2, ChangeStage(next_stage="baton:review"))
+            self.assertFalse(lead._load_runtime("baton:review")["in_update_base"])
 
     def test_verify5_l1_turn_read_before_tab_rename_and_l2_retry_space_lookup(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -2451,7 +2451,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                                 "title": "l1-l2",
                                 "body": VALID_FEATURE,
                                 "author": {"login": "vally"},
-                                "labels": [{"name": "h:impl"}],
+                                "labels": [{"name": "baton:impl"}],
                                 "state": "OPEN",
                                 "url": "https://github.com/vally/baton-sandbox/issues/23",
                             }
@@ -2550,7 +2550,7 @@ class HarnessIntegrationTest(IsolatedTickTestCase):
                 # L1: hc_get_worker happens BEFORE herdr_ls / tab_rename, so launch_turn is 0 (not 1)!
                 lead.step()
                 self.assertEqual(call_order, ["hc_run", "hc_get_worker", "herdr_ls", "tab_rename"])
-                self.assertEqual(lead._load_runtime("h:impl")["worker_turns"]["implementer"], 0)
+                self.assertEqual(lead._load_runtime("baton:impl")["worker_turns"]["implementer"], 0)
 
     def test_selective_verify_steps_and_skip_all(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -2597,7 +2597,7 @@ worktrees = "../wt"
                                 "title": "selective verify",
                                 "body": VALID_FEATURE,
                                 "author": {"login": "vally"},
-                                "labels": [{"name": "h:verify"}],
+                                "labels": [{"name": "baton:verify"}],
                                 "state": "OPEN",
                                 "url": "https://github.com/vally/baton-sandbox/issues/30",
                             }
@@ -2687,7 +2687,7 @@ worktrees = "../wt"
             self.assertTrue(v1["passed"])
             self.assertEqual(v1["ran_commands"], ["echo always", "pytest backend"])
             self.assertEqual(v1["skipped_commands"], ["npm test"])
-            rt1 = lead._load_runtime("h:verify")
+            rt1 = lead._load_runtime("baton:verify")
             self.assertEqual(rt1["history"][-1]["result"], "검증 #1 통과 (2개 실행, 1개 건너뜀)")
             self.assertEqual(rt1["history"][-1]["note"], "")
 
@@ -2708,7 +2708,7 @@ worktrees = "../wt"
             self.assertTrue(v2["passed"])
             self.assertEqual(v2["ran_commands"], [])
             self.assertEqual(v2["skipped_commands"], ["pytest backend"])
-            rt2 = lead._load_runtime("h:verify")
+            rt2 = lead._load_runtime("baton:verify")
             self.assertEqual(rt2["history"][-1]["result"], "검증 #2 건너뜀 (돌릴 명령 없음)")
             self.assertEqual(rt2["history"][-1]["note"], "")
 
@@ -2742,7 +2742,7 @@ worktrees = "../wt"
             now_val = [1000.0]
             long_failed_log = "\n".join(f"line-{i}" for i in range(1, 201))
             state: dict[str, object] = {
-                "labels": ["h:verify"],
+                "labels": ["baton:verify"],
                 "head": sha1,
                 "rollup_head": "0000000000000000000000000000000000000000",
                 "rollup": [],
@@ -2920,7 +2920,7 @@ worktrees = "../wt"
             # 2) rollup headRefOid mismatches sha1 -> waits with waiting_checks=True
             a2, _, _, _ = lead.step()
             self.assertEqual(a2, Wait(lead_status="working", reason="GitHub 검사 대기 중"))
-            self.assertTrue(lead._load_runtime("h:verify")["waiting_checks"])
+            self.assertTrue(lead._load_runtime("baton:verify")["waiting_checks"])
 
             # baton status shows `checks` next to lead status
             out = io.StringIO()
@@ -2981,16 +2981,16 @@ worktrees = "../wt"
             self.assertIn("# lint", log_text)
             self.assertNotIn("# ci-ok", log_text)
 
-            # 5) Next step bounces to h:impl with checks_failed sharing verify_bounces
+            # 5) Next step bounces to baton:impl with checks_failed sharing verify_bounces
             a5, _, _, _ = lead.step()
-            self.assertEqual(a5, SendToWorker(role="implementer", kind="checks_failed", next_stage="h:impl", archive_impl=True))
-            rt5 = lead._load_runtime("h:impl")
+            self.assertEqual(a5, SendToWorker(role="implementer", kind="checks_failed", next_stage="baton:impl", archive_impl=True))
+            rt5 = lead._load_runtime("baton:impl")
             self.assertEqual(rt5["verify_bounces"], 1)
             self.assertFalse(rt5["waiting_checks"])
             self.assertIn("checks.1.log", state["sent_messages"][-1])  # type: ignore[index]
 
-            # 6) New commit on h:verify passes local verify and GitHub checks -> moves to h:review
-            state["labels"] = ["h:verify"]
+            # 6) New commit on baton:verify passes local verify and GitHub checks -> moves to baton:review
+            state["labels"] = ["baton:verify"]
             state["head"] = sha2
             state["rollup_head"] = sha2
             state["rollup"] = [
@@ -3008,8 +3008,8 @@ worktrees = "../wt"
             c2 = json.loads((lead.issue_dir / "checks.2.json").read_text(encoding="utf-8"))
             self.assertTrue(c2["passed"])
             a8, _, _, _ = lead.step()
-            self.assertEqual(a8, ChangeStage(next_stage="h:review"))
-            history_results = [row["result"] for row in lead._load_runtime("h:review")["history"]]
+            self.assertEqual(a8, ChangeStage(next_stage="baton:review"))
+            history_results = [row["result"] for row in lead._load_runtime("baton:review")["history"]]
             self.assertIn("GitHub 검사 #1 실패 (ci-ok, lint)", history_results)
             self.assertIn("GitHub 검사 #2 통과 (ci-ok)", history_results)
 
@@ -3028,7 +3028,7 @@ worktrees = "../wt"
 
             sha1 = "cccc000000000000000000000000000000000001"
             now_val = [1000.0]
-            state: dict[str, object] = {"labels": ["h:verify"], "comments": []}
+            state: dict[str, object] = {"labels": ["baton:verify"], "comments": []}
 
             def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
                 if cmd[:3] == ["gh", "repo", "view"]:
@@ -3134,8 +3134,8 @@ worktrees = "../wt"
             now_val[0] = 1000.0 + 5 * 60 + 1
             act, _, _, _ = lead.step()
             self.assertIsInstance(act, EscalateHuman)
-            self.assertIn("h:human", state["labels"])  # type: ignore[operator]
-            self.assertIn("h:needs-you", state["labels"])  # type: ignore[operator]
+            self.assertIn("baton:human", state["labels"])  # type: ignore[operator]
+            self.assertIn("baton:needs-you", state["labels"])  # type: ignore[operator]
             self.assertEqual(len(state["comments"]), 1)  # type: ignore[arg-type]
             c1 = json.loads((lead.issue_dir / "checks.1.json").read_text(encoding="utf-8"))
             self.assertTrue(c1["timed_out"])
@@ -3145,13 +3145,13 @@ worktrees = "../wt"
             lead.step()
             self.assertEqual(len(state["comments"]), 1)  # type: ignore[arg-type]
 
-            # Clearing h:human bumps min_verify_index & min_checks_index and resets checks_started_at
-            state["labels"] = ["h:verify", "h:needs-you"]
+            # Clearing baton:human bumps min_verify_index & min_checks_index and resets checks_started_at
+            state["labels"] = ["baton:verify", "baton:needs-you"]
             act_verify, _, _, _ = lead.step()
             self.assertEqual(act_verify, RunVerify(head=sha1))
             act_resume, _, _, _ = lead.step()
             self.assertEqual(act_resume, Wait(lead_status="working", reason="GitHub 검사 대기 중"))
-            self.assertEqual(lead._load_runtime("h:verify")["min_checks_index"], 2)
+            self.assertEqual(lead._load_runtime("baton:verify")["min_checks_index"], 2)
 
     def test_verify6_h1_checks_index_uses_json_and_verify_without_log(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -3170,7 +3170,7 @@ worktrees = "../wt"
             sha2 = "2222000000000000000000000000000000000041"
             run_view_calls: list[str] = []
             state: dict[str, object] = {
-                "labels": ["h:verify"],
+                "labels": ["baton:verify"],
                 "head": sha2,
                 "rollup_head": sha2,
                 "rollup": [
@@ -3329,7 +3329,7 @@ worktrees = "../wt"
                 json.dumps({"head": sha1, "passed": True, "failed": [], "timed_out": False}),
                 encoding="utf-8",
             )
-            rt = lead._load_runtime("h:verify")
+            rt = lead._load_runtime("baton:verify")
             rt["min_verify_index"] = 2
             rt["min_checks_index"] = 2
             lead._save_runtime(rt)
@@ -3352,7 +3352,7 @@ worktrees = "../wt"
             a3, _, _, _ = lead.step()
             self.assertEqual(
                 a3,
-                SendToWorker(role="implementer", kind="checks_failed", next_stage="h:impl", archive_impl=True),
+                SendToWorker(role="implementer", kind="checks_failed", next_stage="baton:impl", archive_impl=True),
             )
             self.assertEqual(run_view_calls, ["151048341316"])
             self.assertIn("checks.2.log", state["sent_messages"][-1])  # type: ignore[index]
@@ -3374,7 +3374,7 @@ worktrees = "../wt"
             sha1 = "1111000000000000000000000000000000000042"
             sha2 = "2222000000000000000000000000000000000042"
             state: dict[str, object] = {
-                "labels": ["h:ship-wait", "h:needs-you"],
+                "labels": ["baton:ship-wait", "baton:needs-you"],
                 "head": sha0,
                 "pr_head": sha0,
                 "mergeable": "CONFLICTING",
@@ -3503,11 +3503,11 @@ worktrees = "../wt"
                 hc=HcClient(runner=runner),
                 status_reporter=lambda s: True,
             )
-            # 1) CONFLICTING in h:ship-wait -> update_base (in_update_base=True)
+            # 1) CONFLICTING in baton:ship-wait -> update_base (in_update_base=True)
             a1, _, _, _ = lead.step()
             self.assertEqual(
                 a1,
-                SendToWorker(role="implementer", kind="update_base", next_stage="h:impl", archive_impl=True),
+                SendToWorker(role="implementer", kind="update_base", next_stage="baton:impl", archive_impl=True),
             )
             # 2) Implementer resolves conflict -> PR becomes MERGEABLE! First checks failure -> base_updates becomes 1
             state["head"] = sha1
@@ -3516,31 +3516,31 @@ worktrees = "../wt"
                 json.dumps({"head": sha1, "title": "merge base", "summary": "resolved"}),
                 encoding="utf-8",
             )
-            lead.step()  # PublishPR -> h:verify
+            lead.step()  # PublishPR -> baton:verify
             lead.step()  # RunVerify (empty)
             lead.step()  # CheckPRChecks -> fails
             a_bounce, _, _, _ = lead.step()
             self.assertEqual(
                 a_bounce,
-                SendToWorker(role="implementer", kind="checks_failed", next_stage="h:impl", archive_impl=True),
+                SendToWorker(role="implementer", kind="checks_failed", next_stage="baton:impl", archive_impl=True),
             )
-            rt_mid = lead._load_runtime("h:impl")
+            rt_mid = lead._load_runtime("baton:impl")
             self.assertEqual(rt_mid["base_updates"], 1)
             self.assertTrue(rt_mid["in_update_base"])
 
-            # 3) Next step in h:impl with PR MERGEABLE must NOT reset base_updates!
+            # 3) Next step in baton:impl with PR MERGEABLE must NOT reset base_updates!
             state["head"] = sha2
             (lead.issue_dir / "impl.json").write_text(
                 json.dumps({"head": sha2, "title": "fix checks", "summary": "attempt 2"}),
                 encoding="utf-8",
             )
-            lead.step()  # PublishPR -> h:verify (must keep base_updates == 1)
-            self.assertEqual(lead._load_runtime("h:verify")["base_updates"], 1)
+            lead.step()  # PublishPR -> baton:verify (must keep base_updates == 1)
+            self.assertEqual(lead._load_runtime("baton:verify")["base_updates"], 1)
             lead.step()  # RunVerify (empty)
             lead.step()  # CheckPRChecks -> fails 2nd time
             a_esc, _, _, _ = lead.step()
             self.assertIsInstance(a_esc, EscalateHuman)
-            self.assertIn("h:human", state["labels"])  # type: ignore[operator]
+            self.assertIn("baton:human", state["labels"])  # type: ignore[operator]
 
     def test_verify6_m1_resolved_checks_clears_timer_and_survives_elapsed_timeout(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -3558,7 +3558,7 @@ worktrees = "../wt"
             sha1 = "3333000000000000000000000000000000000043"
             now_val = [1000.0]
             state: dict[str, object] = {
-                "labels": ["h:verify"],
+                "labels": ["baton:verify"],
                 "conclusion": "",
                 "status": "IN_PROGRESS",
             }
@@ -3672,7 +3672,7 @@ worktrees = "../wt"
             )
             lead.step()  # RunVerify (empty)
             lead.step()  # CheckPRChecks -> IN_PROGRESS, sets checks_started_at = 1000.0
-            self.assertEqual(lead._load_runtime("h:verify")["checks_started_at"], 1000.0)
+            self.assertEqual(lead._load_runtime("baton:verify")["checks_started_at"], 1000.0)
 
             # Passed right before timeout
             now_val[0] = 1200.0
@@ -3680,12 +3680,12 @@ worktrees = "../wt"
             state["conclusion"] = "SUCCESS"
             act_pass, _, _, _ = lead.step()
             self.assertEqual(act_pass, CheckPRChecks(head=sha1))
-            self.assertIsNone(lead._load_runtime("h:verify")["checks_started_at"])
+            self.assertIsNone(lead._load_runtime("baton:verify")["checks_started_at"])
 
             # Clock jumps past 5 minutes before next step -> must NOT overwrite with timeout!
             now_val[0] = 2000.0
             act_next, _, _, _ = lead.step()
-            self.assertEqual(act_next, ChangeStage(next_stage="h:review"))
+            self.assertEqual(act_next, ChangeStage(next_stage="baton:review"))
             c1 = json.loads((lead.issue_dir / "checks.1.json").read_text(encoding="utf-8"))
             self.assertTrue(c1["passed"])
             self.assertFalse(c1["timed_out"])
@@ -3753,7 +3753,7 @@ worktrees = "../wt"
                                 "title": "m3 test",
                                 "body": VALID_FEATURE,
                                 "author": {"login": "vally"},
-                                "labels": [{"name": "h:verify"}],
+                                "labels": [{"name": "baton:verify"}],
                                 "state": "OPEN",
                                 "url": "https://github.com/vally/baton-sandbox/issues/45",
                             }
@@ -3980,7 +3980,7 @@ worktrees = "../wt"
                                 "title": "m4 test",
                                 "body": VALID_FEATURE,
                                 "author": {"login": "vally"},
-                                "labels": [{"name": "h:verify"}],
+                                "labels": [{"name": "baton:verify"}],
                                 "state": "OPEN",
                                 "url": "https://github.com/vally/baton-sandbox/issues/46",
                             }
@@ -4085,7 +4085,7 @@ worktrees = "../wt"
                 hdir = state_root / "baton-sandbox" / str(num)
                 hdir.mkdir(parents=True)
                 (hdir / "runtime.json").write_text(
-                    json.dumps({"stage": "h:verify", "stage_started_at": 900.0, "waiting_checks": True}),
+                    json.dumps({"stage": "baton:verify", "stage_started_at": 900.0, "waiting_checks": True}),
                     encoding="utf-8",
                 )
 
@@ -4095,7 +4095,7 @@ worktrees = "../wt"
                     "title": "manual human",
                     "body": VALID_FEATURE,
                     "author": {"login": "vally"},
-                    "labels": [{"name": "h:verify"}, {"name": "h:human"}],
+                    "labels": [{"name": "baton:verify"}, {"name": "baton:human"}],
                     "state": "OPEN",
                     "url": "https://github.com/vally/baton-sandbox/issues/51",
                 },
@@ -4104,7 +4104,7 @@ worktrees = "../wt"
                     "title": "dead lead",
                     "body": VALID_FEATURE,
                     "author": {"login": "vally"},
-                    "labels": [{"name": "h:verify"}],
+                    "labels": [{"name": "baton:verify"}],
                     "state": "OPEN",
                     "url": "https://github.com/vally/baton-sandbox/issues/52",
                 },
@@ -4150,7 +4150,7 @@ worktrees = "../wt"
             self.assertEqual(by_ticket["vally/baton-sandbox#51"]["lead"], "blocked")
             self.assertEqual(by_ticket["vally/baton-sandbox#52"]["lead"], "-")
 
-            # lead.step() also clears waiting_checks in runtime.json when h:human is present
+            # lead.step() also clears waiting_checks in runtime.json when baton:human is present
             lead = TicketLead(
                 "vally/baton-sandbox#51",
                 repo_path=repo,
@@ -4161,7 +4161,7 @@ worktrees = "../wt"
                 status_reporter=lambda s: True,
             )
             lead.step()
-            self.assertFalse(lead._load_runtime("h:verify")["waiting_checks"])
+            self.assertFalse(lead._load_runtime("baton:verify")["waiting_checks"])
 
     def test_fix6_checks_log_cleaning_filtering_limits_and_wording(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -4237,7 +4237,7 @@ worktrees = "../wt"
                                 "title": "fix6 test",
                                 "body": VALID_FEATURE,
                                 "author": {"login": "vally"},
-                                "labels": [{"name": "h:verify"}],
+                                "labels": [{"name": "baton:verify"}],
                                 "state": "OPEN",
                                 "url": "https://github.com/vally/baton-sandbox/issues/55",
                             }
@@ -4343,7 +4343,7 @@ worktrees = "../wt"
 
             # 1) Local verify fail -> "검증 #1 실패 (pytest -q)"
             lead.step()
-            rt = lead._load_runtime("h:verify")
+            rt = lead._load_runtime("baton:verify")
             self.assertEqual(rt["history"][-1]["result"], "검증 #1 실패 (pytest -q)")
 
             # 2) Local verify pass -> "검증 #2 통과 (1개 실행, 0개 건너뜀)"
@@ -4352,7 +4352,7 @@ worktrees = "../wt"
             lead._save_runtime(rt)
             state["verify_exit"] = 0
             lead.step()
-            rt = lead._load_runtime("h:verify")
+            rt = lead._load_runtime("baton:verify")
             self.assertEqual(rt["history"][-1]["result"], "검증 #2 통과 (1개 실행, 0개 건너뜀)")
 
             # 3) Non-required job `test` + required `ci-ok` both fail -> only `test` log fetched & cleaned
@@ -4389,14 +4389,14 @@ worktrees = "../wt"
             self.assertNotIn("2026-12-13T11:50:", log1)
             self.assertNotIn("# ci-ok", log1)
             self.assertEqual(
-                lead._load_runtime("h:verify")["history"][-1]["result"],
+                lead._load_runtime("baton:verify")["history"][-1]["result"],
                 "GitHub 검사 #1 실패 (test, ci-ok)",
             )
 
             # 4) Only required `ci-ok` fails -> fetches `ci-ok` log
             fetched_jobs.clear()
             (lead.issue_dir / "checks.1.json").unlink()
-            rt = lead._load_runtime("h:verify")
+            rt = lead._load_runtime("baton:verify")
             rt["min_checks_index"] = 2
             lead._save_runtime(rt)
             state["rollup"] = [
@@ -4416,7 +4416,7 @@ worktrees = "../wt"
             # 5) 3 long non-required jobs -> each <=120 lines, total <=300 lines, header & tails kept
             fetched_jobs.clear()
             (lead.issue_dir / "checks.2.json").unlink()
-            rt = lead._load_runtime("h:verify")
+            rt = lead._load_runtime("baton:verify")
             rt["min_checks_index"] = 3
             lead._save_runtime(rt)
             state["rollup"] = [
@@ -4465,7 +4465,7 @@ worktrees = "../wt"
 
             # 6) Timeout -> "GitHub 검사 #4 시간 초과"
             (lead.issue_dir / "checks.3.json").unlink()
-            rt = lead._load_runtime("h:verify")
+            rt = lead._load_runtime("baton:verify")
             rt["min_checks_index"] = 4
             lead._save_runtime(rt)
             state["rollup"] = []
@@ -4484,7 +4484,7 @@ worktrees = "../wt"
                 if after_ts.startswith(("검증 #", "GitHub 검사 #")):
                     self.assertNotIn("[", after_ts)
                     self.assertNotIn("]", after_ts)
-            self.assertIn("GitHub 검사 #4 시간 초과", lead._load_runtime("h:human")["history"][-2]["result"])
+            self.assertIn("GitHub 검사 #4 시간 초과", lead._load_runtime("baton:human")["history"][-2]["result"])
             self.assertTrue(posted_boards)
 
     def test_verify7_medium1_step_header_restored_after_tail_slice(self) -> None:
@@ -4585,17 +4585,17 @@ worktrees = "../wt"
 
     def test_verify7_medium2_statusboard_sanitizes_all_history_cells(self) -> None:
         body = render_statusboard(
-            "h:verify",
+            "baton:verify",
             history=[
                 {
                     "at": "2026-12-13\n21:00 | KST",
-                    "stage": "h:verify|check",
+                    "stage": "baton:verify|check",
                     "result": "검증 #1 실패 (pytest -q || true\nand more)",
                     "note": "verify.1.log | line2\ngh_secret=ghp_1234567890abcdef",
                 },
                 {
                     "at": "2026-12-13 21:05",
-                    "stage": "h:verify",
+                    "stage": "baton:verify",
                     "result": "GitHub 검사 #1 실패 (lint | test, ci-ok)",
                     "note": "checks.1.log",
                 },
@@ -4609,8 +4609,8 @@ worktrees = "../wt"
         self.assertEqual(len(table_rows), 2)
         for row in table_rows:
             self.assertEqual(row.count("|"), 5, f"broken table row: {row}")
-        self.assertIn("| 2026-12-13 21:00 / KST | `h:verify/check` | 검증 #1 실패 (pytest -q // true and more) | verify.1.log / line2 gh_secret=[REDACTED] |", table_rows[0])
-        self.assertIn("| 2026-12-13 21:05 | `h:verify` | GitHub 검사 #1 실패 (lint / test, ci-ok) | checks.1.log |", table_rows[1])
+        self.assertIn("| 2026-12-13 21:00 / KST | `baton:verify/check` | 검증 #1 실패 (pytest -q // true and more) | verify.1.log / line2 gh_secret=[REDACTED] |", table_rows[0])
+        self.assertIn("| 2026-12-13 21:05 | `baton:verify` | GitHub 검사 #1 실패 (lint / test, ci-ok) | checks.1.log |", table_rows[1])
 
     def test_verify7_low1_many_jobs_preserve_error_lines_and_name_only_prefix(self) -> None:
         # 80 failed jobs: header (81) + 21 name-only (42) + 59 with error line (177) = 300 lines
@@ -4696,7 +4696,7 @@ worktrees = "../wt"
             clock = [1000.0]
             wait_timeouts: list[int] = []
             state: dict[str, object] = {
-                "labels": ["h:verify"],
+                "labels": ["baton:verify"],
                 "check_status": "IN_PROGRESS",
                 "check_conclusion": "",
                 "comments": [],
@@ -4841,7 +4841,7 @@ worktrees = "../wt"
             )
             rt_dir = lead.issue_dir
             lead.runtime_path.write_text(
-                json.dumps({"stage": "h:verify", "stage_started_at": 1000.0}),
+                json.dumps({"stage": "baton:verify", "stage_started_at": 1000.0}),
                 encoding="utf-8",
             )
 
@@ -4859,16 +4859,16 @@ worktrees = "../wt"
             clock[0] += 40 * 60
             act3, _, _, _ = lead.step()
             self.assertEqual(act3, Wait(lead_status="working", reason="GitHub 검사 대기 중"))
-            self.assertNotIn("h:human", state["labels"])  # type: ignore[operator]
+            self.assertNotIn("baton:human", state["labels"])  # type: ignore[operator]
 
-            # 3) Checks pass at 41m (< 45m checks timeout) -> transitions to h:review
+            # 3) Checks pass at 41m (< 45m checks timeout) -> transitions to baton:review
             clock[0] += 60
             state["check_status"] = "COMPLETED"
             state["check_conclusion"] = "SUCCESS"
             act4, _, _, _ = lead.step()
             self.assertIsInstance(act4, CheckPRChecks)
             act5, _, _, _ = lead.step()
-            self.assertEqual(act5, ChangeStage(next_stage="h:review"))
+            self.assertEqual(act5, ChangeStage(next_stage="baton:review"))
 
 
 if __name__ == "__main__":

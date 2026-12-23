@@ -290,7 +290,7 @@ def create_issue_from_file(
         hold = bool(held_reason)
     if result.issue.origin is not None and not any(value in FLOW_LABEL_MODES for value in lead):
         lead = (*lead, PLAIN_MODE)
-    labels = ["h:direct"] if direct else ["h:followup" if hold else "h:ready", *(lead_label(value) for value in lead)]
+    labels = ["baton:direct"] if direct else ["baton:followup" if hold else "baton:ready", *(lead_label(value) for value in lead)]
     try:
         lead_for_labels(LeadConfig(), labels)
     except ConfigError as exc:

@@ -339,7 +339,7 @@ herdr_space = "myrepo"
                 if cmd[:3] == ["gh", "repo", "view"] and "owner" in cmd:
                     return FakeResult(0, json.dumps({"owner": {"login": "Soochol"}}))
                 if cmd[:3] == ["gh", "issue", "list"]:
-                    if "h:ready" in cmd:
+                    if "baton:ready" in cmd:
                         return FakeResult(
                             0,
                             json.dumps(
@@ -349,7 +349,7 @@ herdr_space = "myrepo"
                                         "title": "Add widget",
                                         "body": VALID_FEATURE,
                                         "author": {"login": "Soochol"},
-                                        "labels": [{"name": "h:ready"}],
+                                        "labels": [{"name": "baton:ready"}],
                                         "state": "OPEN",
                                         "url": "https://github.com/Soochol/vallythevally/issues/42",
                                     }
@@ -393,7 +393,7 @@ herdr_space = "myrepo"
             self.assertIn("vallythevally-baton-wt", text)
             self.assertIn("만듦: [dry-run] Herdr space 'vallythevally-baton' 생성 예정", text)
             self.assertIn("만듦: [dry-run] agy 신뢰 폴더 등록 예정", text)
-            self.assertIn("[dry-run] would_launch: Soochol/vallythevally#42 (h:ready) - h:ready 접수", text)
+            self.assertIn("[dry-run] would_launch: Soochol/vallythevally#42 (baton:ready) - baton:ready 접수", text)
 
     def test_full_init_and_idempotent_rerun(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -407,7 +407,7 @@ herdr_space = "myrepo"
 
             created_labels: list[str] = []
             created_spaces: list[dict[str, object]] = []
-            existing_labels: set[str] = {"h:ready"}
+            existing_labels: set[str] = {"baton:ready"}
 
             def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
                 if cmd == ["gh", "auth", "status"]:

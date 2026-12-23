@@ -39,10 +39,10 @@ from baton.statusboard import redact_secrets
 
 MAX_CONCURRENT_LEADS = 20
 WRAP_UP_GRACE = timedelta(minutes=30)
-NOTES_MISSING_MESSAGE = f"{NOTES_MISSING_MARKER}\n세션이 '사람이 알 것' 댓글을 남기지 않고 끝났습니다. 배포 때 할 일, 바뀐 동작, 확인하지 못한 것을 PR과 댓글에서 직접 확인하고 h:notes를 뗍니다."
+NOTES_MISSING_MESSAGE = f"{NOTES_MISSING_MARKER}\n세션이 '사람이 알 것' 댓글을 남기지 않고 끝났습니다. 배포 때 할 일, 바뀐 동작, 확인하지 못한 것을 PR과 댓글에서 직접 확인하고 baton:notes를 뗍니다."
 TICKET_SPACE_TITLE_LIMIT = 20
-TICK_STAGES = ("h:ready", *ACTIVE_STAGES, "h:ship-wait")
-POTETO_TICK_STAGES = ("h:ready", "h:impl")
+TICK_STAGES = ("baton:ready", *ACTIVE_STAGES, "baton:ship-wait")
+POTETO_TICK_STAGES = ("baton:ready", "baton:impl")
 POTETO_RULES_PATH = BATON_ROOT / "roles" / "poteto-rules.md"
 WAIT_FOR_MERGE_PATH = BATON_ROOT / "skills" / "ticket" / "wait_for_merge.py"
 MATT_FLOW_PATH = BATON_ROOT / "roles" / "matt-flow.md"
@@ -115,7 +115,7 @@ def predecessor_wait_reason(gh: GitHubClient, repo_slug: str, issue_number: int,
             progress = gh.get_issue_progress(repo_slug, number)
         except ExternalCommandError as exc:
             return f"선행 #{number}을 읽지 못함: {exc}"
-        if "h:merged" in progress.labels or (progress.state == "CLOSED" and progress.state_reason == "COMPLETED"):
+        if "baton:merged" in progress.labels or (progress.state == "CLOSED" and progress.state_reason == "COMPLETED"):
             continue
         if progress.state == "CLOSED":
             return f"선행 #{number}이 완료 없이 닫힘: 선행 절을 고치거나 그 이슈를 다시 연다"
@@ -159,7 +159,7 @@ def _collect_live_leads(hc: HcClient, *, cleanup_finished: bool = False) -> dict
 
 def _is_active_impl_issue(issue: Issue) -> bool:
     stage = current_stage(issue.labels)
-    return stage in ACTIVE_STAGES and "h:human" not in issue.labels
+    return stage in ACTIVE_STAGES and "baton:human" not in issue.labels
 
 
 def load_poteto_rules_template(rules_path: Path | None = None) -> str:
@@ -185,7 +185,7 @@ def build_poteto_merge_rule(repo_cfg: RepoConfig | None = None, *, repo_slug: st
             f"python3 {WAIT_FOR_MERGE_PATH} --repo {repo_slug} --pr <PR> --label {label_arg}를 백그라운드로 하나만 돌리고 바로 턴을 끝낸다. "
             "타이머를 걸거나 중간에 상태를 조회하지 않고, 그 명령이 끝났을 때만 이어서 한다. "
             "출력이 merged면 머지된 뒤 할 일을 한다. label-removed면(충돌·CI 실패) 원인을 고쳐 다시 올리고 다시 돌린다. "
-            "closed나 timeout이면 이슈에 상황을 댓글로 남기고 h:human, h:needs-you 라벨을 붙이고 멈춘다."
+            "closed나 timeout이면 이슈에 상황을 댓글로 남기고 baton:human, baton:needs-you 라벨을 붙이고 멈춘다."
         )
     elif merge_cfg.method == "direct":
         rule = (
@@ -322,7 +322,7 @@ def _safe_latest_human_unlabeled_at(
     err: TextIO,
 ) -> str | None:
     try:
-        return gh.get_latest_unlabeled_at(repo_slug, issue_number, label="h:human")
+        return gh.get_latest_unlabeled_at(repo_slug, issue_number, label="baton:human")
     except ExternalCommandError as exc:
         err.write(f"경고: {ticket_id} timeline 조회 실패: {exc}\n")
         return None
@@ -532,8 +532,8 @@ def _collect_poteto_closed_targets(
     live_lead_details: Mapping[str, TerminalInfo],
 ) -> list[tuple[int, bool]]:
     """Return (issue_number, has_h_impl_label) pairs for closed poteto issues needing cleanup."""
-    closed_impl = gh.list_issues(repo_slug, labels=["h:impl"], state="closed")
-    targets: dict[int, bool] = {issue.number: ("h:impl" in issue.labels) for issue in closed_impl}
+    closed_impl = gh.list_issues(repo_slug, labels=["baton:impl"], state="closed")
+    targets: dict[int, bool] = {issue.number: ("baton:impl" in issue.labels) for issue in closed_impl}
     open_numbers = {issue.number for issue in open_issues}
 
     prefix = f"{repo_slug}#"
@@ -548,7 +548,7 @@ def _collect_poteto_closed_targets(
             continue
         issue = gh.get_issue(repo_slug, num)
         if issue.state.upper() == "CLOSED":
-            targets[num] = "h:impl" in issue.labels
+            targets[num] = "baton:impl" in issue.labels
 
     return sorted(targets.items())
 
@@ -679,7 +679,7 @@ def _run_tick_locked(
             if is_poteto:
                 if stage in POTETO_TICK_STAGES and tid in live_tickets:
                     active_impl_tickets.add(tid)
-            elif _is_active_impl_issue(issue) or (stage == "h:ready" and tid in live_tickets):
+            elif _is_active_impl_issue(issue) or (stage == "baton:ready" and tid in live_tickets):
                 active_impl_tickets.add(tid)
 
         space_id: str | None = None
@@ -699,7 +699,7 @@ def _run_tick_locked(
                 ticket_id = f"{repo_slug}#{issue_num}"
                 if ticket_id in live_tickets and _is_wrapping_up(gh, repo_slug, issue_num, err):
                     decisions.append(
-                        TickDecision(ticket_id, "skip", "이슈 닫힘, 세션 마무리 대기", repo_path, issue_num, "h:impl")
+                        TickDecision(ticket_id, "skip", "이슈 닫힘, 세션 마무리 대기", repo_path, issue_num, "baton:impl")
                     )
                     continue
                 if dry_run:
@@ -710,14 +710,14 @@ def _run_tick_locked(
                             "닫힌 이슈 세션·라벨 정리 예정",
                             repo_path,
                             issue_num,
-                            "h:impl",
+                            "baton:impl",
                             space_id,
                         )
                     )
                 else:
                     cleanup_ticket_terminals(hc, ticket_id, skip_terminal=None)
                     if has_impl_label:
-                        gh.edit_issue_labels(repo_slug, issue_num, remove=["h:impl"])
+                        gh.edit_issue_labels(repo_slug, issue_num, remove=["baton:impl"])
                     _set_poteto_human_blocked(repo_path.name, issue_num, False, issues_root=issues_root)
                     _flag_missing_human_notes(gh, repo_slug, issue_num, err)
                     live_tickets.discard(ticket_id)
@@ -729,7 +729,7 @@ def _run_tick_locked(
                             "닫힌 이슈 세션·라벨 정리",
                             repo_path,
                             issue_num,
-                            "h:impl",
+                            "baton:impl",
                             space_id,
                         )
                     )
@@ -740,8 +740,8 @@ def _run_tick_locked(
                 if stage not in POTETO_TICK_STAGES:
                     continue
 
-                if stage == "h:impl":
-                    if "h:human" in issue.labels:
+                if stage == "baton:impl":
+                    if "baton:human" in issue.labels:
                         if not dry_run:
                             _set_poteto_human_blocked(
                                 repo_path.name,
@@ -750,7 +750,7 @@ def _run_tick_locked(
                                 issues_root=issues_root,
                             )
                         decisions.append(
-                            TickDecision(ticket_id, "skip", "h:human 대기 중", repo_path, issue.number, stage)
+                            TickDecision(ticket_id, "skip", "baton:human 대기 중", repo_path, issue.number, stage)
                         )
                         continue
 
@@ -773,7 +773,7 @@ def _run_tick_locked(
                                     TickDecision(
                                         ticket_id,
                                         "would_resume",
-                                        "h:human 해제 — 세션에 재개 메시지 전송 예정",
+                                        "baton:human 해제 — 세션에 재개 메시지 전송 예정",
                                         repo_path,
                                         issue.number,
                                         stage,
@@ -790,13 +790,13 @@ def _run_tick_locked(
                                     latest_unlabeled_at,
                                     issues_root=issues_root,
                                 )
-                                if "h:needs-you" in issue.labels:
-                                    gh.edit_issue_labels(repo_slug, issue.number, remove=["h:needs-you"])
+                                if "baton:needs-you" in issue.labels:
+                                    gh.edit_issue_labels(repo_slug, issue.number, remove=["baton:needs-you"])
                                 decisions.append(
                                     TickDecision(
                                         ticket_id,
                                         "resume",
-                                        "h:human 해제 — 세션에 재개 메시지 전송",
+                                        "baton:human 해제 — 세션에 재개 메시지 전송",
                                         repo_path,
                                         issue.number,
                                         stage,
@@ -831,7 +831,7 @@ def _run_tick_locked(
                                 TickDecision(
                                     ticket_id,
                                     "would_launch",
-                                    "h:human 해제 — 세션 재시작 예정",
+                                    "baton:human 해제 — 세션 재시작 예정",
                                     repo_path,
                                     issue.number,
                                     stage,
@@ -864,13 +864,13 @@ def _run_tick_locked(
                                 latest_unlabeled_at,
                                 issues_root=issues_root,
                             )
-                            if "h:needs-you" in issue.labels:
-                                gh.edit_issue_labels(repo_slug, issue.number, remove=["h:needs-you"])
+                            if "baton:needs-you" in issue.labels:
+                                gh.edit_issue_labels(repo_slug, issue.number, remove=["baton:needs-you"])
                             decisions.append(
                                 TickDecision(
                                     ticket_id,
                                     "launch",
-                                    "h:human 해제 — 세션 재시작",
+                                    "baton:human 해제 — 세션 재시작",
                                     repo_path,
                                     issue.number,
                                     stage,
@@ -887,9 +887,9 @@ def _run_tick_locked(
                     decisions.append(TickDecision(ticket_id, "skip", reason, repo_path, issue.number, stage))
                     continue
 
-                if "h:human" in issue.labels:
+                if "baton:human" in issue.labels:
                     decisions.append(
-                        TickDecision(ticket_id, "skip", "h:human 대기 중", repo_path, issue.number, stage)
+                        TickDecision(ticket_id, "skip", "baton:human 대기 중", repo_path, issue.number, stage)
                     )
                     continue
 
@@ -957,7 +957,7 @@ def _run_tick_locked(
                         TickDecision(
                             ticket_id,
                             "would_launch",
-                            "h:ready 접수 (poteto)",
+                            "baton:ready 접수 (poteto)",
                             repo_path,
                             issue.number,
                             stage,
@@ -979,7 +979,7 @@ def _run_tick_locked(
                         tab_rename_sleep_fn=tab_rename_sleep_fn,
                     )
                     try:
-                        gh.edit_issue_labels(repo_slug, issue.number, add=["h:impl"], remove=["h:ready"])
+                        gh.edit_issue_labels(repo_slug, issue.number, add=["baton:impl"], remove=["baton:ready"])
                     except Exception:
                         try:
                             hc.kill(term_target)
@@ -1007,7 +1007,7 @@ def _run_tick_locked(
                         TickDecision(
                             ticket_id,
                             "launch",
-                            "h:ready 접수 (poteto)",
+                            "baton:ready 접수 (poteto)",
                             repo_path,
                             issue.number,
                             stage,
@@ -1027,9 +1027,9 @@ def _run_tick_locked(
             if stage not in TICK_STAGES:
                 continue
 
-            if "h:human" in issue.labels:
+            if "baton:human" in issue.labels:
                 decisions.append(
-                    TickDecision(ticket_id, "skip", "h:human 대기 중", repo_path, issue.number, stage)
+                    TickDecision(ticket_id, "skip", "baton:human 대기 중", repo_path, issue.number, stage)
                 )
                 continue
 
@@ -1039,7 +1039,7 @@ def _run_tick_locked(
                 )
                 continue
 
-            if stage == "h:ready":
+            if stage == "baton:ready":
                 if issue.author != repo_owner:
                     decisions.append(
                         TickDecision(
@@ -1098,7 +1098,7 @@ def _run_tick_locked(
                     )
                     continue
 
-            reason = "h:ready 접수" if stage == "h:ready" else f"{stage} 리드 복구"
+            reason = "baton:ready 접수" if stage == "baton:ready" else f"{stage} 리드 복구"
             term_name = sanitize_terminal_name(repo_path.name, f"-{issue.number}")
             labels = {"harness.ticket": ticket_id, "harness.role": "lead"}
 
@@ -1127,7 +1127,7 @@ def _run_tick_locked(
                 )
 
             live_tickets.add(ticket_id)
-            if stage == "h:ready":
+            if stage == "baton:ready":
                 active_impl_count += 1
                 live_active_leads += 1
             elif stage in ACTIVE_STAGES:
@@ -1203,12 +1203,12 @@ def collect_status(
                 repo_cfg = None
         repo_slug = gh.resolve_repo_slug(entry.path)
         notes_count += len(gh.list_issues(repo_slug, labels=[NOTES_LABEL], state="all", limit=1000))
-        for issue in gh.list_issues(repo_slug, labels=["h:followup"], state="open"):
-            if current_stage(issue.labels) is None and "h:human" not in issue.labels:
+        for issue in gh.list_issues(repo_slug, labels=["baton:followup"], state="open"):
+            if current_stage(issue.labels) is None and "baton:human" not in issue.labels:
                 followups.append((f"{repo_slug}#{issue.number}", issue.title))
-        for issue in _list_issues_by_labels(gh, repo_slug, (*STAGE_LABELS, "h:human")):
+        for issue in _list_issues_by_labels(gh, repo_slug, (*STAGE_LABELS, "baton:human")):
             stage = current_stage(issue.labels)
-            if stage is None and "h:human" not in issue.labels:
+            if stage is None and "baton:human" not in issue.labels:
                 continue
             ticket_id = f"{repo_slug}#{issue.number}"
             runtime = _find_runtime(entry.path.name, issue.number, issues_root=issues_root)
@@ -1220,8 +1220,8 @@ def collect_status(
             )
             waiting_checks = (
                 not is_poteto
-                and stage == "h:verify"
-                and "h:human" not in issue.labels
+                and stage == "baton:verify"
+                and "baton:human" not in issue.labels
                 and raw_lead_status != "-"
                 and runtime is not None
                 and bool(runtime.get("waiting_checks"))
@@ -1239,7 +1239,7 @@ def collect_status(
                 lead_status = f"{raw_lead_status} checks"
             else:
                 lead_status = raw_lead_status
-            if stage == "h:ready":
+            if stage == "baton:ready":
                 ready_lint = lint_issue(issue.body, allowed_risks=repo_cfg.issue_risks if repo_cfg else None)
                 waiting = predecessor_wait_reason(gh, repo_slug, issue.number, ready_lint.issue.predecessors) if ready_lint.issue else None
                 if waiting:
@@ -1247,9 +1247,9 @@ def collect_status(
             human_turn = (
                 "예"
                 if (
-                    "h:needs-you" in issue.labels
-                    or "h:human" in issue.labels
-                    or stage == "h:ship-wait"
+                    "baton:needs-you" in issue.labels
+                    or "baton:human" in issue.labels
+                    or stage == "baton:ship-wait"
                     or raw_lead_status == "blocked"
                 )
                 else "아니오"
@@ -1265,14 +1265,14 @@ def collect_status(
             )
 
     if rows:
-        out.write(f"{'티켓':<32} {'단계':<12} {'경과':<10} {'사람차례':<8} {'리드'}\n")
+        out.write(f"{'티켓':<32} {'단계':<16} {'경과':<10} {'사람차례':<8} {'리드'}\n")
         out.write("-" * 74 + "\n")
         for r in rows:
-            out.write(f"{r['ticket']:<32} {r['stage']:<12} {r['elapsed']:<10} {r['human_turn']:<8} {r['lead']}\n")
+            out.write(f"{r['ticket']:<32} {r['stage']:<16} {r['elapsed']:<10} {r['human_turn']:<8} {r['lead']}\n")
     else:
         out.write("진행 중인 티켓이 없습니다.\n")
     if followups:
-        out.write("\n기다리는 후속 이슈 (h:ready를 붙이면 실행):\n")
+        out.write("\n기다리는 후속 이슈 (baton:ready를 붙이면 실행):\n")
         for ticket_id, title in followups:
             out.write(f"{ticket_id:<32} {title}\n")
     if notes_count:

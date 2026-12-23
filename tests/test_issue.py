@@ -111,7 +111,7 @@ class IssueTest(unittest.TestCase):
         self.assertEqual(ref.number, 7)
         self.assertEqual(len(calls), 1)
         self.assertIn("--label", calls[0])
-        self.assertIn("h:ready", calls[0])
+        self.assertIn("baton:ready", calls[0])
         self.assertIn("새 기능 추가", calls[0])
 
     def test_create_issue_skips_gh_when_lint_fails(self) -> None:
@@ -209,7 +209,7 @@ class IssueTest(unittest.TestCase):
 
     def test_followup_of_a_first_hand_issue_is_ready(self) -> None:
         created, ref = self._create_from(VALID_FEATURE)
-        self.assertIn("h:ready", created[0])
+        self.assertIn("baton:ready", created[0])
         self.assertEqual(ref.held_reason, "")  # type: ignore[attr-defined]
 
     def test_followup_runs_plain_unless_a_flow_is_given(self) -> None:
@@ -225,24 +225,24 @@ class IssueTest(unittest.TestCase):
     def test_followups_run_up_to_the_depth_limit(self) -> None:
         followup = lambda origin: VALID_FEATURE + f"\n## 출처\n- #{origin}\n"
         created, ref = self._create_from(followup(39), {39: followup(38), 38: VALID_FEATURE})
-        self.assertIn("h:ready", created[0])
+        self.assertIn("baton:ready", created[0])
         self.assertEqual(ref.held_reason, "")  # type: ignore[attr-defined]
 
     def test_followup_beyond_the_depth_limit_is_held(self) -> None:
         followup = lambda origin: VALID_FEATURE + f"\n## 출처\n- #{origin}\n"
         created, ref = self._create_from(followup(39), {39: followup(38), 38: followup(37), 37: VALID_FEATURE})
-        self.assertIn("h:followup", created[0])
-        self.assertNotIn("h:ready", created[0])
+        self.assertIn("baton:followup", created[0])
+        self.assertNotIn("baton:ready", created[0])
         self.assertIn("3단계를 넘어", ref.held_reason)  # type: ignore[attr-defined]
 
     def test_followup_whose_ancestor_cannot_be_read_is_held(self) -> None:
         created, ref = self._create_from(VALID_FEATURE + "\n## 출처\n- #39\n")
-        self.assertIn("h:followup", created[0])
+        self.assertIn("baton:followup", created[0])
         self.assertIn("#39을 읽지 못해", ref.held_reason)  # type: ignore[attr-defined]
 
     def test_followup_whose_origin_cannot_be_read_is_held(self) -> None:
         created, ref = self._create_from(None)
-        self.assertIn("h:followup", created[0])
+        self.assertIn("baton:followup", created[0])
         self.assertIn("읽지 못해", ref.held_reason)  # type: ignore[attr-defined]
 
     def test_title_must_fit_twenty_characters(self) -> None:

@@ -926,7 +926,7 @@ class TicketLead:
             }
             json_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             msg = f"검증 #{idx} 건너뜀 (돌릴 명령 없음)"
-            self._record_history(runtime, "h:verify", msg, "")
+            self._record_history(runtime, "baton:verify", msg, "")
             self._log(msg)
             return
 
@@ -1005,7 +1005,7 @@ class TicketLead:
         else:
             result_msg = f"검증 #{idx} 실패 ({failed_command})"
             history_note = log_path.name
-        self._record_history(runtime, "h:verify", result_msg, history_note)
+        self._record_history(runtime, "baton:verify", result_msg, history_note)
         self._log(result_msg)
 
     def _write_checks_timeout_artifact(self, head: str, runtime: dict[str, Any]) -> None:
@@ -1019,7 +1019,7 @@ class TicketLead:
         runtime["waiting_checks"] = False
         runtime["checks_started_at"] = None
         msg = f"GitHub 검사 #{idx} 시간 초과"
-        self._record_history(runtime, "h:verify", msg, "")
+        self._record_history(runtime, "baton:verify", msg, "")
         self._log(msg)
 
     def _check_pr_checks(self, head: str, pr: PullRequest | None, runtime: dict[str, Any]) -> bool:
@@ -1071,7 +1071,7 @@ class TicketLead:
             runtime["checks_started_at"] = None
             names_str = ", ".join(failed_names)
             msg = f"GitHub 검사 #{idx} 실패 ({names_str})"
-            self._record_history(runtime, "h:verify", msg, log_path.name)
+            self._record_history(runtime, "baton:verify", msg, log_path.name)
             self._log(msg)
             return True
 
@@ -1093,7 +1093,7 @@ class TicketLead:
             runtime["checks_started_at"] = None
             names_str = ", ".join(required)
             msg = f"GitHub 검사 #{idx} 통과 ({names_str})"
-            self._record_history(runtime, "h:verify", msg, "")
+            self._record_history(runtime, "baton:verify", msg, "")
             self._log(msg)
             return True
 
@@ -1152,7 +1152,7 @@ class TicketLead:
         for f in non_high:
             lines.append(f"- [{f.severity}] `{redact_secrets(f.file)}`: {redact_secrets(f.summary)}")
         body = "\n".join(lines) + "\n"
-        ref = self.gh.create_issue(self.repo_slug, title, body, labels=["h:followup"])
+        ref = self.gh.create_issue(self.repo_slug, title, body, labels=["baton:followup"])
         runtime["followup_issue_number"] = ref.number
         runtime["followup_issue_url"] = ref.url
         self._save_runtime(runtime)
@@ -1262,7 +1262,7 @@ class TicketLead:
 
         self._report_status("blocked")
         runtime["was_human_blocked"] = True
-        to_add = [lbl for lbl in ("h:human", "h:needs-you") if lbl not in issue.labels]
+        to_add = [lbl for lbl in ("baton:human", "baton:needs-you") if lbl not in issue.labels]
         if to_add:
             self.gh.edit_issue_labels(self.repo_slug, issue.number, add=to_add)
         safe_reason = redact_secrets(reason)
@@ -1274,18 +1274,18 @@ class TicketLead:
             )
             if not already_posted:
                 self.gh.add_comment(self.repo_slug, issue.number, f"{CONFLICT_COMMENT_MARKER}\n{safe_reason}")
-                self._record_history(runtime, stage or "-", "h:human", safe_reason)
+                self._record_history(runtime, stage or "-", "baton:human", safe_reason)
             runtime["conflict_announced"] = True
         else:
             self.gh.add_comment(
                 self.repo_slug, issue.number, f"{HUMAN_COMMENT_MARKER}\n사람 개입이 필요합니다: {safe_reason}"
             )
-            self._record_history(runtime, stage or "-", "h:human", safe_reason)
-        self._sync_statusboard(runtime, "h:human", f"사람 확인 필요: {' '.join(safe_reason.splitlines()).strip()}")
+            self._record_history(runtime, stage or "-", "baton:human", safe_reason)
+        self._sync_statusboard(runtime, "baton:human", f"사람 확인 필요: {' '.join(safe_reason.splitlines()).strip()}")
         self._save_runtime(runtime)
         one_line = " ".join(safe_reason.splitlines()).strip()
         self._last_step_meta = _StepMeta(escalated_human=True, reason=one_line)
-        updated_labels = list(dict.fromkeys([*issue.labels, "h:human", "h:needs-you"]))
+        updated_labels = list(dict.fromkeys([*issue.labels, "baton:human", "baton:needs-you"]))
         return EscalateHuman(reason=reason, kind=kind), False, has_live_children, updated_labels
 
     def _impl_nudge_message(
@@ -1349,16 +1349,16 @@ class TicketLead:
             self._bump_min_checks_index(runtime)
             return
         target_stage = plan.next_stage or stage
-        if target_stage == "h:impl":
+        if target_stage == "baton:impl":
             self._archive_impl_json()
-        if plan.effect == "send_back" and stage in ("h:verify", "h:review", "h:ship-wait"):
+        if plan.effect == "send_back" and stage in ("baton:verify", "baton:review", "baton:ship-wait"):
             self._bump_min_verify_index(runtime)
             self._bump_min_checks_index(runtime)
             return
         if plan.effect == "restart_worker":
-            if stage == "h:verify":
+            if stage == "baton:verify":
                 self._bump_min_verify_index(runtime)
-            elif stage == "h:review":
+            elif stage == "baton:review":
                 self._ensure_review_path(runtime, worktree_head, advance_if_exists=True)
 
     def _gather_snapshot(self, *, decision_mode: bool = False, update_runtime: bool = True) -> _LeadSnapshot:
@@ -1369,7 +1369,7 @@ class TicketLead:
         runtime = self._load_runtime(stage)
 
         if update_runtime:
-            if "h:human" in issue.labels:
+            if "baton:human" in issue.labels:
                 runtime["was_human_blocked"] = True
                 runtime["waiting_checks"] = False
             elif runtime.get("was_human_blocked"):
@@ -1386,14 +1386,14 @@ class TicketLead:
                 runtime["waiting_checks"] = False
                 self._bump_min_verify_index(runtime)
                 self._bump_min_checks_index(runtime)
-                if stage == "h:ship-wait":
-                    if "h:needs-you" not in issue.labels:
-                        self.gh.edit_issue_labels(self.repo_slug, issue.number, add=["h:needs-you"])
-                        issue = replace(issue, labels=[*issue.labels, "h:needs-you"])
-                elif "h:needs-you" in issue.labels:
-                    self.gh.edit_issue_labels(self.repo_slug, issue.number, remove=["h:needs-you"])
-                    issue = replace(issue, labels=[lbl for lbl in issue.labels if lbl != "h:needs-you"])
-                self._log("h:human 해제 감지 — 단계 타이머와 재촉·반송 횟수 초기화")
+                if stage == "baton:ship-wait":
+                    if "baton:needs-you" not in issue.labels:
+                        self.gh.edit_issue_labels(self.repo_slug, issue.number, add=["baton:needs-you"])
+                        issue = replace(issue, labels=[*issue.labels, "baton:needs-you"])
+                elif "baton:needs-you" in issue.labels:
+                    self.gh.edit_issue_labels(self.repo_slug, issue.number, remove=["baton:needs-you"])
+                    issue = replace(issue, labels=[lbl for lbl in issue.labels if lbl != "baton:needs-you"])
+                self._log("baton:human 해제 감지 — 단계 타이머와 재촉·반송 횟수 초기화")
 
             if stage and runtime.get("stage") != stage:
                 runtime["stage"] = stage
@@ -1440,7 +1440,7 @@ class TicketLead:
                 stamp_head=str(runtime.get("active_review_head") or worktree_head or ""),
                 require_head=False,
             )
-        elif stage == "h:review":
+        elif stage == "baton:review":
             latest_review = _latest_numbered_path(self.issue_dir, "review", ".json")
             if latest_review is not None:
                 candidate = _parse_review_artifact(latest_review[1], require_head=True)
@@ -1464,7 +1464,7 @@ class TicketLead:
         checks_timeout_seconds = max(1, int(self.repo_cfg.checks.timeout_minutes)) * 60
         checks_elapsed = 0.0
         if (
-            stage == "h:verify"
+            stage == "baton:verify"
             and checks_required
             and verify_art is not None
             and verify_art.passed
@@ -1477,7 +1477,7 @@ class TicketLead:
                 checks_elapsed = max(0.0, self._now() - float(runtime["checks_started_at"]))
         skip_review_after_verify = False
         if (
-            stage == "h:verify"
+            stage == "baton:verify"
             and verify_art is not None
             and verify_art.passed
             and sha_matches(verify_art.head, worktree_head)
@@ -1577,7 +1577,7 @@ class TicketLead:
         history_note = kind
 
         if kind == "update_base":
-            if stage == "h:ship-wait":
+            if stage == "baton:ship-wait":
                 runtime["in_update_base"] = True
                 runtime["pre_update_head"] = worktree_head or ""
             else:
@@ -1593,7 +1593,7 @@ class TicketLead:
             task_override = self._build_update_base_task(base_branch)
             if extra_note:
                 task_override = f"{task_override}\n\n추가 지시: {extra_note}"
-            extra_remove = ["h:needs-you"]
+            extra_remove = ["baton:needs-you"]
             force_new_worker = True
             msg = ""
             history_result = "기본 브랜치 반영"
@@ -1694,7 +1694,7 @@ class TicketLead:
             if sync_board:
                 self._sync_statusboard(
                     runtime,
-                    next_stage or stage or "h:impl",
+                    next_stage or stage or "baton:impl",
                     "기본 브랜치 반영 중" if kind == "update_base" else f"반송/재촉: {kind}",
                 )
             self._save_runtime(runtime)
@@ -1720,7 +1720,7 @@ class TicketLead:
             self._record_review_round(runtime, round_idx, snap.review_art)
             self._ensure_followup_issue(runtime, issue, snap.review_art)
 
-        self._set_stage_labels(issue, "h:ship-wait", extra_add=["h:needs-you"])
+        self._set_stage_labels(issue, "baton:ship-wait", extra_add=["baton:needs-you"])
 
         pr_note = f" ({pr_url})" if pr_url else ""
         already_announced = bool(runtime.get("ship_announced"))
@@ -1732,18 +1732,18 @@ class TicketLead:
         runtime["ship_announced"] = True
 
         history = runtime.get("history", [])
-        if not any(row.get("stage") == "h:ship-wait" for row in history):
-            self._record_history(runtime, "h:ship-wait", "PR 준비됨", pr_url or "")
+        if not any(row.get("stage") == "baton:ship-wait" for row in history):
+            self._record_history(runtime, "baton:ship-wait", "PR 준비됨", pr_url or "")
 
-        runtime["stage"] = "h:ship-wait"
+        runtime["stage"] = "baton:ship-wait"
         if sync_board:
-            self._sync_statusboard(runtime, "h:ship-wait", status_note)
+            self._sync_statusboard(runtime, "baton:ship-wait", status_note)
         self._cleanup_workers(runtime)
         self._save_runtime(runtime)
         self._report_status("blocked")
         updated_labels = [
             lbl for lbl in issue.labels if lbl not in STAGE_LABELS
-        ] + ["h:ship-wait", "h:needs-you"]
+        ] + ["baton:ship-wait", "baton:needs-you"]
         return list(dict.fromkeys(updated_labels))
 
     def step(self, *, decision_mode: bool = False) -> tuple[Action, bool, bool, list[str]]:
@@ -1770,7 +1770,7 @@ class TicketLead:
             runtime["stage_started_at"] = self._now()
             runtime["checks_started_at"] = None
             runtime["waiting_checks"] = False
-            self._record_history(runtime, "h:ready", "worktree 생성", action.branch)
+            self._record_history(runtime, "baton:ready", "worktree 생성", action.branch)
             self._sync_statusboard(runtime, action.next_stage, "구현 진행 중")
             self._save_runtime(runtime)
             return action, False, has_live_children, issue.labels
@@ -1782,7 +1782,7 @@ class TicketLead:
             runtime["stage_started_at"] = self._now()
             runtime["checks_started_at"] = None
             runtime["waiting_checks"] = False
-            if action.next_stage == "h:review":
+            if action.next_stage == "baton:review":
                 runtime["in_update_base"] = False
                 runtime["last_bounce_kind"] = None
                 runtime["pre_update_head"] = None
@@ -1831,7 +1831,7 @@ class TicketLead:
             runtime["waiting_checks"] = False
             self._record_history(
                 runtime,
-                "h:impl",
+                "baton:impl",
                 "PR 생성" if created_new_pr else "커밋 push",
                 pr.url or f"#{pr.number}",
             )
@@ -1853,7 +1853,7 @@ class TicketLead:
                     pr_ref = str(runtime["pr_number"])
             self._launch_worker(action.role, runtime, review_path=review_path, pr_ref=pr_ref)
             self._record_history(runtime, stage or "-", f"{action.role} 실행", "")
-            self._sync_statusboard(runtime, stage or "h:impl", f"{action.role} 실행 중")
+            self._sync_statusboard(runtime, stage or "baton:impl", f"{action.role} 실행 중")
             self._save_runtime(runtime)
             return action, False, True, issue.labels
 
@@ -1871,7 +1871,7 @@ class TicketLead:
         if isinstance(action, RunVerify):
             self._report_status("working")
             self._run_verify(action.head, runtime)
-            self._sync_statusboard(runtime, "h:verify", "검증 완료")
+            self._sync_statusboard(runtime, "baton:verify", "검증 완료")
             self._save_runtime(runtime)
             return action, False, False, issue.labels
 
@@ -1880,17 +1880,17 @@ class TicketLead:
             was_waiting = bool(runtime.get("waiting_checks"))
             resolved = self._check_pr_checks(action.head, pr, runtime)
             if resolved:
-                self._sync_statusboard(runtime, "h:verify", "GitHub 검사 확인 완료")
+                self._sync_statusboard(runtime, "baton:verify", "GitHub 검사 확인 완료")
                 self._save_runtime(runtime)
                 return action, False, False, issue.labels
             if not was_waiting:
-                self._sync_statusboard(runtime, "h:verify", "GitHub 검사 대기 중")
+                self._sync_statusboard(runtime, "baton:verify", "GitHub 검사 대기 중")
             self._save_runtime(runtime)
             return Wait(lead_status="working", reason="GitHub 검사 대기 중"), False, False, issue.labels
 
         if isinstance(action, EscalateHuman):
             if (
-                stage == "h:verify"
+                stage == "baton:verify"
                 and checks_required
                 and action.reason.startswith("GitHub 검사 시간 상한")
                 and (checks_art is None or not checks_art.timed_out)
@@ -1917,10 +1917,10 @@ class TicketLead:
             self._report_status("working")
             to_remove = [
                 lbl
-                for lbl in (*STAGE_LABELS, "h:needs-you")
-                if lbl in issue.labels and lbl != "h:merged"
+                for lbl in (*STAGE_LABELS, "baton:needs-you")
+                if lbl in issue.labels and lbl != "baton:merged"
             ]
-            to_add = ["h:merged"] if "h:merged" not in issue.labels else []
+            to_add = ["baton:merged"] if "baton:merged" not in issue.labels else []
             if to_add or to_remove:
                 self.gh.edit_issue_labels(self.repo_slug, issue.number, add=to_add, remove=to_remove)
 
@@ -1943,18 +1943,18 @@ class TicketLead:
                 self.git.delete_remote_branch(self.repo_path, branch)
 
             history = runtime.get("history", [])
-            if not any(row.get("stage") == "h:merged" for row in history):
-                self._record_history(runtime, "h:merged", "머지됨", merge_sha)
+            if not any(row.get("stage") == "baton:merged" for row in history):
+                self._record_history(runtime, "baton:merged", "머지됨", merge_sha)
 
-            runtime["stage"] = "h:merged"
-            self._sync_statusboard(runtime, "h:merged", "머지 완료")
+            runtime["stage"] = "baton:merged"
+            self._sync_statusboard(runtime, "baton:merged", "머지 완료")
             self._cleanup_workers(runtime)
             self._save_runtime(runtime)
             self._report_status("done")
             return action, True, False, issue.labels
 
         if isinstance(action, Wait):
-            if stage == "h:ship-wait":
+            if stage == "baton:ship-wait":
                 if not runtime.get("ship_announced"):
                     existing_comments = self.gh.list_comments(self.repo_slug, issue.number)
                     if not has_comment_marker(existing_comments, READY_COMMENT_MARKER):
@@ -1962,9 +1962,9 @@ class TicketLead:
                         self.gh.add_comment(self.repo_slug, issue.number, f"{READY_COMMENT_MARKER}\nPR 준비됨{pr_note}")
                     runtime["ship_announced"] = True
                     self._cleanup_workers(runtime)
-                if "h:needs-you" not in issue.labels:
-                    self.gh.edit_issue_labels(self.repo_slug, issue.number, add=["h:needs-you"])
-                    issue = replace(issue, labels=[*issue.labels, "h:needs-you"])
+                if "baton:needs-you" not in issue.labels:
+                    self.gh.edit_issue_labels(self.repo_slug, issue.number, add=["baton:needs-you"])
+                    issue = replace(issue, labels=[*issue.labels, "baton:needs-you"])
             self._report_status(action.lead_status)
             self._save_runtime(runtime)
             return action, False, has_live_children, issue.labels
@@ -1980,7 +1980,7 @@ class TicketLead:
             if (
                 isinstance(action, (EscalateHuman, EnterShipWait))
                 or (isinstance(action, Wait) and action.lead_status == "blocked")
-                or "h:human" in labels
+                or "baton:human" in labels
             ):
                 self._sleep(HUMAN_WAIT_SECONDS)
             elif isinstance(action, Wait):
@@ -2038,7 +2038,7 @@ class TicketLead:
                     return 2
 
                 if isinstance(action, EnterShipWait) or (
-                    isinstance(action, Wait) and action.reason == "h:ship-wait 머지 대기 중"
+                    isinstance(action, Wait) and action.reason == "baton:ship-wait 머지 대기 중"
                 ):
                     detail = action.pr_url if isinstance(action, EnterShipWait) and action.pr_url else action.reason
                     detail_line = " ".join(redact_secrets(str(detail)).splitlines()).strip()
@@ -2051,7 +2051,7 @@ class TicketLead:
 
                 if isinstance(action, Wait) and action.lead_status == "blocked":
                     reason_line = " ".join(redact_secrets(action.reason).splitlines()).strip()
-                    target_out.write(f"결과: 오류: {reason_line}\nh:human 라벨이 붙어 있어 자동 진행을 멈춥니다\n")
+                    target_out.write(f"결과: 오류: {reason_line}\nbaton:human 라벨이 붙어 있어 자동 진행을 멈춥니다\n")
                     return 2
 
                 now = self._now()
@@ -2136,7 +2136,7 @@ class TicketLead:
                 runtime["waiting_checks"] = True
                 note_summary = one_line_note or ",".join(run_ids) or "검사 대기 재개"
                 self._record_history(runtime, stage, "판단: retry-checks", note_summary)
-                self._sync_statusboard(runtime, "h:verify", "GitHub 검사 재시도 대기 중")
+                self._sync_statusboard(runtime, "baton:verify", "GitHub 검사 재시도 대기 중")
                 self._save_runtime(runtime)
 
             elif plan.effect == "dismiss_review":

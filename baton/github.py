@@ -39,18 +39,18 @@ def default_runner(cmd: list[str], cwd: Path | None = None) -> subprocess.Comple
     )
 
 
-H_LABELS: list[tuple[str, str, str]] = [
-    ("h:ready", "0E8A16", "baton: 접수 대기"),
-    ("h:impl", "1D76DB", "baton: 구현 진행"),
-    ("h:direct", "0052CC", "baton 밖: 대화 중인 세션이 직접 구현 중"),
-    ("h:verify", "5319E7", "baton: 검증 진행"),
-    ("h:review", "FBCA04", "baton: 리뷰 진행"),
-    ("h:ship-wait", "006B75", "baton: PR 준비됨, 사람 머지 대기"),
-    ("h:merged", "6F42C1", "baton: PR 머지 완료"),
-    ("h:followup", "C5DEF5", "baton: 리뷰 후속 개선"),
-    ("h:needs-you", "D93F0B", "baton: 사람 차례"),
-    ("h:human", "B60205", "baton: 사람 개입 필요"),
-    ("h:notes", "FEF2C0", "baton: 사람이 알 것이 있음, 확인하면 뗀다"),
+BATON_LABELS: list[tuple[str, str, str]] = [
+    ("baton:ready", "0E8A16", "baton: 접수 대기"),
+    ("baton:impl", "1D76DB", "baton: 구현 진행"),
+    ("baton:direct", "0052CC", "baton 밖: 대화 중인 세션이 직접 구현 중"),
+    ("baton:verify", "5319E7", "baton: 검증 진행"),
+    ("baton:review", "FBCA04", "baton: 리뷰 진행"),
+    ("baton:ship-wait", "006B75", "baton: PR 준비됨, 사람 머지 대기"),
+    ("baton:merged", "6F42C1", "baton: PR 머지 완료"),
+    ("baton:followup", "C5DEF5", "baton: 리뷰 후속 개선"),
+    ("baton:needs-you", "D93F0B", "baton: 사람 차례"),
+    ("baton:human", "B60205", "baton: 사람 개입 필요"),
+    ("baton:notes", "FEF2C0", "baton: 사람이 알 것이 있음, 확인하면 뗀다"),
 ]
 
 LEAD_LABELS: list[tuple[str, str, str]] = [
@@ -60,7 +60,7 @@ LEAD_LABELS: list[tuple[str, str, str]] = [
     (lead_label(PLAIN_MODE), "EDEDED", "baton: 방법론 없는 세션으로"),
 ]
 
-BATON_LABELS: list[tuple[str, str, str]] = [*H_LABELS, *LEAD_LABELS]
+BATON_LABELS: list[tuple[str, str, str]] = [*BATON_LABELS, *LEAD_LABELS]
 
 
 @dataclass(frozen=True)
@@ -521,7 +521,7 @@ class GitHubClient:
     def update_comment(self, repo: str, comment_id: int, body: str) -> None:
         self._run(["api", "--method", "PATCH", f"repos/{repo}/issues/comments/{comment_id}", "-f", f"body={body}"])
 
-    def get_latest_unlabeled_at(self, repo: str, number: int, label: str = "h:human") -> str | None:
+    def get_latest_unlabeled_at(self, repo: str, number: int, label: str = "baton:human") -> str | None:
         """Return the latest created_at timestamp for an unlabeled event on the given label."""
         data = self._run_json(
             [
