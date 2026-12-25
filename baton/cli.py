@@ -200,7 +200,7 @@ def _cmd_direct_finish(args: argparse.Namespace) -> int:
         return 1
     for line in finish.done:
         sys.stdout.write(f"{line}\n")
-    sys.stdout.write("남은 일: 이 세션이 만든 브랜치와 worktree를 지웁니다.\n")
+    sys.stdout.write("남은 일: 이 티켓용으로 만든 브랜치와 worktree를 지웁니다. 이 대화가 도는 폴더는 지우지 않습니다.\n")
     return 0
 
 
