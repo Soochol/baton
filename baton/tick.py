@@ -4,7 +4,6 @@ import contextlib
 import errno
 import fcntl
 import json
-import re
 import shutil
 import sys
 import time
@@ -21,7 +20,6 @@ from baton.config import (
     PLAIN_MODE,
     SESSION_LEAD_MODES,
     LeadConfig,
-    MergeConfig,
     ProjectEntry,
     RepoConfig,
     baton_state_dir,
@@ -33,10 +31,11 @@ from baton.flow import ACTIVE_STAGES, STAGE_LABELS, current_stage
 from baton.github import ExternalCommandError, GitClient, GitHubClient, Issue, parse_iso_utc
 from baton.hc import HcClient, TerminalInfo, format_lead_tab_name, sanitize_terminal_name
 from baton.issue import LARGE_SIZE, lint_issue, size_of
-from baton.landing import LAND_LABEL, LandingDesk, load_landing, load_landings, relay_note
+from baton.landing import LAND_LABEL, Landing, LandingDesk, load_landing, load_landings
 from baton.lead import _load_json, cleanup_ticket_terminals, ensure_issue_dir, issue_dir_path
 from baton.notes import HUMAN_NOTES_MARKER, NOTES_LABEL, NOTES_MISSING_MARKER
 from baton.orca import OrcaClient, OrcaSession, forget_session, load_sessions, save_session
+from baton.rules import flow_rules, place_rule, work_rules
 from baton.statusboard import redact_secrets
 
 MAX_CONCURRENT_LEADS = 20
@@ -45,18 +44,12 @@ NOTES_MISSING_MESSAGE = f"{NOTES_MISSING_MARKER}\n세션이 '사람이 알 것' 
 TICKET_SPACE_TITLE_LIMIT = 20
 TICK_STAGES = ("baton:ready", *ACTIVE_STAGES, "baton:ship-wait")
 POTETO_TICK_STAGES = ("baton:ready", "baton:impl")
-POTETO_RULES_PATH = BATON_ROOT / "roles" / "poteto-rules.md"
-MATT_FLOW_PATH = BATON_ROOT / "roles" / "matt-flow.md"
-POTETO_PLAYBOOK_RULES_PATH = BATON_ROOT / "roles" / "poteto-playbook-rules.md"
 MATT_HEADER = "Matt Pocock 스킬(mattpocock-skills)로 이 이슈를 끝까지 처리한다."
-ORCA_RULES_PATH = BATON_ROOT / "roles" / "orca-rules.md"
-PLAIN_REVIEW_RULES_PATH = BATON_ROOT / "roles" / "plain-review-rules.md"
 PLAIN_HEADER = "이 이슈를 끝까지 처리한다. 방법론 스킬 없이 이슈 본문과 아래 규칙을 따른다."
 SESSION_HEADERS = {MATT_MODE: MATT_HEADER, PLAIN_MODE: PLAIN_HEADER}
 POTETO_HEADERS = {"claude": "/pstack:poteto-mode", "agy": "/poteto-mode"}
 POTETO_HUMAN_ANSWERED_MESSAGE = "사람이 답했다. 이슈 댓글을 읽고 이어서 진행하라"
 POTETO_RESUME_NOTE = "이어서 진행, 이슈 댓글과 PR 상태부터 확인"
-_POTETO_PLACEHOLDER_RE = re.compile(r"\{(issue|repo|merge_rule|baton)\}")
 
 
 @dataclass(frozen=True)
@@ -165,88 +158,41 @@ def _is_active_impl_issue(issue: Issue) -> bool:
     return stage in ACTIVE_STAGES and "baton:human" not in issue.labels
 
 
-def load_poteto_rules_template(rules_path: Path | None = None) -> str:
-    path = rules_path or POTETO_RULES_PATH
-    if not path.is_file():
-        raise ConfigError(f"poteto 규칙 파일을 찾을 수 없습니다: {path}")
-    return path.read_text(encoding="utf-8").strip()
-
-
-def build_poteto_merge_rule(repo_cfg: RepoConfig | None = None, *, mode: str = "poteto", size: str = "") -> str:
-    merge_cfg = repo_cfg.merge if repo_cfg is not None else MergeConfig()
-    required_checks = repo_cfg.checks.required if repo_cfg is not None else []
-    if mode != PLAIN_MODE:
-        ready = "독립 검증·리뷰가 끝나면"
-    elif size == LARGE_SIZE:
-        ready = "수락 기준의 증거를 확인하고 독립 리뷰가 끝나면"
-    else:
-        ready = "수락 기준의 증거를 확인하면"
-    if merge_cfg.method == "queue":
-        rule = f"{ready} PR을 올리고 바로 아래 land로 넘긴다. land가 머지 큐에 올리고, 필수 검사와 머지는 큐가 한다."
-    elif merge_cfg.method == "direct":
-        rule = f"{ready} PR을 올리고 바로 아래 land로 넘긴다. 필수 검사가 통과하면 baton이 머지한다."
-    else:
-        raise ConfigError(f"지원하지 않는 merge.method입니다: {merge_cfg.method!r}")
-
-    if required_checks:
-        checks_text = ", ".join(required_checks)
-        rule = f"{rule} (필수 검사: {checks_text})"
-    return f"{rule} 큐 라벨을 직접 붙이거나 gh pr merge를 쓰지 않고, 머지를 기다리지 않는다."
-
-
-def _render_poteto_rules(template: str, *, issue_number: int, repo_slug: str, merge_rule: str) -> str:
-    values = {
-        "issue": str(issue_number),
-        "repo": repo_slug,
-        "merge_rule": merge_rule,
-        "baton": str(BATON_ROOT / "bin" / "baton"),
-    }
-    return _POTETO_PLACEHOLDER_RE.sub(lambda match: values[match.group(1)], template)
-
-
 def build_poteto_prompt(
     *,
     repo_slug: str,
     issue: Issue,
-    repo_cfg: RepoConfig | None = None,
-    rules_path: Path | None = None,
     resume: bool = False,
     mode: str = "poteto",
     agent: str = "claude",
     on_orca: bool = False,
-    relay: str = "",
+    landing: Landing | None = None,
 ) -> str:
-    safe_title = redact_secrets(issue.title)
-    safe_body = redact_secrets(issue.body).strip()
-    rules_template = load_poteto_rules_template(rules_path)
-    size = size_of(issue.body)
-    merge_rule = build_poteto_merge_rule(repo_cfg, mode=mode, size=size)
-    rendered_rules = _render_poteto_rules(
-        rules_template,
-        issue_number=issue.number,
-        repo_slug=repo_slug,
-        merge_rule=merge_rule,
-    )
-    flow = [MATT_FLOW_PATH.read_text(encoding="utf-8").strip(), ""] if mode == MATT_MODE else []
-    playbook_rules = ["", POTETO_PLAYBOOK_RULES_PATH.read_text(encoding="utf-8").strip()] if mode == "poteto" else []
-    review_rules = ["", PLAIN_REVIEW_RULES_PATH.read_text(encoding="utf-8").strip()] if mode == PLAIN_MODE and size == LARGE_SIZE else []
-    orca_rules = ["", ORCA_RULES_PATH.read_text(encoding="utf-8").strip()] if on_orca else []
+    title = redact_secrets(issue.title)
+    body = redact_secrets(issue.body).strip()
+    if resume and landing is not None:
+        place = place_rule("relay-orca" if on_orca else "relay", folder=landing.worktree, branch=landing.branch, pr=landing.pr)
+    else:
+        place = place_rule("orca" if on_orca else "herdr")
+    flow = {
+        "poteto": "flow-poteto",
+        PLAIN_MODE: "flow-plain" if size_of(issue.body) == LARGE_SIZE else "",
+        MATT_MODE: "matt-flow",
+    }[mode]
     lines = [
         SESSION_HEADERS.get(mode) or POTETO_HEADERS[agent],
         "",
         f"저장소: {repo_slug}",
-        f"이슈: #{issue.number} {safe_title}",
+        f"이슈: #{issue.number} {title}",
         "",
-        safe_body or "(본문 없음)",
+        body or "(본문 없음)",
         "",
-        *flow,
-        rendered_rules,
-        *playbook_rules,
-        *review_rules,
-        *orca_rules,
+        work_rules(repo_slug, issue.number, place),
     ]
-    if resume:
-        lines.extend(["", relay or POTETO_RESUME_NOTE])
+    if flow:
+        lines.extend(["", flow_rules(flow, repo_slug, issue.number)])
+    if resume and landing is None:
+        lines.extend(["", POTETO_RESUME_NOTE])
     return redact_secrets("\n".join(lines) + "\n")
 
 
@@ -478,15 +424,9 @@ def _start_lead_terminal(
     return lead_addr
 
 
-def _relay_for(repo_path: Path, issue: Issue, issues_root: Path | None) -> str:
-    landing = load_landing(repo_path.name, issue.number, issues_root)
-    return relay_note(landing) if landing is not None else ""
-
-
 def _launch_poteto_session(
     *,
     repo_path: Path,
-    repo_cfg: RepoConfig,
     lead: LeadConfig,
     repo_slug: str,
     issue: Issue,
@@ -499,7 +439,10 @@ def _launch_poteto_session(
 ) -> str:
     ticket_id = f"{repo_slug}#{issue.number}"
     issue_dir = ensure_issue_dir(repo_path.name, issue.number, issues_root=issues_root)
-    prompt_text = build_poteto_prompt(repo_slug=repo_slug, issue=issue, repo_cfg=repo_cfg, resume=resume, mode=lead.mode, agent=lead.agent, relay=_relay_for(repo_path, issue, issues_root))
+    prompt_text = build_poteto_prompt(
+        repo_slug=repo_slug, issue=issue, resume=resume, mode=lead.mode, agent=lead.agent,
+        landing=load_landing(repo_path.name, issue.number, issues_root),
+    )
     prompt_path = issue_dir / "poteto-prompt.md"
     prompt_path.write_text(prompt_text, encoding="utf-8")
 
@@ -534,7 +477,6 @@ def _launch_orca_session(
     orca: OrcaClient,
     *,
     repo_path: Path,
-    repo_cfg: RepoConfig,
     lead: LeadConfig,
     repo_slug: str,
     issue: Issue,
@@ -542,8 +484,8 @@ def _launch_orca_session(
     resume: bool = False,
 ) -> OrcaSession:
     prompt = build_poteto_prompt(
-        repo_slug=repo_slug, issue=issue, repo_cfg=repo_cfg, resume=resume, mode=lead.mode, agent=lead.agent, on_orca=True,
-        relay=_relay_for(repo_path, issue, issues_root),
+        repo_slug=repo_slug, issue=issue, resume=resume, mode=lead.mode, agent=lead.agent, on_orca=True,
+        landing=load_landing(repo_path.name, issue.number, issues_root),
     )
     session = orca.launch(repo_path, issue, lead, prompt)
     save_session(repo_path.name, issue.number, session, issues_root)
@@ -763,7 +705,7 @@ def _run_tick_locked(
                 lead = lead_for_labels(repo_cfg.lead, issue.labels)
                 if ORCA_LABEL in issue.labels or ticket_id in orca_sessions:
                     _launch_orca_session(
-                        orca, repo_path=repo_path, repo_cfg=repo_cfg, lead=lead, repo_slug=repo_slug,
+                        orca, repo_path=repo_path, lead=lead, repo_slug=repo_slug,
                         issue=issue, issues_root=issues_root, resume=True,
                     )
                 else:
@@ -771,7 +713,7 @@ def _run_tick_locked(
                     if finished is not None and (finished.id or finished.name):
                         hc.rm(finished.id or finished.name)
                     _launch_poteto_session(
-                        repo_path=repo_path, repo_cfg=repo_cfg, lead=lead, repo_slug=repo_slug, issue=issue,
+                        repo_path=repo_path, lead=lead, repo_slug=repo_slug, issue=issue,
                         space=_resolve_lead_space(hc, repo_cfg, repo_path, issue, space_id, err), hc=hc, err=err,
                         issues_root=issues_root, tab_rename_sleep_fn=tab_rename_sleep_fn, resume=True,
                     )
@@ -979,7 +921,6 @@ def _run_tick_locked(
                                     _launch_orca_session(
                                         orca,
                                         repo_path=repo_path,
-                                        repo_cfg=repo_cfg,
                                         lead=lead,
                                         repo_slug=repo_slug,
                                         issue=issue,
@@ -993,7 +934,6 @@ def _run_tick_locked(
                                 lead_space = _resolve_lead_space(hc, repo_cfg, repo_path, issue, space_id, err)
                                 _launch_poteto_session(
                                     repo_path=repo_path,
-                                    repo_cfg=repo_cfg,
                                     lead=lead,
                                     repo_slug=repo_slug,
                                     issue=issue,
@@ -1119,7 +1059,6 @@ def _run_tick_locked(
                             launched = _launch_orca_session(
                                 orca,
                                 repo_path=repo_path,
-                                repo_cfg=repo_cfg,
                                 lead=lead,
                                 repo_slug=repo_slug,
                                 issue=issue,
@@ -1132,7 +1071,6 @@ def _run_tick_locked(
                         lead_space = _resolve_lead_space(hc, repo_cfg, repo_path, issue, space_id, err)
                         term_target = _launch_poteto_session(
                             repo_path=repo_path,
-                            repo_cfg=repo_cfg,
                             lead=lead,
                             repo_slug=repo_slug,
                             issue=issue,

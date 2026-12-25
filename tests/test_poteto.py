@@ -21,7 +21,7 @@ import baton.issue as baton_issue_mod
 import baton.lead as baton_lead
 import baton.tick as baton_tick
 from baton.cli import main as cli_main
-from baton.config import ChecksConfig, ConfigError, MergeConfig, RepoConfig
+from baton.config import ConfigError, RepoConfig
 from baton.github import ExternalCommandError, GitHubClient, Issue
 from baton.hc import HcClient
 from baton.issue import create_issue_from_file
@@ -93,22 +93,19 @@ class PotetoModeTest(IsolatedTickTestCase):
         self.assertIn("vally/baton-sandbox", prompt)
         self.assertIn("#17", prompt)
 
-        # Rules from roles/poteto-rules.md are rendered and appended
         for expected in (
-            '작업은 `git fetch origin` 뒤 `origin/main`에서 만든 새 브랜치에서 하고 main에 직접 push하지 않는다. PR 본문에 "Closes #17".',
-            "진행 내용과 결과를 이슈(vally/baton-sandbox#17)에 gh issue comment로 단계마다 짧게 남긴다.",
-            "land가 머지 큐에 올리고, 필수 검사와 머지는 큐가 한다.",
-            "머지를 기다리지 않는다.",
+            "`git fetch origin` 뒤 `origin/main`에서 새 브랜치와 worktree를 만들어",
+            'main에 직접 push하지 않는다.',
+            '본문에 "Closes #17"를 넣어 PR을 올린다.',
             "land vally/baton-sandbox#17 --pr <PR> --notes <파일>",
+            "머지를 기다리지 않는다.",
             "배포하지 않는다.",
-            "이 이슈의 PR이 머지된 뒤에야 할 수 있으면 --after 17 옵션을 붙이고, 이 변경과 상관없이 따로 할 수 있으면 붙이지 않는다.",
-            "--file <파일> --from 17로 올리면 바로 실행된다.",
             baton_tick.HUMAN_NOTES_MARKER,
             "## 사람이 알 것",
             "notes post vally/baton-sandbox#17 --file <파일>로 남기고",
             "구현 방법의 선택은 PR 본문에 적는다.",
-            "bug면 ## 재현 첫 줄을 재현함:, 재현 전:, 재현 불필요: 중 하나로 시작해",
-            "혼자 풀 수 없으면 이슈에 구체적인 질문을 댓글로 남기고 baton:human, baton:needs-you 라벨을 붙이고 멈춘다.",
+            "followup vally/baton-sandbox#17의 출력을 읽고",
+            "ask vally/baton-sandbox#17 --file <파일>로 묻고",
             "비밀값은 이슈·PR·댓글에 쓰지 않는다.",
             "리터럴 {issue} {repo} {merge_rule} 유지",
         ):
@@ -1203,77 +1200,6 @@ class PotetoModeTest(IsolatedTickTestCase):
             self.assertEqual(decisions, [])
             self.assertTrue(isolated_lock.exists())
 
-    def test_prompt_merge_rules_queue_direct_and_required_checks(self) -> None:
-        issue = Issue(
-            number=42,
-            title="규칙 테스트",
-            body="## 목표\n테스트\n",
-            author="vally",
-            labels=["baton:ready"],
-            state="OPEN",
-            url="https://github.com/vally/baton-sandbox/issues/42",
-        )
-
-        # 1. queue without required checks (custom label)
-        cfg_queue_no_req = RepoConfig(
-            root=Path("/tmp/repo"),
-            checks=ChecksConfig(required=[]),
-            merge=MergeConfig(method="queue", label="merge-queue"),
-        )
-        p_queue_no_req = build_poteto_prompt(
-            repo_slug="vally/baton-sandbox",
-            issue=issue,
-            repo_cfg=cfg_queue_no_req,
-        )
-        self.assertIn("독립 검증·리뷰가 끝나면 PR을 올리고 바로 아래 land로 넘긴다. land가 머지 큐에 올리고", p_queue_no_req)
-        self.assertNotIn("wait_for_merge", p_queue_no_req)
-        self.assertNotIn("필수 검사가 통과하고", p_queue_no_req)
-        self.assertNotIn("지켜본다", p_queue_no_req)
-        self.assertNotIn("필수 검사:", p_queue_no_req)
-
-        # 2. queue with required checks
-        cfg_queue_req = RepoConfig(
-            root=Path("/tmp/repo"),
-            checks=ChecksConfig(required=["ci-ok", "lint"]),
-            merge=MergeConfig(method="queue", label="queue"),
-        )
-        p_queue_req = build_poteto_prompt(
-            repo_slug="vally/baton-sandbox",
-            issue=issue,
-            repo_cfg=cfg_queue_req,
-        )
-        self.assertIn("land가 머지 큐에 올리고", p_queue_req)
-        self.assertIn("(필수 검사: ci-ok, lint)", p_queue_req)
-
-        # 3. direct without required checks
-        cfg_direct_no_req = RepoConfig(
-            root=Path("/tmp/repo"),
-            checks=ChecksConfig(required=[]),
-            merge=MergeConfig(method="direct", label="queue"),
-        )
-        p_direct_no_req = build_poteto_prompt(
-            repo_slug="vally/baton-sandbox",
-            issue=issue,
-            repo_cfg=cfg_direct_no_req,
-        )
-        self.assertIn("바로 아래 land로 넘긴다. 필수 검사가 통과하면 baton이 머지한다.", p_direct_no_req)
-        self.assertNotIn("머지 큐에 올리고", p_direct_no_req)
-        self.assertNotIn("필수 검사:", p_direct_no_req)
-
-        # 4. direct with required checks
-        cfg_direct_req = RepoConfig(
-            root=Path("/tmp/repo"),
-            checks=ChecksConfig(required=["ci-ok"]),
-            merge=MergeConfig(method="direct"),
-        )
-        p_direct_req = build_poteto_prompt(
-            repo_slug="vally/baton-sandbox",
-            issue=issue,
-            repo_cfg=cfg_direct_req,
-        )
-        self.assertIn("필수 검사가 통과하면 baton이 머지한다.", p_direct_req)
-        self.assertIn("(필수 검사: ci-ok)", p_direct_req)
-
     def test_tick_poteto_human_cleared_resumes_live_and_relaunches_dead(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1433,8 +1359,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             self.assertEqual(len(hc_runs), 1)
             prompt_file = Path(hc_runs[0][hc_runs[0].index("--") + 1 + 5])
             prompt_text = prompt_file.read_text(encoding="utf-8")
-            self.assertIn("필수 검사가 통과하면 baton이 머지한다.", prompt_text)
-            self.assertIn("(필수 검사: ci-ok)", prompt_text)
+            self.assertIn("필수 검사, 머지, 이슈 닫기, 브랜치와 작업 폴더 정리는 baton이 한다.", prompt_text)
             self.assertIn(POTETO_RESUME_NOTE, prompt_text)
 
             # Tick 3: state cleared, both live -> skipped without duplicate send or launch
@@ -2347,8 +2272,7 @@ class LeadLabelTest(IsolatedTickTestCase):
         self.assertTrue(prompts[0].startswith("이 이슈를 끝까지 처리한다."))
         self.assertNotIn("/pstack:poteto-mode", prompts[0])
         self.assertNotIn("Matt Pocock", prompts[0])
-        self.assertIn("수락 기준의 증거를 확인하면 PR을 올리고 바로", prompts[0])
-        self.assertNotIn("독립 검증·리뷰", prompts[0])
+        self.assertNotIn("독립 검증과 리뷰", prompts[0])
         self.assertIn("gh issue comment", prompts[0])
 
     def test_plain_label_launches_any_kind_and_size(self) -> None:
@@ -2409,19 +2333,17 @@ class LeadLabelTest(IsolatedTickTestCase):
         self.assertTrue(result.ok)
         self.assertEqual(_extract_flag_values(created[0], "--label"), ["baton:followup", "lead:matt"])
 
-    def test_poteto_rules_tell_session_to_file_followups_from_this_issue(self) -> None:
-        issue = Issue(number=5, title="t", body=VALID_FEATURE, author="o", labels=["baton:ready"], state="OPEN", url="")
-        prompt = build_poteto_prompt(repo_slug="o/r", issue=issue)
+    def test_followup_guide_files_from_this_issue(self) -> None:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli_main(["followup", "o/r#5"]), 0)
+        guide = out.getvalue()
         baton_bin = str(baton_tick.BATON_ROOT / "bin" / "baton")
-        self.assertIn(f"{baton_bin} issue create --repo o/r --file <파일> --from 5로 올리면 바로 실행된다", prompt)
-        self.assertIn("--hold를 붙여 보류로 올린다", prompt)
-        self.assertIn("정책·제품 결정이 필요한 일은 보류하지 않는다", prompt)
-        self.assertIn("후속 이슈에서 대신 정한 정책·제품 결정", prompt)
-        self.assertIn("같은 원인이 있는 곳을 저장소 전체에서 찾아", prompt)
-        self.assertIn("같은 원인을 위치별 후속 이슈로 나누지 않는다", prompt)
-        self.assertIn("코드와 시험으로 확인할 수 있는 일은 할 가치가 불확실해도 보류하지 않는다", prompt)
-        self.assertNotIn("{baton}", prompt)
-
+        self.assertIn(f"{baton_bin} issue template", guide)
+        self.assertIn(f"{baton_bin} issue create --repo o/r --file <파일> --from 5", guide)
+        self.assertIn("--after 5", guide)
+        self.assertIn("--hold", guide)
+        self.assertNotRegex(guide, r"\{[a-z]+\}")
 
     def test_status_lists_followups_waiting_for_ready(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -2490,11 +2412,6 @@ class LeadLabelTest(IsolatedTickTestCase):
             self.assertEqual(cli_main(["issue", "template"]), 0)
         self.assertEqual(out.getvalue(), render_issue_template())
 
-    def test_poteto_rules_point_followups_at_issue_template(self) -> None:
-        issue = Issue(number=5, title="t", body=VALID_FEATURE, author="o", labels=["baton:ready"], state="OPEN", url="")
-        baton_bin = str(baton_tick.BATON_ROOT / "bin" / "baton")
-        self.assertIn(f"{baton_bin} issue template", build_poteto_prompt(repo_slug="o/r", issue=issue))
-
 
 class PlaybookRulesTest(unittest.TestCase):
     def _issue(self) -> Issue:
@@ -2502,12 +2419,12 @@ class PlaybookRulesTest(unittest.TestCase):
 
     def test_poteto_prompt_carries_playbook_rules(self) -> None:
         prompt = build_poteto_prompt(repo_slug="o/r", issue=self._issue())
-        self.assertIn("플레이북 규칙:", prompt)
-        self.assertIn("크기가 작다는 것", prompt)
+        self.assertIn("흐름 (poteto):", prompt)
+        self.assertIn("작은 변경이라는 것은 skip 이유가 아니다", prompt)
 
     def test_matt_and_plain_prompts_leave_out_playbook_rules(self) -> None:
         for mode in ("matt", "plain"):
-            self.assertNotIn("플레이북 규칙:", build_poteto_prompt(repo_slug="o/r", issue=self._issue(), mode=mode))
+            self.assertNotIn("흐름 (poteto):", build_poteto_prompt(repo_slug="o/r", issue=self._issue(), mode=mode))
 
     def test_plain_prompt_asks_for_review_only_when_large(self) -> None:
         def prompt(size: str) -> str:
@@ -2516,8 +2433,7 @@ class PlaybookRulesTest(unittest.TestCase):
 
         for size in ("S", "M"):
             self.assertNotIn("독립 리뷰", prompt(size))
-        self.assertIn("독립 리뷰가 끝나면", prompt("L"))
-        self.assertIn("크기 L 규칙:", prompt("L"))
+        self.assertIn("PR 전에 독립 리뷰를 한 번 한다", prompt("L"))
 
 
 if __name__ == "__main__":

@@ -205,6 +205,17 @@ class OrcaClient:
                 return str(worktree.get("id"))
         return None
 
+    def create_workspace(self, repo_path: Path, issue_number: int, title: str, branch: str) -> str:
+        self._ensure_repo(repo_path)
+        result = self._call(
+            ["worktree", "create", "--repo", f"path:{repo_path}", "--name", f"ticket-{issue_number}", "--branch", branch, "--base-branch", "origin/main", "--issue", str(issue_number)]
+        )
+        worktree = result.get("worktree")
+        if not isinstance(worktree, dict) or not worktree.get("path"):
+            raise ExternalCommandError([self._bin, "worktree", "create"], 1, "Orca가 워크스페이스 폴더를 돌려주지 않았습니다")
+        self._name_workspace(str(worktree.get("id")), f"#{issue_number} {title}")
+        return str(worktree["path"])
+
     def chat_in(self, worktree_id: str) -> str | None:
         """Return the only chat living in a workspace; several chats leave no way to tell whose ticket it is."""
         agents = [agent for agent in self._listed(["agent", "list"], "agents") if agent.get("worktreeId") == worktree_id]

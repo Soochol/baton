@@ -8,7 +8,7 @@ from typing import Sequence
 
 from dataclasses import replace
 
-from baton.answer import answer_ticket
+from baton.answer import answer_ticket, ask_human
 from baton.config import (
     LEAD_LABEL_CHOICES,
     ORCA_RUNNER,
@@ -26,7 +26,7 @@ from baton.config import (
     resolve_models,
     write_lead_settings,
 )
-from baton.direct import finish_direct, start_direct
+from baton.direct import Place, finish_direct, new_workspace, new_worktree, start_direct, worktrees_dir
 from baton.github import ExternalCommandError, GitClient, GitHubClient
 from baton.hc import HcClient
 from baton.init import run_init
@@ -35,6 +35,7 @@ from baton.landing import land_ticket
 from baton.lead import TicketLead, parse_ticket_ref
 from baton.notes import NotesEntry, clear_notes, collect_notes, notes_errors, post_notes, write_deploy_notes, write_notes
 from baton.orca import OrcaClient, link_direct_workspace
+from baton.rules import followup_guide, place_rule
 from baton.statusboard import redact_secrets
 from baton.tick import _acquire_tick_lock, collect_status, run_tick
 from baton.ticket_space import move_to_ticket_space
@@ -179,15 +180,53 @@ def _cmd_direct_start(args: argparse.Namespace) -> int:
         sys.stderr.write(f"오류: 저장소 경로가 없습니다: {repo_path}\n")
         return 1
 
-    move = link_direct_workspace if args.runner == ORCA_RUNNER else move_to_ticket_space
-    ref, result, moved = start_direct(GitHubClient(), repo_path, path, branch=args.branch, move=move)
-    if not result.ok:
-        for err in result.errors:
+    git = GitClient()
+    main_path = git.main_checkout(repo_path)
+    in_this_workspace = args.runner == ORCA_RUNNER and not args.new_workspace
+    if not in_this_workspace and args.branch and git.has_branch(main_path, args.branch):
+        sys.stderr.write(f"오류: 이미 있는 브랜치입니다: {args.branch}. 다른 이름을 줍니다\n")
+        return 1
+    worktrees = worktrees_dir(main_path)
+    this_branch = git.current_branch(Path.cwd()) if in_this_workspace else ""
+
+    def open_folder(number: int, title: str, branch: str) -> Place:
+        if in_this_workspace:
+            return Place(place_rule("orca"), this_branch)
+        if args.new_workspace:
+            return new_workspace(OrcaClient(), git, main_path, number, title, branch)
+        return new_worktree(git, worktrees, main_path, number, branch)
+
+    if args.new_workspace:
+        move = lambda _repo, _number, _title: "새 Orca 워크스페이스를 만들었습니다. 이 대화의 워크스페이스는 그대로입니다."
+    else:
+        move = link_direct_workspace if args.runner == ORCA_RUNNER else move_to_ticket_space
+    started = start_direct(GitHubClient(), main_path, path, branch=args.branch, move=move, open_folder=open_folder)
+    if not started.lint.ok:
+        for err in started.lint.errors:
             sys.stderr.write(f"오류: {err}\n")
         return 1
-    sys.stdout.write(f"등록됨: #{ref.number} {ref.url}\n")
+    sys.stdout.write(f"등록됨: #{started.ref.number} {started.ref.url}\n")
     sys.stdout.write("baton:direct를 붙이고 나에게 배정했습니다. baton은 이 이슈를 받지 않습니다.\n")
-    sys.stdout.write(f"{moved}\n")
+    sys.stdout.write(f"{started.moved}\n\n{started.rules}\n")
+    return 0
+
+
+def _cmd_ask(args: argparse.Namespace) -> int:
+    repo_slug, number = parse_ticket_ref(args.ticket)
+    path = Path(args.file).expanduser()
+    if not path.exists():
+        sys.stderr.write(f"오류: 파일을 찾을 수 없습니다: {path}\n")
+        return 1
+    error = ask_human(GitHubClient(), repo_slug, number, path.read_text(encoding="utf-8"))
+    if error:
+        sys.stderr.write(f"오류: {error}\n")
+        return 1
+    sys.stdout.write(f"물음: {repo_slug}#{number}. 턴을 끝냅니다. 답이 오면 baton이 이 세션에 알립니다.\n")
+    return 0
+
+
+def _cmd_followup(args: argparse.Namespace) -> int:
+    sys.stdout.write(followup_guide(*parse_ticket_ref(args.ticket)) + "\n")
     return 0
 
 
@@ -426,13 +465,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_answer.add_argument("text", help="답")
     p_answer.set_defaults(func=_cmd_answer)
 
+    p_ask = sub.add_parser("ask", help="세션이 혼자 정할 수 없는 것을 이슈에 묻고 멈춘다")
+    p_ask.add_argument("ticket", help="티켓 식별자 (<owner/name>#<번호>)")
+    p_ask.add_argument("--file", required=True, help="질문, 선택지, 추천안을 적은 파일")
+    p_ask.set_defaults(func=_cmd_ask)
+
+    p_followup = sub.add_parser("followup", help="이 티켓에서 찾은 다른 할 일을 후속 이슈로 올리는 법을 출력한다")
+    p_followup.add_argument("ticket", help="지금 티켓 식별자 (<owner/name>#<번호>)")
+    p_followup.set_defaults(func=_cmd_followup)
+
     p_direct = sub.add_parser("direct", help="대화 중인 세션이 직접 구현하는 이슈의 등록과 마무리")
     direct_sub = p_direct.add_subparsers(dest="direct_command", required=True)
-    p_direct_start = direct_sub.add_parser("start", help="형식 검사 후 baton:direct로 등록하고 나에게 배정하고 이 세션을 티켓 space로 옮긴다")
+    p_direct_start = direct_sub.add_parser("start", help="baton:direct로 등록하고 작업 폴더를 만들고 작업 규칙을 출력한다")
     p_direct_start.add_argument("--repo", required=True, help="저장소 경로")
     p_direct_start.add_argument("--file", required=True, help="이슈 초안 마크다운 파일")
-    p_direct_start.add_argument("--branch", help="작업할 브랜치 이름. 이슈 댓글로 남긴다")
+    p_direct_start.add_argument("--branch", help="작업할 브랜치 이름. 생략하면 ticket/<번호>. 이슈 댓글로 남긴다")
     p_direct_start.add_argument("--runner", choices=RUNNER_CHOICES, help="orca면 티켓 space로 옮기는 대신 지금 Orca 워크스페이스에 이슈를 연결한다")
+    p_direct_start.add_argument("--new-workspace", action="store_true", help="지금 워크스페이스 대신 새 Orca 워크스페이스를 만들어 거기서 작업한다")
     p_direct_start.set_defaults(func=_cmd_direct_start)
     p_direct_finish = direct_sub.add_parser("finish", help="PR 머지를 확인하고 '사람이 알 것' 댓글, 이슈 닫기, baton:direct 떼기를 한다")
     p_direct_finish.add_argument("ticket", help="티켓 식별자 (<owner/name>#<번호>)")

@@ -302,11 +302,18 @@ def create_issue_from_file(
         lead_for_labels(LeadConfig(), labels)
     except ConfigError as exc:
         return IssueRef(number=0, url=""), LintResult(ok=False, errors=[str(exc)])
-    if runner == ORCA_RUNNER:
+    if runner == ORCA_RUNNER or (runner is None and result.issue.origin is not None and _runs_on_orca(gh, repo_slug, result.issue.origin)):
         gh.ensure_label(repo_slug, ORCA_LABEL)
         labels.append(ORCA_LABEL)
     ref = gh.create_issue(repo_slug, effective_title, result.issue.body, labels=labels)
     return replace(ref, held_reason=held_reason), result
+
+
+def _runs_on_orca(gh: GitHubClient, repo_slug: str, number: int) -> bool:
+    try:
+        return ORCA_LABEL in gh.get_issue(repo_slug, number).labels
+    except ExternalCommandError:
+        return False
 
 
 def risky_followup_reason(risk: str) -> str:

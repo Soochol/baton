@@ -289,6 +289,39 @@ class OrcaTickTest(IsolatedTickTestCase):
 
 
 class OrcaClientTest(IsolatedTickTestCase):
+    def test_followup_of_an_orca_ticket_also_runs_on_orca(self) -> None:
+        created: list[list[str]] = []
+        origin_labels: list[dict[str, str]] = []
+
+        def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+            if cmd[:3] == ["gh", "issue", "view"]:
+                return FakeResult(0, json.dumps({**_make_issue(40, labels=[]), "labels": origin_labels}))
+            if cmd[:3] == ["gh", "label", "list"]:
+                return FakeResult(0, json.dumps([{"name": "run:orca"}]))
+            if cmd[:3] == ["gh", "issue", "create"]:
+                created.append(cmd)
+                return FakeResult(0, f"https://github.com/{SLUG}/issues/41\n")
+            return FakeResult(1, "", f"unexpected: {cmd}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            draft = Path(tmp) / "draft.md"
+            draft.write_text(VALID_FEATURE, encoding="utf-8")
+            create_issue_from_file(GitHubClient(runner=runner), SLUG, draft, origin=40)
+            origin_labels.append({"name": "run:orca"})
+            create_issue_from_file(GitHubClient(runner=runner), SLUG, draft, origin=40)
+        self.assertNotIn("run:orca", created[0])
+        self.assertIn("run:orca", created[1])
+
+    def test_new_workspace_is_tied_to_the_issue_without_starting_a_chat(self) -> None:
+        orca = FakeOrca()
+        folder = OrcaClient(runner=orca, orca_bin="o").create_workspace(Path("/repo"), 9, "합계", "fix/total")
+        create = orca.named("worktree", "create")[0]
+        self.assertEqual(folder, "/ws/ticket-9")
+        self.assertEqual(_extract_flag_values(create, "--issue"), ["9"])
+        self.assertEqual(_extract_flag_values(create, "--branch"), ["fix/total"])
+        self.assertEqual(_extract_flag_values(create, "--base-branch"), ["origin/main"])
+        self.assertNotIn("--agent", create)
+
     def test_a_terminal_session_in_the_workspace_is_not_doubled(self) -> None:
         orca = FakeOrca()
         orca.worktrees.append({"id": "w", "path": "/ws/baton-4", "linkedIssue": 4})
