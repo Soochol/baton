@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Sequence
 
-from baton.config import FLOW_LABEL_MODES, PLAIN_MODE, ConfigError, LeadConfig, lead_for_labels, lead_label, load_repo_config
+from baton.config import FLOW_LABEL_MODES, ORCA_LABEL, ORCA_RUNNER, PLAIN_MODE, ConfigError, LeadConfig, lead_for_labels, lead_label, load_repo_config
 from baton.github import ExternalCommandError, GitHubClient, IssueRef
 
 VALID_KINDS = ("bug", "feature", "chore")
@@ -265,6 +265,7 @@ def create_issue_from_file(
     after: Sequence[int] = (),
     origin: int | None = None,
     direct: bool = False,
+    runner: str | None = None,
 ) -> tuple[IssueRef, LintResult]:
     text = file_path.read_text(encoding="utf-8")
     for name, flag, numbers in ((PREDECESSOR_SECTION, "--after", list(after)), (ORIGIN_SECTION, "--from", [origin] if origin else [])):
@@ -301,6 +302,9 @@ def create_issue_from_file(
         lead_for_labels(LeadConfig(), labels)
     except ConfigError as exc:
         return IssueRef(number=0, url=""), LintResult(ok=False, errors=[str(exc)])
+    if runner == ORCA_RUNNER:
+        gh.ensure_label(repo_slug, ORCA_LABEL)
+        labels.append(ORCA_LABEL)
     ref = gh.create_issue(repo_slug, effective_title, result.issue.body, labels=labels)
     return replace(ref, held_reason=held_reason), result
 

@@ -155,6 +155,17 @@ ticket_space = "vally #{number}"
 - 세션은 그 댓글을 남긴 뒤에도 이슈가 열려 있으면 직접 닫습니다.
 - bug의 재현: `baton issue lint`와 `baton issue create`는 bug 초안의 `## 재현` 첫 줄이 `재현함:`, `재현 전:`, `재현 불필요:` 중 하나로 시작하는지 봅니다. `재현함:`은 `origin/main`에서 증상을 직접 본 경우이고, 사용자 보고나 코드 추적만 있으면 `재현 전:`입니다. tick은 이미 등록된 이슈 본문에 이 줄을 요구하지 않습니다.
 
+### Orca에서 돌리기 (`run:orca`)
+
+세션 모드 저장소에서 `run:orca` 라벨이 붙은 티켓은 Herdr 대신 Orca 워크스페이스에서 돕니다. 라벨이 없는 티켓은 그대로 Herdr에 뜹니다. `baton issue create --runner orca`가 라벨을 붙이고, `orca-ticket`·`orca-baton` 스킬이 이 옵션을 씁니다.
+
+- 접수하면 이슈가 연결된 새 워크스페이스를 만들고 그 안에 채팅 세션을 띄웁니다. 지시문 끝에 `roles/orca-rules.md`를 붙입니다. claude와 agy 리드를 모두 씁니다. agy는 이 계정에서 쓸 수 있는 모델인지 먼저 확인하고, 아니면 띄우지 않고 이유를 보입니다.
+- 세션과 워크스페이스 id는 `~/.local/state/baton/issues/<저장소>/<번호>/orca-session.json`에 적습니다. 실행 응답을 잃어도 다음 tick은 그 이슈의 워크스페이스를 찾아 이어 쓰고 새로 만들지 않습니다.
+- 이슈가 닫히면 워크스페이스를 지웁니다. 저장하지 않은 파일이 있으면 지우지 않고 completed로 옮깁니다. `--force`는 쓰지 않습니다.
+- Orca에 연결하지 못하면 Orca 티켓만 건너뛰고 Herdr 티켓은 계속 돕니다.
+- CLI는 `orca-ide`로 찾습니다. cron 환경의 `orca`는 GNOME 화면 낭독기일 수 있습니다. 다른 경로는 `BATON_ORCA_BIN`으로 정합니다.
+- `baton direct start --runner orca`는 티켓 space로 옮기는 대신 지금 Orca 워크스페이스에 이슈를 연결합니다.
+
 ### 직접 구현 (`baton direct`)
 
 대화 중인 세션이 이슈를 baton에 넘기지 않고 직접 구현할 때 씁니다. `ticket` 스킬의 direct가 이 명령을 씁니다.
