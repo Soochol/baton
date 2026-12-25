@@ -7,10 +7,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from baton.config import LeadConfig
+from baton.config import LeadConfig, default_issues_root
 from baton.github import ExternalCommandError, Issue, Runner, default_runner
 from baton.hc import TerminalInfo
-from baton.lead import _load_json, default_issues_root, ensure_issue_dir, issue_dir_path
+from baton.ticket_state import ensure_issue_dir, issue_dir_path, load_json
 
 ORCA_AGENTS: Mapping[str, str] = {"claude": "claude", "agy": "antigravity"}
 AGY_EFFORTS = ("low", "medium", "high", "xhigh")
@@ -50,7 +50,7 @@ def load_sessions(project_name: str, issues_root: Path | None = None) -> dict[in
     project_dir = (issues_root or default_issues_root()) / project_name
     sessions: dict[int, OrcaSession] = {}
     for path in project_dir.glob(f"*/{SESSION_FILE}"):
-        data = _load_json(path) or {}
+        data = load_json(path) or {}
         session_id, worktree_id = data.get("session_id"), data.get("worktree_id")
         if path.parent.name.isdigit() and isinstance(session_id, str) and isinstance(worktree_id, str):
             sessions[int(path.parent.name)] = OrcaSession(session_id, worktree_id)

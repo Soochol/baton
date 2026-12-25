@@ -13,8 +13,7 @@ from baton.hc import HcClient
 from baton.issue import create_issue_from_file
 from baton.orca import SESSION_FILE, OrcaClient, link_direct_workspace, resolve_orca_bin
 from baton.tick import POTETO_HUMAN_ANSWERED_MESSAGE, POTETO_RESUME_NOTE, collect_status, run_tick
-from tests.base import IsolatedTickTestCase
-from tests.test_harness import FakeResult
+from tests.base import FakeResult, IsolatedTickTestCase
 from tests.test_issue import VALID_FEATURE
 from tests.test_poteto import _extract_flag_values, _make_issue
 
@@ -264,12 +263,6 @@ class OrcaTickTest(IsolatedTickTestCase):
         self.assertEqual(_extract_flag_values(create, "--model"), ["gemini-4-hydrogen"])
         self.assertEqual(_extract_flag_values(create, "--effort"), ["high"])
         self.assertTrue(_extract_flag_values(create, "--prompt")[0].startswith("/poteto-mode\n"))
-
-    def test_script_lead_is_skipped_with_a_reason(self) -> None:
-        self.add_issue(1, "baton:ready", "run:orca")
-        self.set_lead('mode = "script"')
-        self.assertEqual(self.tick()[1], ("skip", "script 리드는 Orca에서 돌리지 않음"))
-        self.assertEqual(self.orca.calls, [])
 
     def test_status_shows_the_orca_session(self) -> None:
         self.add_issue(1, "baton:ready", "run:orca")

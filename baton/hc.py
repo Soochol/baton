@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -10,33 +9,7 @@ from typing import Any, Callable, Sequence
 
 from baton.github import ExternalCommandError, Runner, default_runner
 
-OSC_7501_STATES = ("working", "blocked", "done", "error", "idle")
 _INVALID_NAME_CHARS_RE = re.compile(r"[^a-z0-9_-]+")
-
-
-def format_osc7501(state: str) -> str:
-    if state not in OSC_7501_STATES:
-        raise ValueError(f"유효하지 않은 OSC 7501 상태: {state!r}")
-    return f"\x1b]7501;state={state}:app=baton\x1b\\"
-
-
-def report_status(
-    state: str,
-    *,
-    tty_path: str = "/dev/tty",
-    writer: Callable[[str], None] | None = None,
-) -> bool:
-    seq = format_osc7501(state)
-    if writer is not None:
-        writer(seq)
-        return True
-    try:
-        with open(tty_path, "w", encoding="utf-8") as fh:
-            fh.write(seq)
-            fh.flush()
-        return True
-    except OSError:
-        return False
 
 
 def sanitize_terminal_name(base: str, suffix: str = "") -> str:
@@ -48,11 +21,6 @@ def sanitize_terminal_name(base: str, suffix: str = "") -> str:
     truncated_base = clean_base[:max_base].rstrip("-") or clean_base[:max_base]
     name = f"{truncated_base}{clean_suffix}"
     return name[:32] or "baton"
-
-
-def self_terminal_id() -> str | None:
-    val = os.environ.get("HC_TERMINAL_ID", "").strip()
-    return val or None
 
 
 def format_lead_tab_name(issue_number: int, title: str) -> str:
@@ -225,26 +193,6 @@ class HcClient:
             return None
         data = json.loads(res.stdout)
         return _parse_terminal(data) if isinstance(data, dict) else None
-
-    def read(self, target: str, *, lines: int = 200) -> str:
-        return self._run(["read", "--lines", str(lines), target])
-
-    def wait(
-        self,
-        target: str | None = None,
-        *,
-        children: str | None = None,
-        timeout: int | None = None,
-    ) -> dict[str, Any]:
-        args = ["wait", "--json"]
-        if children is not None:
-            args.extend(["--children", children])
-        if timeout is not None:
-            args.extend(["--timeout", str(timeout)])
-        if target is not None:
-            args.append(target)
-        data = self._run_json(args)
-        return data if isinstance(data, dict) else {}
 
     def send(
         self,

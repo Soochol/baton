@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
 from urllib.parse import quote
 
-from baton.config import MATT_MODE, ORCA_LABEL, PLAIN_MODE, POTETO_MODE, lead_label
+from baton.config import ORCA_LABEL, PLAIN_MODE, POTETO_MODE, lead_label
 
 
 class CommandResult(Protocol):
@@ -44,10 +44,6 @@ BATON_LABELS: list[tuple[str, str, str]] = [
     ("baton:impl", "1D76DB", "baton: 구현 진행"),
     ("baton:direct", "0052CC", "baton 밖: 대화 중인 세션이 직접 구현 중"),
     ("baton:land", "0E7490", "baton: 세션이 넘김, 머지를 기다려 마무리한다"),
-    ("baton:verify", "5319E7", "baton: 검증 진행"),
-    ("baton:review", "FBCA04", "baton: 리뷰 진행"),
-    ("baton:ship-wait", "006B75", "baton: PR 준비됨, 사람 머지 대기"),
-    ("baton:merged", "6F42C1", "baton: PR 머지 완료"),
     ("baton:followup", "C5DEF5", "baton: 리뷰 후속 개선"),
     ("baton:needs-you", "D93F0B", "baton: 사람 차례"),
     ("baton:human", "B60205", "baton: 사람 개입 필요"),
@@ -58,7 +54,6 @@ LEAD_LABELS: list[tuple[str, str, str]] = [
     (lead_label("claude"), "D4C5F9", "baton: poteto 리드를 claude로"),
     (lead_label("agy"), "BFD4F2", "baton: poteto 리드를 agy로"),
     (lead_label(POTETO_MODE), "FEF2C0", "baton: poteto-mode 세션으로"),
-    (lead_label(MATT_MODE), "C2E0C6", "baton: Matt Pocock 스킬 세션으로"),
     (lead_label(PLAIN_MODE), "EDEDED", "baton: 방법론 없는 세션으로"),
 ]
 
@@ -133,8 +128,6 @@ class CheckRunInfo:
     name: str
     status: str
     conclusion: str
-    details_url: str = ""
-    workflow_name: str = ""
     started_at: str = ""
     completed_at: str = ""
 
@@ -147,20 +140,6 @@ class PrChecks:
 
 _ISSUE_URL_RE = re.compile(r"/issues/(\d+)\s*$")
 _PR_URL_RE = re.compile(r"/pull/(\d+)\s*$")
-_JOB_URL_RE = re.compile(r"/actions/runs/\d+/job/(\d+)")
-_RUN_URL_RE = re.compile(r"/actions/runs/(\d+)")
-
-
-def extract_job_id(details_url: str) -> str | None:
-    match = _JOB_URL_RE.search(details_url or "")
-    return match.group(1) if match else None
-
-
-def extract_run_id(details_url: str) -> str | None:
-    match = _RUN_URL_RE.search(details_url or "")
-    return match.group(1) if match else None
-
-
 def parse_iso_utc(raw: str) -> datetime | None:
     """Parse an ISO 8601 timestamp string into a UTC-aware datetime."""
     text = raw.strip()
@@ -326,10 +305,6 @@ class GitHubClient:
             return RequiredChecksResult([], self._summarize_api_failure(prot_res), True)
         return RequiredChecksResult([], self._summarize_api_failure(rules_res), False)
 
-    def get_required_status_checks(self, repo: str, branch: str) -> tuple[list[str], str]:
-        result = self.inspect_required_status_checks(repo, branch)
-        return result.checks, result.reason
-
     def get_repo_owner(self, repo: str) -> str:
         data = self._run_json(["repo", "view", repo, "--json", "owner"])
         if isinstance(data, dict):
@@ -337,14 +312,6 @@ class GitHubClient:
             if isinstance(owner, dict) and owner.get("login"):
                 return str(owner["login"])
         return repo.split("/", 1)[0]
-
-    def get_default_branch(self, repo: str) -> str:
-        data = self._run_json(["repo", "view", repo, "--json", "defaultBranchRef"])
-        if isinstance(data, dict):
-            ref = data.get("defaultBranchRef")
-            if isinstance(ref, dict) and ref.get("name"):
-                return str(ref["name"])
-        return "main"
 
     def list_labels(self, repo: str) -> list[str]:
         data = self._run_json(["label", "list", "-R", repo, "--limit", "200", "--json", "name"])
@@ -527,9 +494,6 @@ class GitHubClient:
             return int(data["id"])
         return None
 
-    def update_comment(self, repo: str, comment_id: int, body: str) -> None:
-        self._run(["api", "--method", "PATCH", f"repos/{repo}/issues/comments/{comment_id}", "-f", f"body={body}"])
-
     def get_latest_unlabeled_at(self, repo: str, number: int, label: str = "baton:human") -> str | None:
         """Return the latest created_at timestamp for an unlabeled event on the given label."""
         data = self._run_json(
@@ -659,9 +623,6 @@ class GitHubClient:
     def merge_pr(self, repo: str, number: int, *, head: str) -> None:
         self._run(["pr", "merge", str(number), "-R", repo, "--squash", "--match-head-commit", head])
 
-    def get_pr_diff(self, repo: str, pr_ref: str | int) -> str:
-        return self._run(["pr", "diff", str(pr_ref), "-R", repo])
-
     def get_pr_checks(self, repo: str, pr_ref: str | int) -> PrChecks | None:
         cmd = [
             "gh",
@@ -712,26 +673,11 @@ class GitHubClient:
                         name=name,
                         status=status,
                         conclusion=conclusion,
-                        details_url=str(item.get("detailsUrl") or item.get("targetUrl") or ""),
-                        workflow_name=str(item.get("workflowName") or ""),
                         started_at=started_at,
                         completed_at=completed_at,
                     )
                 )
         return PrChecks(head_oid=head_oid, checks=checks)
-
-    def get_job_failed_log(self, repo: str, job_id: str) -> str | None:
-        res = self._runner(
-            ["gh", "run", "view", "--job", str(job_id), "--log-failed", "-R", repo],
-            None,
-        )
-        if res.returncode != 0:
-            return None
-        return res.stdout
-
-    def rerun_failed(self, repo: str, run_id: str) -> None:
-        self._run(["run", "rerun", str(run_id), "--failed", "-R", repo])
-
 
 class GitClient:
     def __init__(self, runner: Runner = default_runner) -> None:
@@ -842,11 +788,6 @@ class GitClient:
                 self._run(["worktree", "remove", "--force", str(worktree_path)], cwd=repo_path)
         self._run(["worktree", "prune"], cwd=repo_path)
 
-    def delete_local_branch(self, repo_path: Path, branch: str) -> None:
-        check = self._runner(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], repo_path)
-        if check.returncode == 0:
-            self._run(["branch", "-D", branch], cwd=repo_path)
-
     @staticmethod
     def _branch_ref(branch: str) -> str:
         return branch if branch.startswith("refs/heads/") else f"refs/heads/{branch}"
@@ -867,14 +808,6 @@ class GitClient:
                 raise ExternalCommandError(cmd, res.returncode, res.stderr)
             return False
         return bool(res.stdout.strip())
-
-    def delete_remote_branch(self, repo_path: Path, branch: str, remote: str = "origin") -> None:
-        ref = self._branch_ref(branch)
-        res = self._runner(["git", "push", remote, "--delete", ref], repo_path)
-        if res.returncode != 0:
-            if not self.remote_branch_exists(repo_path, branch, remote=remote):
-                return
-            raise ExternalCommandError(["git", "push", remote, "--delete", ref], res.returncode, res.stderr)
 
     def main_checkout(self, folder: Path) -> Path:
         common_dir = self._run(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=folder).strip()
@@ -916,68 +849,13 @@ class GitClient:
     def is_dirty(self, worktree_path: Path) -> bool:
         return bool(self._run(["status", "--porcelain"], cwd=worktree_path).strip())
 
-    def push_branch(self, worktree_path: Path, branch: str, remote: str = "origin") -> None:
-        self._run(["push", "-u", remote, branch], cwd=worktree_path)
-
     def push_ref(self, worktree_path: Path, local_ref: str, remote_ref: str, remote: str = "origin") -> None:
         self._run(["push", remote, f"{local_ref}:{remote_ref}"], cwd=worktree_path)
 
     def head_sha(self, worktree_path: Path) -> str:
         return self._run(["rev-parse", "HEAD"], cwd=worktree_path).strip()
 
-    def changed_files_against_base(self, worktree_path: Path, base_branch: str) -> list[str]:
-        self._run(["fetch", "origin", base_branch], cwd=worktree_path)
-        out = self._run(
-            ["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", f"origin/{base_branch}...HEAD"],
-            cwd=worktree_path,
-        )
-        return [line.strip() for line in out.splitlines() if line.strip()]
-
     def is_ancestor(self, worktree_path: Path, ancestor: str, descendant: str) -> bool:
         res = self._runner(["git", "merge-base", "--is-ancestor", ancestor, descendant], worktree_path)
         return res.returncode == 0
 
-    def is_only_base_merge(
-        self,
-        worktree_path: Path,
-        prev_head: str,
-        new_head: str,
-        base_ref: str,
-    ) -> bool:
-        if not prev_head or not new_head or prev_head == new_head:
-            return False
-        res = self._runner(["git", "log", "--format=%H%x20%P", f"{prev_head}..{new_head}"], worktree_path)
-        if res.returncode != 0:
-            return False
-
-        non_base_commits: list[tuple[str, list[str]]] = []
-        for raw_line in res.stdout.splitlines():
-            line = raw_line.strip()
-            if not line:
-                continue
-            parts = line.split()
-            commit_sha = parts[0]
-            parents = parts[1:]
-            if self.is_ancestor(worktree_path, commit_sha, base_ref):
-                continue
-            non_base_commits.append((commit_sha, parents))
-
-        if len(non_base_commits) != 1:
-            return False
-        _, parents = non_base_commits[0]
-        if len(parents) != 2:
-            return False
-        p0, p1 = parents
-        return (self._sha_matches(p0, prev_head) and self.is_ancestor(worktree_path, p1, base_ref)) or (
-            self._sha_matches(p1, prev_head) and self.is_ancestor(worktree_path, p0, base_ref)
-        )
-
-    @staticmethod
-    def _sha_matches(a: str, b: str) -> bool:
-        sa = a.strip().lower()
-        sb = b.strip().lower()
-        if not sa or not sb:
-            return False
-        if sa == sb:
-            return True
-        return min(len(sa), len(sb)) >= 7 and (sa.startswith(sb) or sb.startswith(sa))

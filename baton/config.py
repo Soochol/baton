@@ -1,18 +1,13 @@
 from __future__ import annotations
 
 import os
-import re
 import tomllib
 from dataclasses import dataclass, field, replace
-from functools import lru_cache
 from pathlib import Path
 from typing import Mapping, Sequence
 
 BATON_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PROJECTS_PATH = Path.home() / ".config" / "baton" / "projects.toml"
-DEFAULT_MODELS_PATH = BATON_ROOT / "models.toml"
-
-
 def baton_state_dir() -> Path:
     xdg_state = os.environ.get("XDG_STATE_HOME", "").strip()
     base = Path(xdg_state).expanduser() if xdg_state else (Path.home() / ".local" / "state")
@@ -42,33 +37,14 @@ class ProjectEntry:
 
 
 @dataclass(frozen=True)
-class AgentSpec:
-    name: str
-    command: list[str]
-
-
-@dataclass(frozen=True)
-class RoleModel:
-    agent: str
-    model: str
-
-
-@dataclass(frozen=True)
-class ModelsConfig:
-    agents: dict[str, AgentSpec]
-    roles: dict[str, RoleModel]
-
-
-@dataclass(frozen=True)
 class VerifyStep:
     run: str
     when: list[str] = field(default_factory=list)
 
 
-DEFAULT_LEAD_MODE = "script"
+DEFAULT_LEAD_MODE = "poteto"
 DEFAULT_LEAD_AGENT = "claude"
-VALID_LEAD_MODES = ("script", "poteto", "matt", "plain")
-SESSION_LEAD_MODES = ("poteto", "matt", "plain")
+VALID_LEAD_MODES = ("poteto", "plain")
 VALID_LEAD_AGENTS = ("claude", "agy")
 
 DEFAULT_MERGE_METHOD = "queue"
@@ -84,7 +60,6 @@ DEFAULT_POTETO_MODELS: dict[str, str] = {
 @dataclass(frozen=True)
 class ChecksConfig:
     required: list[str] = field(default_factory=list)
-    timeout_minutes: int = 30
 
 
 @dataclass(frozen=True)
@@ -106,10 +81,9 @@ def lead_label(agent: str) -> str:
     return f"{LEAD_LABEL_PREFIX}{agent}"
 
 
-MATT_MODE = "matt"
 PLAIN_MODE = "plain"
 POTETO_MODE = "poteto"
-FLOW_LABEL_MODES = (POTETO_MODE, MATT_MODE, PLAIN_MODE)
+FLOW_LABEL_MODES = (POTETO_MODE, PLAIN_MODE)
 LEAD_LABEL_CHOICES = (*VALID_LEAD_AGENTS, *FLOW_LABEL_MODES)
 
 
@@ -137,12 +111,10 @@ class RepoConfig:
     root: Path
     verify_local: list[str] = field(default_factory=list)
     verify_steps: list[VerifyStep] = field(default_factory=list)
-    verify_timeout_minutes: int = 30
     checks: ChecksConfig = field(default_factory=ChecksConfig)
     worktrees: Path = Path()
     herdr_space: str | None = None
     ticket_space: str | None = None
-    models: dict[str, dict[str, str]] = field(default_factory=dict)
     issue_risks: list[str] | None = None
     lead: LeadConfig = field(default_factory=LeadConfig)
     merge: MergeConfig = field(default_factory=MergeConfig)
@@ -161,53 +133,6 @@ def _parse_ticket_space(raw: object, cfg_path: Path) -> str | None:
     except (KeyError, IndexError, ValueError) as exc:
         raise ConfigError(f"workspace.ticket_space에는 {{number}}와 {{title}}만 쓸 수 있습니다 ({exc}): {cfg_path}") from exc
     return raw
-
-
-@lru_cache(maxsize=256)
-def _compile_glob_regex(norm_pat: str) -> re.Pattern[str]:
-    raw_parts = norm_pat.split("/")
-    parts: list[str] = []
-    for part in raw_parts:
-        if part == "**" and parts and parts[-1] == "**":
-            continue
-        parts.append(part)
-    pat = "/".join(parts)
-
-    regex: list[str] = ["^"]
-    idx = 0
-    n = len(pat)
-    while idx < n:
-        if pat[idx : idx + 3] == "**/":
-            regex.append("(?:[^/]+/)*")
-            idx += 3
-        elif pat[idx : idx + 3] == "/**" and idx + 3 == n:
-            regex.append("/.+")
-            idx += 3
-        elif pat[idx : idx + 2] == "**":
-            while idx + 1 < n and pat[idx + 1] == "*":
-                idx += 1
-            regex.append(".*")
-            idx += 1
-        elif pat[idx] == "*":
-            regex.append("[^/]*")
-            idx += 1
-        elif pat[idx] == "?":
-            regex.append("[^/]")
-            idx += 1
-        else:
-            regex.append(re.escape(pat[idx]))
-            idx += 1
-    regex.append("$")
-    return re.compile("".join(regex))
-
-
-def match_glob(pattern: str, rel_path: str) -> bool:
-    """Match a POSIX relative file path against a glob where `**` crosses directories and `*` does not."""
-    norm_pat = "/".join(part for part in pattern.replace("\\", "/").split("/") if part and part != ".")
-    norm_path = "/".join(part for part in rel_path.replace("\\", "/").split("/") if part and part != ".")
-    if not norm_pat or not norm_path:
-        return False
-    return _compile_glob_regex(norm_pat).match(norm_path) is not None
 
 
 def _read_toml(path: Path) -> dict[str, object]:
@@ -318,43 +243,6 @@ def repr_toml_string(value: str) -> str:
     return f'"{escaped}"'
 
 
-def load_models_config(path: Path | None = None) -> ModelsConfig:
-    path = path or DEFAULT_MODELS_PATH
-    if not path.exists():
-        raise ConfigError(f"모델 설정 파일이 없습니다: {path}")
-
-    data = _read_toml(path)
-    raw_agents = data.get("agents", {})
-    raw_roles = data.get("roles", {})
-    if not isinstance(raw_agents, dict) or not isinstance(raw_roles, dict):
-        raise ConfigError(f"'agents'와 'roles'는 테이블이어야 합니다: {path}")
-
-    agents: dict[str, AgentSpec] = {}
-    for name, spec in raw_agents.items():
-        if not isinstance(spec, dict):
-            raise ConfigError(f"agents.{name}는 테이블이어야 합니다: {path}")
-        cmd = spec.get("command")
-        if not isinstance(cmd, list) or not cmd or not all(isinstance(x, str) for x in cmd):
-            raise ConfigError(f"agents.{name}.command는 비어 있지 않은 문자열 리스트여야 합니다: {path}")
-        agents[name] = AgentSpec(name=name, command=list(cmd))
-
-    roles: dict[str, RoleModel] = {}
-    for role, cfg in raw_roles.items():
-        if not isinstance(cfg, dict):
-            raise ConfigError(f"roles.{role}는 테이블이어야 합니다: {path}")
-        agent = cfg.get("agent")
-        model = cfg.get("model")
-        if not isinstance(agent, str) or not agent.strip():
-            raise ConfigError(f"roles.{role}.agent가 비어 있습니다: {path}")
-        if not isinstance(model, str) or not model.strip():
-            raise ConfigError(f"roles.{role}.model이 비어 있습니다: {path}")
-        if agent not in agents:
-            raise ConfigError(f"roles.{role}.agent '{agent}'가 [agents]에 정의되어 있지 않습니다: {path}")
-        roles[role] = RoleModel(agent=agent, model=model)
-
-    return ModelsConfig(agents=agents, roles=roles)
-
-
 def parse_repo_config_text(repo_path: Path, text: str, source: str = "<memory>") -> RepoConfig:
     repo_root = repo_path.expanduser().resolve()
     try:
@@ -384,14 +272,6 @@ def _parse_repo_config_dict(repo_root: Path, data: dict[str, object], cfg_path: 
     verify_local = verify_tbl.get("local", [])
     if not isinstance(verify_local, list) or not all(isinstance(x, str) for x in verify_local):
         raise ConfigError(f"verify.local은 문자열 리스트여야 합니다: {cfg_path}")
-    verify_timeout_minutes = verify_tbl.get("timeout_minutes", 30)
-    if (
-        isinstance(verify_timeout_minutes, bool)
-        or not isinstance(verify_timeout_minutes, int)
-        or verify_timeout_minutes <= 0
-    ):
-        raise ConfigError(f"verify.timeout_minutes는 양의 정수여야 합니다: {cfg_path}")
-
     verify_steps: list[VerifyStep] = [VerifyStep(run=cmd, when=[]) for cmd in verify_local]
     raw_steps = verify_tbl.get("step", [])
     if raw_steps is not None:
@@ -414,10 +294,7 @@ def _parse_repo_config_dict(repo_root: Path, data: dict[str, object], cfg_path: 
     required_checks = checks_tbl.get("required", [])
     if not isinstance(required_checks, list) or not all(isinstance(x, str) and x.strip() for x in required_checks):
         raise ConfigError(f"checks.required는 문자열 리스트여야 합니다: {cfg_path}")
-    timeout_minutes = checks_tbl.get("timeout_minutes", 30)
-    if isinstance(timeout_minutes, bool) or not isinstance(timeout_minutes, int) or timeout_minutes <= 0:
-        raise ConfigError(f"checks.timeout_minutes는 양의 정수여야 합니다: {cfg_path}")
-    checks_cfg = ChecksConfig(required=list(required_checks), timeout_minutes=timeout_minutes)
+    checks_cfg = ChecksConfig(required=list(required_checks))
 
     ws_tbl = data.get("workspace", {})
     if not isinstance(ws_tbl, dict):
@@ -434,22 +311,6 @@ def _parse_repo_config_dict(repo_root: Path, data: dict[str, object], cfg_path: 
     if herdr_space is not None and (not isinstance(herdr_space, str) or not herdr_space.strip()):
         raise ConfigError(f"workspace.herdr_space는 비어 있지 않은 문자열이어야 합니다: {cfg_path}")
     ticket_space = _parse_ticket_space(ws_tbl.get("ticket_space"), cfg_path)
-
-    raw_models = data.get("models", {})
-    if not isinstance(raw_models, dict):
-        raise ConfigError(f"[models]는 테이블이어야 합니다: {cfg_path}")
-    models_override: dict[str, dict[str, str]] = {}
-    for role, tbl in raw_models.items():
-        if not isinstance(tbl, dict):
-            raise ConfigError(f"models.{role}는 테이블이어야 합니다: {cfg_path}")
-        entry: dict[str, str] = {}
-        for key in ("agent", "model"):
-            if key in tbl:
-                val = tbl[key]
-                if not isinstance(val, str) or not val.strip():
-                    raise ConfigError(f"models.{role}.{key}는 비어 있지 않은 문자열이어야 합니다: {cfg_path}")
-                entry[key] = val
-        models_override[role] = entry
 
     issue_risks: list[str] | None = None
     issue_tbl = data.get("issue")
@@ -501,48 +362,14 @@ def _parse_repo_config_dict(repo_root: Path, data: dict[str, object], cfg_path: 
         root=repo_root,
         verify_local=list(verify_local),
         verify_steps=verify_steps,
-        verify_timeout_minutes=verify_timeout_minutes,
         checks=checks_cfg,
         worktrees=worktrees,
         herdr_space=herdr_space,
         ticket_space=ticket_space,
-        models=models_override,
         issue_risks=issue_risks,
         lead=lead_cfg,
         merge=merge_cfg,
     )
-
-
-def resolve_models(
-    models_cfg: ModelsConfig,
-    repo_cfg: RepoConfig | None = None,
-) -> tuple[dict[str, RoleModel], list[str]]:
-    resolved: dict[str, RoleModel] = dict(models_cfg.roles)
-    if repo_cfg is not None:
-        for role, override in repo_cfg.models.items():
-            base = resolved.get(role)
-            agent = override.get("agent", base.agent if base else "")
-            model = override.get("model", base.model if base else "")
-            if not agent:
-                raise ConfigError(f"역할 '{role}'에 agent가 지정되지 않았습니다.")
-            if not model:
-                raise ConfigError(f"역할 '{role}'에 model이 지정되지 않았습니다.")
-            if agent not in models_cfg.agents:
-                raise ConfigError(f"역할 '{role}'의 agent '{agent}'가 [agents]에 정의되어 있지 않습니다.")
-            resolved[role] = RoleModel(agent=agent, model=model)
-
-    warnings: list[str] = []
-    impl = resolved.get("implementer")
-    rev = resolved.get("reviewer")
-    if impl and rev and impl.agent == rev.agent and impl.model == rev.model:
-        warnings.append(
-            f"경고: implementer와 reviewer가 같은 에이전트/모델({impl.agent} / {impl.model})을 사용합니다."
-        )
-    return resolved, warnings
-
-
-def render_agent_command(agent_spec: AgentSpec, model: str, task: str) -> list[str]:
-    return [part.replace("{model}", model).replace("{task}", task) for part in agent_spec.command]
 
 
 @dataclass(frozen=True)

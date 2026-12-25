@@ -5,7 +5,6 @@ import fcntl
 import io
 import json
 import os
-import re
 import stat
 import subprocess
 import tempfile
@@ -13,15 +12,13 @@ import unittest
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 import baton.config as baton_config
 import baton.issue as baton_issue_mod
-import baton.lead as baton_lead
 import baton.tick as baton_tick
 from baton.cli import main as cli_main
-from baton.config import ConfigError, RepoConfig
+from baton.config import ConfigError
 from baton.github import ExternalCommandError, GitHubClient, Issue
 from baton.hc import HcClient
 from baton.issue import create_issue_from_file
@@ -34,8 +31,7 @@ from baton.tick import (
     default_tick_lock_path,
     run_tick,
 )
-from tests.base import IsolatedTickTestCase
-from tests.test_harness import FakeResult, _hc_get_item, _hc_ls_item
+from tests.base import FakeResult, IsolatedTickTestCase, _hc_get_item, _hc_ls_item
 from tests.test_issue import VALID_FEATURE
 
 VALID_CHORE = VALID_FEATURE.replace("## 종류\nfeature", "## 종류\nchore")
@@ -355,7 +351,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             predecessors = {
                 5: {"state": "OPEN", "stateReason": "", "labels": [{"name": "baton:impl"}]},
                 6: {"state": "CLOSED", "stateReason": "COMPLETED", "labels": []},
-                7: {"state": "OPEN", "stateReason": "", "labels": [{"name": "baton:merged"}]},
+                7: {"state": "CLOSED", "stateReason": "COMPLETED", "labels": []},
                 8: {"state": "CLOSED", "stateReason": "NOT_PLANNED", "labels": []},
             }
             issue_views: list[int] = []
@@ -390,7 +386,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             )
             by_num = {d.issue_number: d for d in decisions}
             self.assertEqual((by_num[20].action, by_num[20].reason), ("skip", "선행 #5 머지 대기"))
-            self.assertEqual(by_num[21].action, "would_launch", "완료로 닫혔거나 baton:merged인 선행만 있으면 받는다")
+            self.assertEqual(by_num[21].action, "would_launch", "완료로 닫힌 선행만 있으면 받는다")
             self.assertEqual(by_num[22].action, "skip")
             self.assertIn("완료 없이 닫힘", by_num[22].reason)
             self.assertEqual(by_num[23].action, "skip")
@@ -676,24 +672,24 @@ class PotetoModeTest(IsolatedTickTestCase):
             self.assertEqual(removed, ["t-poteto-8", "t-poteto-9"])
             self.assertEqual(issues_state[8]["labels"], [])
 
-    def test_status_shows_poteto_and_script_mode_unchanged(self) -> None:
+    def test_status_shows_flow_agent_and_model_of_each_repo(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             poteto_repo = root / "poteto-repo"
-            script_repo = root / "script-repo"
+            other_repo = root / "other-repo"
             poteto_repo.mkdir()
-            script_repo.mkdir()
+            other_repo.mkdir()
             (poteto_repo / "baton.toml").write_text(
                 '[lead]\nmode = "poteto"\nagent = "agy"\n',
                 encoding="utf-8",
             )
-            (script_repo / "baton.toml").write_text(
+            (other_repo / "baton.toml").write_text(
                 '[verify]\nlocal = []\n[workspace]\nworktrees = "../wt-s"\n',
                 encoding="utf-8",
             )
             projects = root / "projects.toml"
             projects.write_text(
-                f'[[project]]\npath = "{poteto_repo}"\n[[project]]\npath = "{script_repo}"\n',
+                f'[[project]]\npath = "{poteto_repo}"\n[[project]]\npath = "{other_repo}"\n',
                 encoding="utf-8",
             )
             state_root = root / "state_root"
@@ -724,9 +720,9 @@ class PotetoModeTest(IsolatedTickTestCase):
                     return FakeResult(3, "", "not_found")
                 if cmd[:2] == ["hc", "run"]:
                     hc_runs.append(cmd)
-                    return FakeResult(0, json.dumps({"address": "t-script-2"}))
+                    return FakeResult(0, json.dumps({"address": "t-other-2"}))
                 if cmd[:3] == ["gh", "repo", "view"]:
-                    slug = "vally/poteto-repo" if cwd == poteto_repo else "vally/script-repo"
+                    slug = "vally/poteto-repo" if cwd == poteto_repo else "vally/other-repo"
                     if "nameWithOwner" in cmd:
                         return FakeResult(0, json.dumps({"nameWithOwner": slug}))
                     return FakeResult(0, json.dumps({"owner": {"login": "vally"}}))
@@ -736,8 +732,8 @@ class PotetoModeTest(IsolatedTickTestCase):
                     lbl = cmd[cmd.index("--label") + 1]
                     if state == "open" and repo_arg == "vally/poteto-repo" and lbl == "baton:impl":
                         return FakeResult(0, json.dumps([_make_issue(1, title="poteto impl", labels=["baton:impl"])]))
-                    if state == "open" and repo_arg == "vally/script-repo" and lbl == "baton:ready":
-                        return FakeResult(0, json.dumps([_make_issue(2, title="script ready", labels=["baton:ready"])]))
+                    if state == "open" and repo_arg == "vally/other-repo" and lbl == "baton:ready":
+                        return FakeResult(0, json.dumps([_make_issue(2, title="other ready", labels=["baton:ready"])]))
                     return FakeResult(0, "[]")
                 if cmd[:2] == ["gh", "api"] and any("/timeline" in tok for tok in cmd):
                     return FakeResult(0, "[]")
@@ -755,32 +751,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             by_ticket = {r["ticket"]: r for r in rows}
             self.assertIn("vally/poteto-repo#1", by_ticket)
             self.assertEqual(by_ticket["vally/poteto-repo#1"]["lead"], "poteto (agy/gemini-4-neon-high: working)")
-            self.assertEqual(by_ticket["vally/script-repo#2"]["lead"], "-")
-            self.assertIn("poteto (agy/gemini-4-neon-high: working)", status_out.getvalue())
-
-            models_out = io.StringIO()
-            with contextlib.redirect_stdout(models_out):
-                self.assertEqual(cli_main(["models", "--repo", str(poteto_repo)]), 0)
-            self.assertIn("lead (poteto): agy / gemini-4-neon-high", models_out.getvalue())
-
-            # 2. tick launches agy poteto session for ready issue, or script lead for script-repo
-            decisions = run_tick(
-                projects_path=projects,
-                issues_root=state_root,
-                gh=GitHubClient(runner=runner),
-                hc=HcClient(runner=runner),
-                out=io.StringIO(),
-                err=io.StringIO(),
-            )
-            by_num = {(d.repo_path.name, d.issue_number): d for d in decisions}
-            self.assertEqual(by_num[("poteto-repo", 1)].action, "skip")
-            self.assertEqual(by_num[("script-repo", 2)].action, "launch")
-            self.assertEqual(len(hc_runs), 1)
-            script_cmd = hc_runs[0]
-            self.assertEqual(Path(script_cmd[script_cmd.index("--cwd") + 1]), script_repo)
-            self.assertNotIn("harness.mode=poteto", _extract_flag_values(script_cmd, "--label"))
-            sep = script_cmd.index("--")
-            self.assertEqual(script_cmd[sep + 2 :], ["lead", "vally/script-repo#2"])
+            self.assertEqual(by_ticket["vally/other-repo#2"]["lead"], "poteto (claude/claude-opus-5-5: -)")
 
     def test_tick_poteto_agy_launches_agy_command_with_defaults(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -936,15 +907,15 @@ class PotetoModeTest(IsolatedTickTestCase):
                 [("hc_run", "hc_run"), ("gh_edit", "gh_edit"), ("hc_kill", "t-poteto-1"), ("hc_rm", "t-poteto-1")],
             )
 
-    def test_tick_flock_prevents_concurrent_overlap_for_poteto_and_script(self) -> None:
+    def test_tick_flock_prevents_concurrent_overlap(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             xdg_state = root / "state"
-            script_repo = root / "script-repo"
-            script_repo.mkdir()
-            (script_repo / "baton.toml").write_text('[verify]\nlocal = []\n', encoding="utf-8")
+            other_repo = root / "other-repo"
+            other_repo.mkdir()
+            (other_repo / "baton.toml").write_text('[verify]\nlocal = []\n', encoding="utf-8")
             projects = root / "projects.toml"
-            projects.write_text(f'[[project]]\npath = "{script_repo}"\n', encoding="utf-8")
+            projects.write_text(f'[[project]]\npath = "{other_repo}"\n', encoding="utf-8")
 
             with mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(xdg_state)}, clear=False):
                 lock_path = default_tick_lock_path()
@@ -963,27 +934,29 @@ class PotetoModeTest(IsolatedTickTestCase):
                     finally:
                         fcntl.flock(holder.fileno(), fcntl.LOCK_UN)
 
-            # Explicit lock_path with script-mode run_tick: blocked while locked, runs once unlocked
+            # Explicit lock_path: blocked while locked, runs once unlocked
             custom_lock = root / "custom.lock"
             custom_lock.parent.mkdir(parents=True, exist_ok=True)
             calls: list[list[str]] = []
             hc_runs: list[list[str]] = []
 
-            def script_runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
+            def other_runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
                 calls.append(cmd)
                 if cmd[:2] == ["hc", "ls"]:
                     return FakeResult(0, json.dumps({"terminals": []}))
                 if cmd[:2] == ["hc", "run"]:
                     hc_runs.append(cmd)
                     return FakeResult(0, json.dumps({"address": "t-s-1"}))
+                if cmd[:3] == ["gh", "issue", "edit"]:
+                    return FakeResult(0, "")
                 if cmd[:3] == ["gh", "repo", "view"]:
                     if "nameWithOwner" in cmd:
-                        return FakeResult(0, json.dumps({"nameWithOwner": "vally/script-repo"}))
+                        return FakeResult(0, json.dumps({"nameWithOwner": "vally/other-repo"}))
                     return FakeResult(0, json.dumps({"owner": {"login": "vally"}}))
                 if cmd[:3] == ["gh", "issue", "list"]:
                     lbl = cmd[cmd.index("--label") + 1]
                     if lbl == "baton:ready":
-                        return FakeResult(0, json.dumps([_make_issue(5, title="script ready", labels=["baton:ready"])]))
+                        return FakeResult(0, json.dumps([_make_issue(5, title="other ready", labels=["baton:ready"])]))
                     return FakeResult(0, "[]")
                 return FakeResult(1, "", f"unexpected: {cmd}")
 
@@ -994,8 +967,8 @@ class PotetoModeTest(IsolatedTickTestCase):
                     blocked_decisions = run_tick(
                         projects_path=projects,
                         lock_path=custom_lock,
-                        gh=GitHubClient(runner=script_runner),
-                        hc=HcClient(runner=script_runner),
+                        gh=GitHubClient(runner=other_runner),
+                        hc=HcClient(runner=other_runner),
                         out=blocked_out,
                         err=io.StringIO(),
                     )
@@ -1008,8 +981,8 @@ class PotetoModeTest(IsolatedTickTestCase):
             resumed_decisions = run_tick(
                 projects_path=projects,
                 lock_path=custom_lock,
-                gh=GitHubClient(runner=script_runner),
-                hc=HcClient(runner=script_runner),
+                gh=GitHubClient(runner=other_runner),
+                hc=HcClient(runner=other_runner),
                 out=io.StringIO(),
                 err=io.StringIO(),
             )
@@ -1017,18 +990,18 @@ class PotetoModeTest(IsolatedTickTestCase):
             self.assertEqual(resumed_decisions[0].action, "launch")
             self.assertEqual(len(hc_runs), 1)
 
-    def test_tick_keeps_finished_poteto_terminal_while_open_and_cleans_on_close_or_script(self) -> None:
+    def test_tick_keeps_finished_terminal_while_open_and_cleans_on_close(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             poteto_repo = root / "poteto-repo"
-            script_repo = root / "script-repo"
+            other_repo = root / "other-repo"
             poteto_repo.mkdir()
-            script_repo.mkdir()
+            other_repo.mkdir()
             (poteto_repo / "baton.toml").write_text('[lead]\nmode = "poteto"\n', encoding="utf-8")
-            (script_repo / "baton.toml").write_text('[verify]\nlocal = []\n', encoding="utf-8")
+            (other_repo / "baton.toml").write_text('[verify]\nlocal = []\n', encoding="utf-8")
             projects = root / "projects.toml"
             projects.write_text(
-                f'[[project]]\npath = "{poteto_repo}"\n[[project]]\npath = "{script_repo}"\n',
+                f'[[project]]\npath = "{poteto_repo}"\n[[project]]\npath = "{other_repo}"\n',
                 encoding="utf-8",
             )
             state_root = root / "state_root"
@@ -1075,12 +1048,12 @@ class PotetoModeTest(IsolatedTickTestCase):
                     },
                 },
                 {
-                    "address": "t-script-99",
-                    "name": "script-repo-99",
+                    "address": "t-other-99",
+                    "name": "other-repo-99",
                     "state": "finished",
                     "status": None,
                     "labels": {
-                        "harness.ticket": "vally/script-repo#99",
+                        "harness.ticket": "vally/other-repo#99",
                         "harness.role": "lead",
                     },
                 },
@@ -1108,7 +1081,7 @@ class PotetoModeTest(IsolatedTickTestCase):
                     hc_runs.append(cmd)
                     return FakeResult(0, json.dumps({"address": "t-poteto-13"}))
                 if cmd[:3] == ["gh", "repo", "view"]:
-                    slug = "vally/poteto-repo" if cwd == poteto_repo else "vally/script-repo"
+                    slug = "vally/poteto-repo" if cwd == poteto_repo else "vally/other-repo"
                     if "nameWithOwner" in cmd:
                         return FakeResult(0, json.dumps({"nameWithOwner": slug}))
                     return FakeResult(0, json.dumps({"owner": {"login": "vally"}}))
@@ -1178,9 +1151,9 @@ class PotetoModeTest(IsolatedTickTestCase):
             self.assertEqual(by_num[12].action, "cleanup")
             self.assertEqual(by_num[13].action, "launch")
 
-            # Open poteto finished terminal #10 MUST NOT be removed; script #99 and closed poteto #11/#12 MUST be removed
+            # Open poteto finished terminal #10 and unknown #99 MUST NOT be removed; closed poteto #11/#12 MUST be removed
             self.assertNotIn("t-poteto-10", removed)
-            self.assertIn("t-script-99", removed)
+            self.assertNotIn("t-other-99", removed, "baton이 띄우지 않은 터미널은 지우지 않는다")
             self.assertIn("t-poteto-11", removed)
             self.assertIn("t-poteto-12", removed)
             self.assertEqual(killed, [])
@@ -1527,29 +1500,27 @@ class PotetoModeTest(IsolatedTickTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             poteto_repo = root / "poteto-repo"
-            script_repo = root / "script-repo"
+            other_repo = root / "other-repo"
             poteto_repo.mkdir()
-            script_repo.mkdir()
+            other_repo.mkdir()
             (poteto_repo / "baton.toml").write_text('[lead]\nmode = "poteto"\n', encoding="utf-8")
-            (script_repo / "baton.toml").write_text('[verify]\nlocal = []\n', encoding="utf-8")
+            (other_repo / "baton.toml").write_text('[verify]\nlocal = []\n', encoding="utf-8")
             projects = root / "projects.toml"
             projects.write_text(
-                f'[[project]]\npath = "{poteto_repo}"\n[[project]]\npath = "{script_repo}"\n',
+                f'[[project]]\npath = "{poteto_repo}"\n[[project]]\npath = "{other_repo}"\n',
                 encoding="utf-8",
             )
             state_root = root / "state_root"
 
             # #30: live poteto baton:impl, #31: dead poteto baton:impl, #32: poteto baton:impl + baton:human, #33: poteto baton:ready (blocked by owner)
-            # #50: script baton:impl (must never trigger timeline call)
             poteto_issues: dict[int, dict[str, object]] = {
                 30: _make_issue(30, title="live quick toggle", labels=["baton:impl", "baton:needs-you"]),
                 31: _make_issue(31, title="dead quick toggle", labels=["baton:impl"]),
                 32: _make_issue(32, title="still blocked", labels=["baton:impl", "baton:human"]),
                 33: _make_issue(33, title="ready other author", labels=["baton:ready"], author="other"),
             }
-            script_issues: dict[int, dict[str, object]] = {
-                50: _make_issue(50, title="script ship-wait", labels=["baton:ship-wait"]),
-                51: _make_issue(51, title="script impl human", labels=["baton:impl", "baton:human"]),
+            other_issues: dict[int, dict[str, object]] = {
+                51: _make_issue(51, title="other impl human", labels=["baton:impl", "baton:human"]),
             }
             # Multi-page (--paginate --slurp) style events for #30, flat list for #31
             timelines: dict[int, object] = {
@@ -1592,11 +1563,11 @@ class PotetoModeTest(IsolatedTickTestCase):
                 },
                 {
                     "address": "t-s50",
-                    "name": "script-repo-50",
+                    "name": "other-repo-50",
                     "state": "live",
                     "status": {"state": "working"},
                     "labels": {
-                        "harness.ticket": "vally/script-repo#50",
+                        "harness.ticket": "vally/other-repo#50",
                         "harness.role": "lead",
                     },
                 },
@@ -1639,7 +1610,7 @@ class PotetoModeTest(IsolatedTickTestCase):
                     )
                     return FakeResult(0, json.dumps({"address": "t-p31-new"}))
                 if cmd[:3] == ["gh", "repo", "view"]:
-                    slug = "vally/poteto-repo" if cwd == poteto_repo else "vally/script-repo"
+                    slug = "vally/poteto-repo" if cwd == poteto_repo else "vally/other-repo"
                     if "nameWithOwner" in cmd:
                         return FakeResult(0, json.dumps({"nameWithOwner": slug}))
                     return FakeResult(0, json.dumps({"owner": {"login": "vally"}}))
@@ -1647,7 +1618,7 @@ class PotetoModeTest(IsolatedTickTestCase):
                     repo_arg = cmd[cmd.index("-R") + 1]
                     state = cmd[cmd.index("--state") + 1]
                     lbl = cmd[cmd.index("--label") + 1]
-                    src = poteto_issues if repo_arg == "vally/poteto-repo" else script_issues
+                    src = poteto_issues if repo_arg == "vally/poteto-repo" else other_issues
                     matched = [
                         i
                         for i in src.values()
@@ -1689,8 +1660,7 @@ class PotetoModeTest(IsolatedTickTestCase):
                     ("poteto-repo", 31): "would_launch",
                     ("poteto-repo", 32): "skip",
                     ("poteto-repo", 33): "skip",
-                    ("script-repo", 50): "skip",
-                    ("script-repo", 51): "skip",
+                    ("other-repo", 51): "skip",
                 },
             )
             self.assertFalse(state_root.exists())
@@ -1716,8 +1686,7 @@ class PotetoModeTest(IsolatedTickTestCase):
                     ("poteto-repo", 31): "launch",
                     ("poteto-repo", 32): "skip",
                     ("poteto-repo", 33): "skip",
-                    ("script-repo", 50): "skip",
-                    ("script-repo", 51): "skip",
+                    ("other-repo", 51): "skip",
                 },
             )
             self.assertEqual(hc_sends, [("t-p30", POTETO_HUMAN_ANSWERED_MESSAGE)])
@@ -2214,36 +2183,11 @@ class LeadLabelTest(IsolatedTickTestCase):
         self.assertEqual(_extract_flag_values(created[1], "--label"), ["baton:ready"])
 
 
-    def test_matt_label_launches_matt_flow_prompt_on_repo_agent(self) -> None:
-        decisions, runs, prompts = self._launch_with_prompts('[lead]\nmode = "poteto"\n', ["baton:ready", "lead:matt"])
-        self.assertEqual([d.action for d in decisions], ["launch"])
-        self.assertIn("exec claude --model", runs[0][2])
-        self.assertTrue(prompts[0].startswith("Matt Pocock 스킬(mattpocock-skills)로"))
-        self.assertNotIn("/pstack:poteto-mode", prompts[0])
-        self.assertIn("ask-matt", prompts[0])
-        self.assertIn("diagnosing-bugs", prompts[0])
-        self.assertIn("code-review", prompts[0])
-        self.assertIn("wayfinder", prompts[0])
-        self.assertIn("gh issue comment", prompts[0])
-
-    def test_matt_and_agy_labels_combine(self) -> None:
-        decisions, runs, prompts = self._launch_with_prompts('[lead]\nmode = "poteto"\n', ["baton:ready", "lead:matt", "lead:agy"])
-        self.assertEqual([d.action for d in decisions], ["launch"])
-        self.assertIn("exec agy --model", runs[0][2])
-        self.assertEqual(runs[0][4], "gemini-4-neon-high")
-        self.assertTrue(prompts[0].startswith("Matt Pocock 스킬"))
-
-    def test_repo_matt_mode_runs_session_without_label(self) -> None:
-        decisions, runs, prompts = self._launch_with_prompts('[lead]\nmode = "matt"\n', ["baton:ready"])
-        self.assertEqual([d.action for d in decisions], ["launch"])
-        self.assertTrue(prompts[0].startswith("Matt Pocock 스킬"))
-
-    def test_poteto_prompt_unchanged_without_matt_label(self) -> None:
+    def test_poteto_repo_starts_with_the_poteto_command(self) -> None:
         _, _, prompts = self._launch_with_prompts('[lead]\nmode = "poteto"\n', ["baton:ready"])
         self.assertTrue(prompts[0].startswith("/pstack:poteto-mode\n"))
-        self.assertNotIn("diagnosing-bugs", prompts[0])
 
-    def test_issue_create_combines_matt_and_agent_and_rejects_two_agents(self) -> None:
+    def test_issue_create_combines_flow_and_agent_and_rejects_two_agents(self) -> None:
         created: list[list[str]] = []
 
         def runner(cmd: list[str], cwd: Path | None = None) -> FakeResult:
@@ -2255,10 +2199,10 @@ class LeadLabelTest(IsolatedTickTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             draft = Path(tmp) / "issue.md"
             draft.write_text(VALID_FEATURE, encoding="utf-8")
-            _, ok = create_issue_from_file(GitHubClient(runner=runner), "o/r", draft, lead=["matt", "agy"])
+            _, ok = create_issue_from_file(GitHubClient(runner=runner), "o/r", draft, lead=["plain", "agy"])
             _, bad = create_issue_from_file(GitHubClient(runner=runner), "o/r", draft, lead=["claude", "agy"])
         self.assertTrue(ok.ok)
-        self.assertEqual(_extract_flag_values(created[0], "--label"), ["baton:ready", "lead:matt", "lead:agy"])
+        self.assertEqual(_extract_flag_values(created[0], "--label"), ["baton:ready", "lead:plain", "lead:agy"])
         self.assertFalse(bad.ok)
         self.assertIn("리드 라벨이 둘 이상", bad.errors[0])
         self.assertEqual(len(created), 1)
@@ -2271,7 +2215,6 @@ class LeadLabelTest(IsolatedTickTestCase):
         self.assertIn("exec claude --model", runs[0][2])
         self.assertTrue(prompts[0].startswith("이 이슈를 끝까지 처리한다."))
         self.assertNotIn("/pstack:poteto-mode", prompts[0])
-        self.assertNotIn("Matt Pocock", prompts[0])
         self.assertNotIn("독립 검증과 리뷰", prompts[0])
         self.assertIn("gh issue comment", prompts[0])
 
@@ -2288,9 +2231,9 @@ class LeadLabelTest(IsolatedTickTestCase):
                 self.assertEqual(len(runs), 1)
                 self.assertTrue(prompts[0].startswith("이 이슈를 끝까지 처리한다."))
 
-    def test_matt_and_plain_labels_skip_without_launching(self) -> None:
+    def test_two_flow_labels_skip_without_launching(self) -> None:
         decisions, runs, _ = self._launch_with_prompts(
-            '[lead]\nmode = "poteto"\n', ["baton:ready", "lead:matt", "lead:plain"], body=VALID_CHORE
+            '[lead]\nmode = "poteto"\n', ["baton:ready", "lead:poteto", "lead:plain"], body=VALID_CHORE
         )
         self.assertEqual([d.action for d in decisions], ["skip"])
         self.assertIn("흐름 라벨이 둘 이상", decisions[0].reason)
@@ -2329,16 +2272,16 @@ class LeadLabelTest(IsolatedTickTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             draft = Path(tmp) / "issue.md"
             draft.write_text(VALID_FEATURE, encoding="utf-8")
-            _, result = create_issue_from_file(GitHubClient(runner=runner), "o/r", draft, lead=["matt"], hold=True)
+            _, result = create_issue_from_file(GitHubClient(runner=runner), "o/r", draft, lead=["plain"], hold=True)
         self.assertTrue(result.ok)
-        self.assertEqual(_extract_flag_values(created[0], "--label"), ["baton:followup", "lead:matt"])
+        self.assertEqual(_extract_flag_values(created[0], "--label"), ["baton:followup", "lead:plain"])
 
     def test_followup_guide_files_from_this_issue(self) -> None:
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(cli_main(["followup", "o/r#5"]), 0)
         guide = out.getvalue()
-        baton_bin = str(baton_tick.BATON_ROOT / "bin" / "baton")
+        baton_bin = str(baton_config.BATON_ROOT / "bin" / "baton")
         self.assertIn(f"{baton_bin} issue template", guide)
         self.assertIn(f"{baton_bin} issue create --repo o/r --file <파일> --from 5", guide)
         self.assertIn("--after 5", guide)
@@ -2422,9 +2365,8 @@ class PlaybookRulesTest(unittest.TestCase):
         self.assertIn("흐름 (poteto):", prompt)
         self.assertIn("작은 변경이라는 것은 skip 이유가 아니다", prompt)
 
-    def test_matt_and_plain_prompts_leave_out_playbook_rules(self) -> None:
-        for mode in ("matt", "plain"):
-            self.assertNotIn("흐름 (poteto):", build_poteto_prompt(repo_slug="o/r", issue=self._issue(), mode=mode))
+    def test_plain_prompt_leaves_out_playbook_rules(self) -> None:
+        self.assertNotIn("흐름 (poteto):", build_poteto_prompt(repo_slug="o/r", issue=self._issue(), mode="plain"))
 
     def test_plain_prompt_asks_for_review_only_when_large(self) -> None:
         def prompt(size: str) -> str:
@@ -2555,19 +2497,6 @@ class TicketSpaceTest(IsolatedTickTestCase):
         self.assertEqual(name("#{number} {title}", 5, "짧은 제목"), "#5 짧은 제목")
         self.assertEqual(name("vally #{number}", 5, "제목은 안 씀"), "vally #5")
         self.assertEqual(name("{number} {title}", 9, "가" * 30), f"9 {'가' * 20}…")
-
-    def test_worker_tabs_drop_the_issue_number_inside_a_ticket_space(self) -> None:
-        def tab_names(ticket_space: str | None) -> list[str | None]:
-            lead = SimpleNamespace(issue_number=9, repo_cfg=RepoConfig(root=Path("/r"), ticket_space=ticket_space))
-            return [
-                baton_lead.TicketLead._worker_tab_name(lead, "implementer"),  # type: ignore[arg-type]
-                baton_lead.TicketLead._worker_tab_name(lead, "reviewer"),  # type: ignore[arg-type]
-                baton_lead.TicketLead._worker_tab_name(lead, "implementer", action_kind="update_base"),  # type: ignore[arg-type]
-                baton_lead.TicketLead._worker_tab_name(lead, "verify"),  # type: ignore[arg-type]
-            ]
-
-        self.assertEqual(tab_names("vally #{number} {title}"), ["구현", "리뷰", "고치기", None])
-        self.assertEqual(tab_names(None), ["#9 구현", "#9 리뷰", "#9 고치기", None])
 
     def test_ticket_space_template_is_validated(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

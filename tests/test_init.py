@@ -14,8 +14,7 @@ from baton.config import load_projects, load_repo_config
 from baton.github import BATON_LABELS, GitClient, GitHubClient
 from baton.hc import HcClient
 from baton.init import detect_verify_steps, is_github_url, run_init
-from tests.base import IsolatedTickTestCase
-from tests.test_harness import FakeResult
+from tests.base import FakeResult, IsolatedTickTestCase
 from tests.test_issue import VALID_FEATURE
 
 
@@ -30,27 +29,6 @@ def _git_real_runner(cmd: list[str], cwd: Path | None = None) -> subprocess.Comp
 
 
 class InitTest(IsolatedTickTestCase):
-
-    def _write_models_toml(self, path: Path) -> Path:
-        path.write_text(
-            """
-[agents.agy]
-command = ["agy", "--model", "{model}", "--mode", "auto", "-i", "{task}"]
-
-[agents.claude]
-command = ["claude", "--model", "{model}", "--permission-mode", "acceptEdits", "{task}"]
-
-[roles.implementer]
-agent = "agy"
-model = "gemini-4-hydrogen-high"
-
-[roles.reviewer]
-agent = "agy"
-model = "gemini-4-neon-high"
-""",
-            encoding="utf-8",
-        )
-        return path
 
     def test_is_github_url(self) -> None:
         self.assertTrue(is_github_url("https://github.com/Soochol/vallythevally.git"))
@@ -128,14 +106,12 @@ model = "gemini-4-neon-high"
     def test_step1_fails_on_missing_tool_or_gh_auth(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            models_path = self._write_models_toml(root / "models.toml")
             repo = root / "repo"
             repo.mkdir()
 
             out = io.StringIO()
             rc = run_init(
                 str(repo),
-                models_path=models_path,
                 which_fn=lambda name: None if name == "claude" else f"/usr/bin/{name}",
                 out=out,
             )
@@ -151,7 +127,6 @@ model = "gemini-4-neon-high"
             out2 = io.StringIO()
             rc2 = run_init(
                 str(repo),
-                models_path=models_path,
                 gh=GitHubClient(runner=fail_auth_runner),
                 which_fn=lambda name: f"/usr/bin/{name}",
                 out=out2,
@@ -162,7 +137,6 @@ model = "gemini-4-neon-high"
     def test_step2_rejects_non_github_origin(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            models_path = self._write_models_toml(root / "models.toml")
             repo = root / "repo"
             repo.mkdir()
 
@@ -178,7 +152,6 @@ model = "gemini-4-neon-high"
             out = io.StringIO()
             rc = run_init(
                 str(repo),
-                models_path=models_path,
                 gh=GitHubClient(runner=runner),
                 git=GitClient(runner=runner),
                 which_fn=lambda name: f"/usr/bin/{name}",
@@ -190,7 +163,6 @@ model = "gemini-4-neon-high"
     def test_step3_rules_fallback_and_existing_baton_toml_warns_missing_check(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            models_path = self._write_models_toml(root / "models.toml")
             repo = root / "myrepo"
             repo.mkdir()
             (repo / "baton.toml").write_text(
@@ -260,7 +232,6 @@ herdr_space = "myrepo"
             rc = run_init(
                 str(repo),
                 dry_run=True,
-                models_path=models_path,
                 projects_path=projects_path,
                 agy_settings_path=agy_settings,
                 gh=GitHubClient(runner=runner),
@@ -271,7 +242,7 @@ herdr_space = "myrepo"
             )
             self.assertEqual(rc, 0)
             text = out.getvalue()
-            self.assertIn("주의: 이슈와 상태판 댓글이 공개된다", text)
+            self.assertIn("주의: 이슈와 댓글이 공개된다", text)
             self.assertIn("확인: 필수 검사 1개 발견 (ci-ok)", text)
             self.assertIn("건너뜀: baton.toml이 이미 있습니다", text)
             self.assertIn("주의: baton.toml의 [checks] required에 필수 검사가 없습니다: ci-ok", text)
@@ -280,7 +251,6 @@ herdr_space = "myrepo"
     def test_dry_run_creates_nothing_and_prints_full_draft_and_scoped_tick(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            models_path = self._write_models_toml(root / "models.toml")
             repo = root / "vallythevally"
             (repo / "web").mkdir(parents=True)
             (repo / "Cargo.toml").write_text('[workspace]\nmembers = []\n', encoding="utf-8")
@@ -365,7 +335,6 @@ herdr_space = "myrepo"
             rc = run_init(
                 str(repo),
                 dry_run=True,
-                models_path=models_path,
                 projects_path=projects_path,
                 agy_settings_path=agy_settings,
                 gh=GitHubClient(runner=runner),
@@ -398,7 +367,6 @@ herdr_space = "myrepo"
     def test_full_init_and_idempotent_rerun(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            models_path = self._write_models_toml(root / "models.toml")
             repo = root / "sandbox"
             (repo / "tests").mkdir(parents=True)
             (repo / "tests" / "test_x.py").write_text("import unittest\n", encoding="utf-8")
@@ -464,7 +432,6 @@ herdr_space = "myrepo"
             out1 = io.StringIO()
             rc1 = run_init(
                 str(repo),
-                models_path=models_path,
                 projects_path=projects_path,
                 agy_settings_path=agy_settings,
                 gh=GitHubClient(runner=runner),
@@ -478,7 +445,7 @@ herdr_space = "myrepo"
             self.assertIn("주의: 브랜치 보호를 읽을 권한이 없다", text1)
             self.assertIn("만듦: baton.toml 초안 작성", text1)
             self.assertIn("주의: 커밋하지 않았다", text1)
-            self.assertIn("만듦: baton 라벨 17개 생성", text1)
+            self.assertIn("만듦: baton 라벨 12개 생성", text1)
             self.assertIn("만듦: projects.toml에 저장소 등록", text1)
             self.assertIn("만듦: worktree 폴더 생성", text1)
             self.assertIn("만듦: Herdr space 'sandbox-baton' 생성", text1)
@@ -493,7 +460,7 @@ herdr_space = "myrepo"
             self.assertTrue((root / "sandbox-baton-wt").is_dir())
             self.assertEqual(len(created_spaces), 1)
             self.assertEqual(created_spaces[0]["name"], "sandbox-baton")
-            self.assertEqual(len(created_labels), 17)
+            self.assertEqual(len(created_labels), 12)
             toml_before = (repo / "baton.toml").read_text(encoding="utf-8")
             self.assertIn("# [checks] 생략:", toml_before)
             self.assertNotIn("\n[checks]\n", toml_before)
@@ -502,7 +469,6 @@ herdr_space = "myrepo"
             out2 = io.StringIO()
             rc2 = run_init(
                 str(repo),
-                models_path=models_path,
                 projects_path=projects_path,
                 agy_settings_path=agy_settings,
                 gh=GitHubClient(runner=runner),
@@ -514,20 +480,19 @@ herdr_space = "myrepo"
             self.assertEqual(rc2, 0)
             text2 = out2.getvalue()
             self.assertIn("건너뜀: baton.toml이 이미 있습니다", text2)
-            self.assertIn("건너뜀: baton 라벨 18개 모두 이미 있습니다", text2)
+            self.assertIn("건너뜀: baton 라벨 13개 모두 이미 있습니다", text2)
             self.assertIn("건너뜀: projects.toml에 이미 등록되어 있습니다", text2)
             self.assertIn("건너뜀: worktree 폴더가 이미 있습니다", text2)
             self.assertIn("건너뜀: Herdr space 'sandbox-baton'가 이미 있습니다", text2)
             self.assertNotIn("주의: 사람이 쓰는 것과 겹친다", text2)
             self.assertNotIn("주의: 커밋하지 않았다", text2)
             self.assertEqual(len(created_spaces), 1)
-            self.assertEqual(len(created_labels), 17)
+            self.assertEqual(len(created_labels), 12)
             self.assertEqual((repo / "baton.toml").read_text(encoding="utf-8"), toml_before)
 
     def test_pr_option_uses_temp_worktree_without_touching_dirty_checkout(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            models_path = self._write_models_toml(root / "models.toml")
             bare = root / "origin.git"
             repo = root / "workrepo"
             projects_path = root / "projects.toml"
@@ -640,7 +605,6 @@ herdr_space = "myrepo"
             rc = run_init(
                 str(repo),
                 pr=True,
-                models_path=models_path,
                 projects_path=projects_path,
                 agy_settings_path=agy_settings,
                 gh=GitHubClient(runner=gh_hc_runner),
@@ -680,7 +644,6 @@ herdr_space = "myrepo"
             rc2 = run_init(
                 str(repo),
                 pr=True,
-                models_path=models_path,
                 projects_path=projects_path,
                 agy_settings_path=agy_settings,
                 gh=GitHubClient(runner=gh_hc_runner),
@@ -696,7 +659,6 @@ herdr_space = "myrepo"
     def test_existing_baton_toml_warns_when_space_or_worktrees_overlap_with_human(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            models_path = self._write_models_toml(root / "models.toml")
             repo = root / "myrepo"
             repo.mkdir()
             original_toml = (
@@ -800,7 +762,6 @@ herdr_space = "myrepo"
             rc = run_init(
                 str(repo),
                 dry_run=True,
-                models_path=models_path,
                 projects_path=projects_path,
                 agy_settings_path=agy_settings,
                 gh=GitHubClient(runner=runner),
@@ -821,7 +782,6 @@ herdr_space = "myrepo"
     def test_existing_baton_toml_no_overlap_warning_when_only_baton_items_exist(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            models_path = self._write_models_toml(root / "models.toml")
             repo = root / "myrepo"
             repo.mkdir()
             (repo / "baton.toml").write_text(
@@ -909,7 +869,6 @@ herdr_space = "myrepo"
             rc = run_init(
                 str(repo),
                 dry_run=True,
-                models_path=models_path,
                 projects_path=projects_path,
                 agy_settings_path=agy_settings,
                 gh=GitHubClient(runner=runner),
@@ -932,7 +891,6 @@ herdr_space = "myrepo"
     def test_h1_pr_skips_existing_local_or_remote_setup_branch_without_touching(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            models_path = self._write_models_toml(root / "models.toml")
             bare = root / "origin.git"
             repo = root / "workrepo"
             projects_path = root / "projects.toml"
@@ -1013,7 +971,6 @@ herdr_space = "myrepo"
             rc1 = run_init(
                 str(repo),
                 pr=True,
-                models_path=models_path,
                 projects_path=projects_path,
                 agy_settings_path=agy_settings,
                 gh=GitHubClient(runner=gh_hc_runner),
@@ -1037,7 +994,6 @@ herdr_space = "myrepo"
             rc2 = run_init(
                 str(repo),
                 pr=True,
-                models_path=models_path,
                 projects_path=projects_path,
                 agy_settings_path=agy_settings,
                 gh=GitHubClient(runner=gh_hc_runner),
@@ -1062,7 +1018,6 @@ herdr_space = "myrepo"
             rc3 = run_init(
                 str(repo),
                 pr=True,
-                models_path=models_path,
                 projects_path=projects_path,
                 agy_settings_path=agy_settings,
                 gh=GitHubClient(runner=gh_hc_runner),
@@ -1099,7 +1054,6 @@ herdr_space = "myrepo"
         ]:
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                models_path = self._write_models_toml(root / "models.toml")
                 repo = root / "myrepo"
                 repo.mkdir()
                 projects_path = root / "projects.toml"
@@ -1151,7 +1105,6 @@ herdr_space = "myrepo"
                 rc = run_init(
                     str(repo),
                     dry_run=True,
-                    models_path=models_path,
                     projects_path=projects_path,
                     agy_settings_path=agy_settings,
                     gh=GitHubClient(runner=runner),
@@ -1174,7 +1127,6 @@ herdr_space = "myrepo"
     def test_m2_excludes_worker_tabs_and_space_new_empty_first_tab(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            models_path = self._write_models_toml(root / "models.toml")
             repo = root / "myrepo"
             repo.mkdir()
             (repo / "baton.toml").write_text(
@@ -1281,7 +1233,6 @@ herdr_space = "myrepo"
             rc1 = run_init(
                 str(repo),
                 dry_run=True,
-                models_path=models_path,
                 projects_path=projects_path,
                 agy_settings_path=agy_settings,
                 gh=GitHubClient(runner=runner),
@@ -1299,7 +1250,6 @@ herdr_space = "myrepo"
             rc2 = run_init(
                 str(repo),
                 dry_run=True,
-                models_path=models_path,
                 projects_path=projects_path,
                 agy_settings_path=agy_settings,
                 gh=GitHubClient(runner=runner),
@@ -1314,7 +1264,6 @@ herdr_space = "myrepo"
     def test_m3_single_branch_non_main_default_fetch_and_failure_cleanup(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            models_path = self._write_models_toml(root / "models.toml")
             bare = root / "origin.git"
             seed = root / "seed"
             repo = root / "clone"
@@ -1425,7 +1374,6 @@ herdr_space = "myrepo"
             rc_pr_list = run_init(
                 str(repo),
                 pr=True,
-                models_path=models_path,
                 projects_path=projects_path,
                 agy_settings_path=agy_settings,
                 gh=GitHubClient(runner=gh_hc_runner),
@@ -1443,7 +1391,6 @@ herdr_space = "myrepo"
             rc_fetch = run_init(
                 str(repo),
                 pr=True,
-                models_path=models_path,
                 projects_path=projects_path,
                 agy_settings_path=agy_settings,
                 gh=GitHubClient(runner=gh_hc_runner),
@@ -1462,7 +1409,6 @@ herdr_space = "myrepo"
             rc_push = run_init(
                 str(repo),
                 pr=True,
-                models_path=models_path,
                 projects_path=projects_path,
                 agy_settings_path=agy_settings,
                 gh=GitHubClient(runner=gh_hc_runner),
@@ -1488,7 +1434,6 @@ herdr_space = "myrepo"
             rc_ok = run_init(
                 str(repo),
                 pr=True,
-                models_path=models_path,
                 projects_path=projects_path,
                 agy_settings_path=agy_settings,
                 gh=GitHubClient(runner=gh_hc_runner),
@@ -1504,13 +1449,7 @@ herdr_space = "myrepo"
             ).stdout
             self.assertEqual(wt_list_after.count("worktree "), 1)
 
-    def test_l2_lead_has_no_unused_stage_timeouts_import(self) -> None:
-        import baton.lead as lead_mod
-
-        self.assertFalse(hasattr(lead_mod, "STAGE_TIMEOUTS_SECONDS"))
-
     def _setup_minimal_repo_for_trust_test(self, root: Path, name: str = "trustrepo") -> tuple[Path, Path, Path, GitHubClient, GitClient, HcClient]:
-        models_path = self._write_models_toml(root / "models.toml")
         repo = root / name
         repo.mkdir(parents=True, exist_ok=True)
         (repo / "baton.toml").write_text(
@@ -1556,7 +1495,6 @@ herdr_space = "myrepo"
 
         return (
             repo,
-            models_path,
             projects_path,
             GitHubClient(runner=runner),
             GitClient(runner=runner),
@@ -1566,14 +1504,13 @@ herdr_space = "myrepo"
     def test_trust_missing_files_do_not_create_and_guide_user(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            repo, models_path, projects_path, gh, git, hc = self._setup_minimal_repo_for_trust_test(root)
+            repo, projects_path, gh, git, hc = self._setup_minimal_repo_for_trust_test(root)
             claude_path = self.fake_home / ".claude.json"
             agy_path = self.fake_home / ".gemini" / "antigravity-cli" / "settings.json"
 
             out = io.StringIO()
             rc = run_init(
                 str(repo),
-                models_path=models_path,
                 projects_path=projects_path,
                 gh=gh,
                 git=git,
@@ -1592,7 +1529,7 @@ herdr_space = "myrepo"
     def test_trust_broken_json_and_wrong_schema_preserve_original_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            repo, models_path, projects_path, gh, git, hc = self._setup_minimal_repo_for_trust_test(root)
+            repo, projects_path, gh, git, hc = self._setup_minimal_repo_for_trust_test(root)
             claude_path = self.fake_home / ".claude.json"
             agy_path = self.fake_home / ".gemini" / "antigravity-cli" / "settings.json"
             agy_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1605,7 +1542,6 @@ herdr_space = "myrepo"
             out1 = io.StringIO()
             rc1 = run_init(
                 str(repo),
-                models_path=models_path,
                 projects_path=projects_path,
                 gh=gh,
                 git=git,
@@ -1627,7 +1563,6 @@ herdr_space = "myrepo"
             out2 = io.StringIO()
             rc2 = run_init(
                 str(repo),
-                models_path=models_path,
                 projects_path=projects_path,
                 gh=gh,
                 git=git,
@@ -1649,7 +1584,6 @@ herdr_space = "myrepo"
             out3 = io.StringIO()
             rc3 = run_init(
                 str(repo),
-                models_path=models_path,
                 projects_path=projects_path,
                 gh=gh,
                 git=git,
@@ -1667,7 +1601,7 @@ herdr_space = "myrepo"
     def test_trust_registers_atomically_preserves_other_keys_and_reports_already_trusted(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            repo, models_path, projects_path, gh, git, hc = self._setup_minimal_repo_for_trust_test(root)
+            repo, projects_path, gh, git, hc = self._setup_minimal_repo_for_trust_test(root)
             resolved_repo = str(repo.resolve())
             claude_path = self.fake_home / ".claude.json"
             agy_path = self.fake_home / ".gemini" / "antigravity-cli" / "settings.json"
@@ -1706,7 +1640,6 @@ herdr_space = "myrepo"
             out1 = io.StringIO()
             rc1 = run_init(
                 str(repo),
-                models_path=models_path,
                 projects_path=projects_path,
                 gh=gh,
                 git=git,
@@ -1750,7 +1683,6 @@ herdr_space = "myrepo"
             out2 = io.StringIO()
             rc2 = run_init(
                 str(repo),
-                models_path=models_path,
                 projects_path=projects_path,
                 gh=gh,
                 git=git,
@@ -1768,7 +1700,7 @@ herdr_space = "myrepo"
     def test_trust_dry_run_and_no_trust_do_not_modify_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            repo, models_path, projects_path, gh, git, hc = self._setup_minimal_repo_for_trust_test(root)
+            repo, projects_path, gh, git, hc = self._setup_minimal_repo_for_trust_test(root)
             resolved_repo = str(repo.resolve())
             claude_path = self.fake_home / ".claude.json"
             agy_path = self.fake_home / ".gemini" / "antigravity-cli" / "settings.json"
@@ -1784,7 +1716,6 @@ herdr_space = "myrepo"
             rc_dry = run_init(
                 str(repo),
                 dry_run=True,
-                models_path=models_path,
                 projects_path=projects_path,
                 gh=gh,
                 git=git,
@@ -1807,7 +1738,6 @@ herdr_space = "myrepo"
             rc_no_trust = run_init(
                 str(repo),
                 no_trust=True,
-                models_path=models_path,
                 projects_path=projects_path,
                 gh=gh,
                 git=git,
@@ -1824,7 +1754,6 @@ herdr_space = "myrepo"
             out_apply = io.StringIO()
             rc_apply = run_init(
                 str(repo),
-                models_path=models_path,
                 projects_path=projects_path,
                 gh=gh,
                 git=git,
@@ -1847,7 +1776,6 @@ herdr_space = "myrepo"
             rc_dry_done = run_init(
                 str(repo),
                 dry_run=True,
-                models_path=models_path,
                 projects_path=projects_path,
                 gh=gh,
                 git=git,
@@ -1862,7 +1790,7 @@ herdr_space = "myrepo"
     def test_trust_reports_warning_when_reread_verification_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            repo, models_path, projects_path, gh, git, hc = self._setup_minimal_repo_for_trust_test(root)
+            repo, projects_path, gh, git, hc = self._setup_minimal_repo_for_trust_test(root)
             claude_path = self.fake_home / ".claude.json"
             agy_path = self.fake_home / ".gemini" / "antigravity-cli" / "settings.json"
             agy_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1873,7 +1801,6 @@ herdr_space = "myrepo"
                 out = io.StringIO()
                 rc = run_init(
                     str(repo),
-                    models_path=models_path,
                     projects_path=projects_path,
                     gh=gh,
                     git=git,

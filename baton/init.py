@@ -13,13 +13,13 @@ from pathlib import Path
 from typing import Any, Callable, Sequence, TextIO
 
 from baton.config import (
+    VALID_LEAD_AGENTS,
     ConfigError,
     ProjectEntry,
     RepoConfig,
     VerifyStep,
     add_project_entry,
     default_agy_settings_path,
-    load_models_config,
     load_projects,
     load_repo_config,
     parse_repo_config_text,
@@ -253,7 +253,6 @@ def render_baton_toml(
         req_items = ", ".join(repr_toml_string(c) for c in required_checks)
         lines.append("[checks]")
         lines.append(f"required = [{req_items}]")
-        lines.append("timeout_minutes = 30")
         lines.append("")
     else:
         lines.append(f"# [checks] 생략: {checks_reason}")
@@ -554,7 +553,6 @@ def run_init(
     dry_run: bool = False,
     pr: bool = False,
     no_trust: bool = False,
-    models_path: Path | None = None,
     projects_path: Path | None = None,
     claude_config_path: Path | None = None,
     agy_settings_path: Path | None = None,
@@ -570,18 +568,7 @@ def run_init(
     hc = hc or HcClient()
 
     # 1. 도구 점검
-    try:
-        models_cfg = load_models_config(models_path)
-    except ConfigError as exc:
-        out.write(f"실패: 모델 설정을 읽지 못했습니다: {exc}\n")
-        return 1
-
-    required_tools: list[str] = ["gh", "git", "hc", "herdr-app"]
-    for spec in models_cfg.agents.values():
-        cmd_name = spec.command[0]
-        if cmd_name not in required_tools:
-            required_tools.append(cmd_name)
-
+    required_tools = ["gh", "git", "hc", "herdr-app", *VALID_LEAD_AGENTS]
     missing_tools = [tool for tool in required_tools if not which_fn(tool)]
     if missing_tools:
         out.write(f"실패: PATH에 필요한 명령이 없습니다: {', '.join(missing_tools)}\n")
@@ -621,7 +608,7 @@ def run_init(
     vis_label = repo_info.visibility or "UNKNOWN"
     out.write(f"확인: 저장소 {repo_info.name_with_owner} (기본 브랜치: {repo_info.default_branch}, 공개 여부: {vis_label})\n")
     if repo_info.visibility == "PUBLIC":
-        out.write("주의: 이슈와 상태판 댓글이 공개된다\n")
+        out.write("주의: 이슈와 댓글이 공개된다\n")
 
     # 3. 필수 검사 알아내기
     checks_result = gh.inspect_required_status_checks(repo_info.name_with_owner, repo_info.default_branch)

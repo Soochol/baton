@@ -13,17 +13,14 @@ from baton.config import (
     LEAD_LABEL_CHOICES,
     ORCA_RUNNER,
     RUNNER_CHOICES,
-    SESSION_LEAD_MODES,
     VALID_LEAD_AGENTS,
     ConfigError,
     LeadSettings,
     load_effective_repo_config,
     load_lead_settings,
-    load_models_config,
     load_projects,
     load_repo_config,
     resolve_lead_settings_path,
-    resolve_models,
     write_lead_settings,
 )
 from baton.direct import Place, finish_direct, new_workspace, new_worktree, reusable_workspace, reuse_workspace, start_direct, worktrees_dir
@@ -32,14 +29,13 @@ from baton.hc import HcClient
 from baton.init import run_init
 from baton.issue import ParsedIssue, render_issue_template, create_issue_from_file, default_flow, lint_issue, resolve_repo_target
 from baton.landing import land_ticket
-from baton.lead import TicketLead, parse_ticket_ref
 from baton.notes import NotesEntry, clear_notes, collect_notes, notes_errors, post_notes, write_deploy_notes, write_notes
 from baton.orca import OrcaClient, link_direct_workspace
 from baton.rules import followup_guide
 from baton.runner import RUNNER_NAMES, session_runner
-from baton.statusboard import redact_secrets
 from baton.tick import _acquire_tick_lock, collect_status, run_tick
 from baton.ticket_space import move_to_ticket_space
+from baton.ticket_state import parse_ticket_ref
 
 
 def _cmd_issue_lint(args: argparse.Namespace) -> int:
@@ -315,28 +311,9 @@ def _cmd_tick(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_lead(args: argparse.Namespace) -> int:
-    repo_path = Path(args.repo_path).expanduser() if args.repo_path else None
-    lead = TicketLead(args.ticket, repo_path=repo_path)
-    return lead.run(once=args.once)
-
-
 def _cmd_status(args: argparse.Namespace) -> int:
     projects_path = Path(args.projects).expanduser() if args.projects else None
     collect_status(projects_path=projects_path)
-    return 0
-
-
-def _cmd_models(args: argparse.Namespace) -> int:
-    models_cfg = load_models_config()
-    repo_cfg = load_effective_repo_config(Path(args.repo)) if args.repo else None
-    resolved, warnings = resolve_models(models_cfg, repo_cfg)
-    if repo_cfg is not None and repo_cfg.lead.mode in SESSION_LEAD_MODES:
-        sys.stdout.write(f"lead ({repo_cfg.lead.mode}): {repo_cfg.lead.agent} / {repo_cfg.lead.model}\n")
-    for role, rm in resolved.items():
-        sys.stdout.write(f"{role}: {rm.agent} / {rm.model}\n")
-    for w in warnings:
-        sys.stderr.write(f"{w}\n")
     return 0
 
 
@@ -353,9 +330,6 @@ def _write_setup_summary(settings: LeadSettings) -> None:
             lead = load_effective_repo_config(entry.path, settings).lead
         except ConfigError as exc:
             sys.stdout.write(f"{entry.path}: 오류 {exc}\n")
-            continue
-        if lead.mode not in SESSION_LEAD_MODES:
-            sys.stdout.write(f"{entry.path}: 리드 모드 {lead.mode} (세션 리드 아님)\n")
             continue
         sys.stdout.write(f"{entry.path}: {lead.mode} · {lead.agent} / {lead.model}\n")
 
@@ -396,50 +370,6 @@ def _cmd_init(args: argparse.Namespace) -> int:
     return run_init(args.repo_path, dry_run=args.dry_run, pr=args.pr, no_trust=args.no_trust)
 
 
-def _build_step_lead(args: argparse.Namespace) -> TicketLead:
-    repo_path = Path(args.repo_path).expanduser() if args.repo_path else None
-    projects_path = Path(args.projects).expanduser() if args.projects else None
-    return TicketLead(args.ticket, repo_path=repo_path, projects_path=projects_path)
-
-
-def _step_error_line(exc: Exception) -> str:
-    return " ".join(redact_secrets(str(exc)).splitlines()).strip()
-
-
-def _cmd_step_run(args: argparse.Namespace) -> int:
-    try:
-        lead = _build_step_lead(args)
-        return lead.step_run(max_minutes=args.max_minutes)
-    except (ConfigError, ExternalCommandError, ValueError) as exc:
-        sys.stdout.write(f"결과: 오류: {_step_error_line(exc)}\n")
-        return 2
-
-
-def _cmd_step_decide(args: argparse.Namespace) -> int:
-    note = args.note or ""
-    if args.note_file:
-        note_path = Path(args.note_file).expanduser()
-        if not note_path.exists():
-            sys.stdout.write(f"거부: note 파일을 찾을 수 없습니다: {note_path}\n")
-            return 1
-        note = note_path.read_text(encoding="utf-8")
-    try:
-        lead = _build_step_lead(args)
-        return lead.step_decide(args.choice, note=note)
-    except (ConfigError, ExternalCommandError, ValueError) as exc:
-        sys.stdout.write(f"거부: {_step_error_line(exc)}\n")
-        return 1
-
-
-def _cmd_step_status(args: argparse.Namespace) -> int:
-    try:
-        lead = _build_step_lead(args)
-        return lead.step_status()
-    except (ConfigError, ExternalCommandError, ValueError) as exc:
-        sys.stdout.write(f"오류: {_step_error_line(exc)}\n")
-        return 1
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="baton", description="에이전트 하네스 CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -459,7 +389,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_create.add_argument("--repo", required=True, help="저장소 경로 또는 owner/name")
     p_create.add_argument("--file", required=True, help="이슈 초안 마크다운 파일")
     p_create.add_argument("--title", help="이슈 제목(파일 첫 줄 '# 제목' 대신 지정)")
-    p_create.add_argument("--lead", choices=LEAD_LABEL_CHOICES, action="append", help="세션 리드 라벨(lead:<값>)을 함께 붙인다. 에이전트(claude, agy) 하나와 흐름(poteto, matt, plain) 하나를 함께 줄 수 있다. 흐름을 생략하면 위험 없는 chore와 후속 이슈는 plain, 나머지는 저장소 기본이다")
+    p_create.add_argument("--lead", choices=LEAD_LABEL_CHOICES, action="append", help="세션 리드 라벨(lead:<값>)을 함께 붙인다. 에이전트(claude, agy) 하나와 흐름(poteto, plain) 하나를 함께 줄 수 있다. 흐름을 생략하면 위험 없는 chore와 후속 이슈는 plain, 나머지는 저장소 기본이다")
     p_create.add_argument("--hold", action="store_true", help="baton:ready 대신 baton:followup을 붙여 사람이 baton:ready를 붙일 때까지 baton이 받지 않게 한다")
     p_create.add_argument("--after", type=int, action="append", metavar="번호", help="먼저 머지돼야 하는 같은 저장소 이슈 번호. '## 선행' 절로 넣고, baton은 그 이슈가 머지되기 전에는 받지 않는다. 여러 번 쓸 수 있다")
     p_create.add_argument("--from", dest="origin", type=int, metavar="번호", help="이 이슈를 남긴 이슈 번호. '## 출처' 절로 넣는다. 후속이 3단계를 넘으면 --hold처럼 보류로 올린다")
@@ -526,19 +456,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_tick.add_argument("--projects", help="projects.toml 경로(선택)")
     p_tick.set_defaults(func=_cmd_tick)
 
-    p_lead = sub.add_parser("lead", help="티켓 하나를 끝까지 진행")
-    p_lead.add_argument("ticket", help="티켓 식별자 (<owner/name>#<번호>)")
-    p_lead.add_argument("--repo-path", help="로컬 저장소 경로(선택)")
-    p_lead.add_argument("--once", action="store_true", help="한 단계만 실행")
-    p_lead.set_defaults(func=_cmd_lead)
-
     p_status = sub.add_parser("status", help="진행 중인 티켓 상태 조회")
     p_status.add_argument("--projects", help="projects.toml 경로(선택)")
     p_status.set_defaults(func=_cmd_status)
-
-    p_models = sub.add_parser("models", help="역할별 에이전트와 모델 확인")
-    p_models.add_argument("--repo", help="저장소 경로(선택)")
-    p_models.set_defaults(func=_cmd_models)
 
     p_setup = sub.add_parser("setup", help="리드 에이전트와 모델을 사용자 설정으로 바꾸기")
     setup_sub = p_setup.add_subparsers(dest="setup_command", required=True)
@@ -561,35 +481,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--pr", action="store_true", help="임시 worktree에서 baton/setup 브랜치로 커밋·push 후 PR 생성")
     p_init.add_argument("--no-trust", action="store_true", help="Claude·agy 신뢰 폴더 등록 건너뛰기")
     p_init.set_defaults(func=_cmd_init)
-
-    p_step = sub.add_parser("step", help="판단 모드로 티켓 진행·판단·조회")
-    step_sub = p_step.add_subparsers(dest="step_command", required=True)
-
-    p_step_run = step_sub.add_parser("run", help="판단 모드로 다음 멈춤 지점까지 진행")
-    p_step_run.add_argument("ticket", help="티켓 식별자 (<owner/name>#<번호>)")
-    p_step_run.add_argument("--max-minutes", type=float, default=None, help="최대 대기 시간(분)")
-    p_step_run.add_argument("--repo-path", help="로컬 저장소 경로(선택)")
-    p_step_run.add_argument("--projects", help="projects.toml 경로(선택)")
-    p_step_run.set_defaults(func=_cmd_step_run)
-
-    p_step_decide = step_sub.add_parser("decide", help="열린 판단 요청에 대해 결정 실행")
-    p_step_decide.add_argument("ticket", help="티켓 식별자 (<owner/name>#<번호>)")
-    p_step_decide.add_argument(
-        "choice",
-        help="선택 (send-back, retry-checks, dismiss-review, restart-worker, ask-human)",
-    )
-    note_group = p_step_decide.add_mutually_exclusive_group()
-    note_group.add_argument("--note", default="", help="판단 사유 또는 지시문")
-    note_group.add_argument("--note-file", help="판단 사유 또는 지시문이 담긴 파일 경로")
-    p_step_decide.add_argument("--repo-path", help="로컬 저장소 경로(선택)")
-    p_step_decide.add_argument("--projects", help="projects.toml 경로(선택)")
-    p_step_decide.set_defaults(func=_cmd_step_decide)
-
-    p_step_status = step_sub.add_parser("status", help="티켓의 현재 단계·판단 상태 요약")
-    p_step_status.add_argument("ticket", help="티켓 식별자 (<owner/name>#<번호>)")
-    p_step_status.add_argument("--repo-path", help="로컬 저장소 경로(선택)")
-    p_step_status.add_argument("--projects", help="projects.toml 경로(선택)")
-    p_step_status.set_defaults(func=_cmd_step_status)
 
     return parser
 
