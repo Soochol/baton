@@ -97,14 +97,15 @@ class PotetoModeTest(IsolatedTickTestCase):
         for expected in (
             '작업은 `git fetch origin` 뒤 `origin/main`에서 만든 새 브랜치에서 하고 main에 직접 push하지 않는다. PR 본문에 "Closes #17".',
             "진행 내용과 결과를 이슈(vally/baton-sandbox#17)에 gh issue comment로 단계마다 짧게 남긴다.",
-            "gh pr edit <PR> --add-label queue로 머지 큐에 올린다.",
-            "gh pr merge는 쓰지 않는다.",
+            "land가 머지 큐에 올리고, 필수 검사와 머지는 큐가 한다.",
+            "머지를 기다리지 않는다.",
+            "land vally/baton-sandbox#17 --pr <PR> --notes <파일>",
             "배포하지 않는다.",
             "이 이슈의 PR이 머지된 뒤에야 할 수 있으면 --after 17 옵션을 붙이고, 이 변경과 상관없이 따로 할 수 있으면 붙이지 않는다.",
             "--file <파일> --from 17로 올리면 바로 실행된다.",
             baton_tick.HUMAN_NOTES_MARKER,
             "## 사람이 알 것",
-            "notes post vally/baton-sandbox#17 --file <파일>로 이 이슈의 마지막 댓글로 남긴다.",
+            "notes post vally/baton-sandbox#17 --file <파일>로 남기고",
             "구현 방법의 선택은 PR 본문에 적는다.",
             "bug면 ## 재현 첫 줄을 재현함:, 재현 전:, 재현 불필요: 중 하나로 시작해",
             "혼자 풀 수 없으면 이슈에 구체적인 질문을 댓글로 남기고 baton:human, baton:needs-you 라벨을 붙이고 멈춘다.",
@@ -1224,17 +1225,8 @@ class PotetoModeTest(IsolatedTickTestCase):
             issue=issue,
             repo_cfg=cfg_queue_no_req,
         )
-        self.assertIn(
-            "독립 검증·리뷰가 끝나면 PR을 올리고 바로 gh pr edit <PR> --add-label merge-queue로 머지 큐에 올린다. "
-            "PR의 필수 검사는 큐가 기다리므로 세션은 기다리지 않는다. "
-            "gh pr merge는 쓰지 않는다.",
-            p_queue_no_req,
-        )
-        wait_command = re.search(
-            r"python3 (\S+/wait_for_merge\.py) --repo vally/baton-sandbox --pr <PR> --label merge-queue", p_queue_no_req
-        )
-        self.assertIsNotNone(wait_command)
-        self.assertTrue(Path(wait_command.group(1)).is_file())
+        self.assertIn("독립 검증·리뷰가 끝나면 PR을 올리고 바로 아래 land로 넘긴다. land가 머지 큐에 올리고", p_queue_no_req)
+        self.assertNotIn("wait_for_merge", p_queue_no_req)
         self.assertNotIn("필수 검사가 통과하고", p_queue_no_req)
         self.assertNotIn("지켜본다", p_queue_no_req)
         self.assertNotIn("필수 검사:", p_queue_no_req)
@@ -1250,7 +1242,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             issue=issue,
             repo_cfg=cfg_queue_req,
         )
-        self.assertIn("gh pr edit <PR> --add-label queue로 머지 큐에 올린다.", p_queue_req)
+        self.assertIn("land가 머지 큐에 올리고", p_queue_req)
         self.assertIn("(필수 검사: ci-ok, lint)", p_queue_req)
 
         # 3. direct without required checks
@@ -1264,12 +1256,8 @@ class PotetoModeTest(IsolatedTickTestCase):
             issue=issue,
             repo_cfg=cfg_direct_no_req,
         )
-        self.assertIn(
-            "필수 검사가 통과하고 독립 검증·리뷰가 끝나면 "
-            "gh pr merge <PR> --squash --match-head-commit <검증한 HEAD>로 머지한다.",
-            p_direct_no_req,
-        )
-        self.assertNotIn("gh pr edit <PR> --add-label", p_direct_no_req)
+        self.assertIn("바로 아래 land로 넘긴다. 필수 검사가 통과하면 baton이 머지한다.", p_direct_no_req)
+        self.assertNotIn("머지 큐에 올리고", p_direct_no_req)
         self.assertNotIn("필수 검사:", p_direct_no_req)
 
         # 4. direct with required checks
@@ -1283,7 +1271,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             issue=issue,
             repo_cfg=cfg_direct_req,
         )
-        self.assertIn("gh pr merge <PR> --squash --match-head-commit <검증한 HEAD>로 머지한다.", p_direct_req)
+        self.assertIn("필수 검사가 통과하면 baton이 머지한다.", p_direct_req)
         self.assertIn("(필수 검사: ci-ok)", p_direct_req)
 
     def test_tick_poteto_human_cleared_resumes_live_and_relaunches_dead(self) -> None:
@@ -1445,7 +1433,7 @@ class PotetoModeTest(IsolatedTickTestCase):
             self.assertEqual(len(hc_runs), 1)
             prompt_file = Path(hc_runs[0][hc_runs[0].index("--") + 1 + 5])
             prompt_text = prompt_file.read_text(encoding="utf-8")
-            self.assertIn("gh pr merge <PR> --squash --match-head-commit <검증한 HEAD>로 머지한다.", prompt_text)
+            self.assertIn("필수 검사가 통과하면 baton이 머지한다.", prompt_text)
             self.assertIn("(필수 검사: ci-ok)", prompt_text)
             self.assertIn(POTETO_RESUME_NOTE, prompt_text)
 

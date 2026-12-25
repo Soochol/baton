@@ -14,6 +14,7 @@ baton은 `/home/dev/code/baton/bin/baton`에 있는 CLI다. Hermes cron이 1분�
 | `baton:ready` | baton이 받을 차례. 다음 tick이 세션을 띄운다 |
 | `baton:impl` | 세션 진행 중 |
 | `baton:direct` | baton이 아니라 사용자와 대화 중인 세션이 직접 구현 중(`/ticket direct`). baton은 받지 않는다 |
+| `baton:land` | 세션이 PR을 넘기고 끝남. baton이 머지를 확인해 마무리한다. 머지되지 못하면 원래 세션에 돌려주고, 세션이 없으면 새 세션이 같은 PR에서 이어 간다. 세 번 돌아오면 `baton:human`으로 묻는다 |
 | `baton:human`, `baton:needs-you` | 세션이 질문을 남기고 멈춤. `baton answer <owner/name>#<번호> "<답>"`이 답을 댓글로 남기고 `baton:human`을 떼면 다음 tick에 이어간다. 답은 사용자가 정한 것만 넣는다 |
 | `baton:followup` | 보류된 이슈. 사람이 `baton:ready`를 붙이기 전에는 실행되지 않는다. 세션은 후속 이슈를 보통 바로 실행(`baton:ready`)으로 올리고, 위험·운영 서버·비밀값·배포·실계좌를 건드리는 일, 실제 장·실서비스에서만 잴 수 있는 측정이 먼저인 일, 3단계를 넘는 후속의 후속만 보류한다. 정책·제품 결정은 세션이 정해 바로 실행하고 `baton:notes`로 알린다 |
 | `baton:notes` | 사람이 알 것이 있다(배포 때 사람이 손으로 할 일, 이슈와 다르게 정한 것, 또는 세션이 마무리 댓글을 남기지 않음). 아래 "사람이 알 것" 절에서 모아 보고 뗀다 |

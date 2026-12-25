@@ -62,6 +62,9 @@ def format_lead_tab_name(issue_number: int, title: str) -> str:
     return f"#{issue_number} {clean_title}".strip()
 
 
+SEND_TIMEOUT_SECONDS = 20
+
+
 @dataclass(frozen=True)
 class SpaceCreation:
     ok: bool
@@ -80,6 +83,8 @@ class TerminalInfo:
     labels: dict[str, str] = field(default_factory=dict)
     exit_code: int | None = None
     cwd: str | None = None
+    program_pid: int | None = None
+    program_cwd: str | None = None
 
     @property
     def is_live(self) -> bool:
@@ -113,6 +118,7 @@ def _parse_terminal(raw: dict[str, Any]) -> TerminalInfo:
     if exit_code is None and isinstance(raw.get("exit"), dict):
         exit_code = raw["exit"].get("code")
     raw_turn = raw.get("turn")
+    foreground = raw.get("foreground")
     turn = int(raw_turn) if isinstance(raw_turn, (int, float)) and not isinstance(raw_turn, bool) else None
     return TerminalInfo(
         id=str(raw.get("id") or raw.get("address") or ""),
@@ -123,6 +129,8 @@ def _parse_terminal(raw: dict[str, Any]) -> TerminalInfo:
         labels=_parse_labels(raw.get("labels")),
         exit_code=int(exit_code) if exit_code is not None else None,
         cwd=str(raw["cwd"]) if raw.get("cwd") is not None else None,
+        program_pid=foreground.get("pid") if isinstance(foreground, dict) else None,
+        program_cwd=foreground.get("cwd") if isinstance(foreground, dict) else None,
     )
 
 
@@ -257,6 +265,10 @@ class HcClient:
         args.extend([target, text])
         data = self._run_json(args)
         return data if isinstance(data, dict) else {}
+
+    def try_send(self, target: str, text: str) -> bool:
+        """Send without outwaiting a person's unfinished draft, which would hold up the whole tick."""
+        return self._runner(["timeout", str(SEND_TIMEOUT_SECONDS), "hc", "send", "--json", target, text], None).returncode == 0
 
     def kill(self, target: str) -> None:
         cmd = ["hc", "kill", "--json", target]
