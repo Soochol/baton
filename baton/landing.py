@@ -89,15 +89,6 @@ def ejected_message(ticket: str, landing: Landing) -> str:
     )
 
 
-def relay_note(landing: Landing) -> str:
-    folder = f" 작업 폴더는 {landing.worktree}이다." if landing.worktree else ""
-    return (
-        f"이어받음 (위의 브랜치와 작업 폴더 규칙보다 앞선다): 앞 세션이 브랜치 {landing.branch}와 PR #{landing.pr}을 만들었다.{folder} "
-        "새 브랜치나 새 PR을 만들지 않는다. 이슈 댓글, PR의 마지막 댓글, 실패한 검사를 읽고 그 브랜치에서 이어서 고쳐 push한 뒤 land를 다시 돌린다. "
-        "폴더가 없으면 그 브랜치로 새 worktree를 만든다."
-    )
-
-
 def land_ticket(
     *,
     gh: GitHubClient,

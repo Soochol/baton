@@ -72,14 +72,11 @@ baton 방식이다. direct는 1번까지 같고 그 뒤는 "direct로 하기"를
 
 ## direct로 하기
 
-초안을 lint에 통과시켜 보여 주고 승인받은 뒤 시작한다. 리드는 정하지 않는다. 사용자의 direct 승인은 이 이슈의 PR을 머지하는 것까지 포함한다. 배포는 포함하지 않는다. 사용자가 PR까지만 하라고 하면 4번에서 멈춘다.
+초안을 lint에 통과시켜 보여 주고 승인받은 뒤 시작한다. 리드는 정하지 않는다. 사용자의 direct 승인은 이 이슈의 PR을 머지하는 것까지 포함한다. 배포는 포함하지 않는다. 사용자가 PR까지만 하라고 하면 PR을 올리고 `land` 없이 멈춘다.
 
-1. **등록**: `/home/dev/code/baton/bin/baton direct start --repo <저장소 경로> --file <issue.md> --branch <브랜치 이름>`을 돌린다. 이 명령이 `baton:direct`로 등록하고(baton은 받지 않는다), 나에게 배정하고, 브랜치 이름을 이슈 댓글로 남기고, 이 세션의 터미널을 티켓 space(예: `vally #1893`)로 옮겨 탭 이름을 이슈 제목으로 바꾼다. space를 옮기지 못했다고 나와도 작업은 계속한다.
-2. **작업 폴더**: `git fetch origin` 뒤 `origin/main`에서 새 브랜치와 worktree를 만든다. 사용자의 checkout은 고치지 않는다.
-3. **구현**: 저장소 규칙(`AGENTS.md`와 거기서 가리키는 문서)을 따른다. bug는 고치기 전에 실패하는 시험을 먼저 만든다. 저장소 `baton.toml`의 `[[verify.step]]` 가운데 바뀐 파일에 걸리는 검사와 관련 e2e를 돌린다.
-4. **PR**: 본문에 `Closes #<번호>`를 넣고, 수락 기준마다 증거를 이슈 댓글로 남긴다. 확인하지 못한 기준은 통과로 적지 않는다.
-5. **넘기기**: 모든 기준이 통과했을 때만 넘긴다. `/home/dev/code/baton/roles/poteto-rules.md`의 "사람이 알 것" 다섯 칸을 초안 폴더의 `notes.md`에 쓰고, PR 브랜치의 작업 폴더에서 push를 마친 뒤 `/home/dev/code/baton/bin/baton land <owner/name>#<번호> --pr <PR 번호> --notes <notes.md>`를 돌린다. PR 하나가 이슈 여러 개를 닫으면 이슈마다 돌린다. 성공하면 초안 폴더를 지우고, 넘겼다고 알리고 턴을 끝낸다. 큐 라벨은 이 명령이 붙인다. 머지를 기다리거나 상태를 조회하지 않는다. 머지된 뒤 댓글, 이슈 닫기, 브랜치와 worktree 정리는 baton이 한다. main에 직접 push하지 않는다.
-6. **돌아왔을 때**: 머지되지 못하면 baton이 이 세션에 메시지를 보낸다. PR의 마지막 댓글과 실패한 검사를 읽고 고쳐 push한 뒤 5번을 다시 한다. 이 세션이 닫혔으면 baton이 새 세션을 띄워 같은 PR에서 이어 간다.
+1. **시작**: `/home/dev/code/baton/bin/baton direct start --repo <저장소 경로> --file <issue.md> --branch <브랜치 이름>`을 돌린다. 이 명령이 `baton:direct`로 등록하고(baton은 받지 않는다), 작업 폴더를 만들고, 이 터미널을 티켓 space로 옮기고, 마지막에 이 티켓의 **작업 규칙**을 출력한다. space를 옮기지 못했다고 나와도 계속한다.
+2. **구현과 넘기기**: 출력된 작업 규칙을 끝까지 따른다. baton이 띄운 세션이 받는 것과 같은 규칙이다. 혼자 풀 수 없는 것은 `baton ask` 대신 이 대화에서 사용자에게 묻는다. PR 하나가 이슈 여러 개를 닫으면 `land`를 이슈마다 돌린다. 넘긴 뒤 초안 폴더를 지우고, 넘겼다고 알리고 턴을 끝낸다.
+3. **돌아왔을 때**: 머지되지 못하면 baton이 이 세션에 메시지를 보낸다. 이 세션이 닫혔으면 새 세션이 같은 PR에서 이어 간다.
 
 baton에 등록되지 않은 저장소에서는 `land`를 쓸 수 없다. 그때는 `baton.toml`의 `[merge]` 방식으로 머지하고, 머지된 뒤 `/home/dev/code/baton/bin/baton direct finish <owner/name>#<번호> --pr <PR 번호> --notes <notes.md>`로 마무리한다.
 

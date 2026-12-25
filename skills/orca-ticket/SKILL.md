@@ -16,12 +16,12 @@ description: 할 일을 baton 양식의 GitHub 이슈로 등록하고 Orca에서
 
 그 문서의 단계에서 아래만 바꾼다.
 
-1. **작업 폴더를 먼저 정한다.** `orca worktree current --json`으로 지금 워크스페이스를 본다.
-   - `isMainWorktree`가 false이고, 커밋하지 않은 변경과 `origin/main`에 없는 커밋이 없고, 다른 이슈가 연결돼 있지 않으면 지금 워크스페이스를 쓴다. `git fetch origin` 뒤 `git merge --ff-only origin/main`으로 맞춘다. 새 worktree는 만들지 않는다.
-   - 연결된 이슈가 닫혔고, 지금 브랜치의 PR이 `MERGED`이고, 그 PR의 `headRefOid`가 지금 `HEAD`와 같고, 커밋하지 않은 변경이 없으면 끝난 워크스페이스다. squash 머지라 `origin/main`에 없는 커밋이 남아 있어도 다시 쓴다. `gh pr view <브랜치> --json state,headRefOid`로 확인하고, `git fetch origin` 뒤 `git switch --no-track -c <새 브랜치> origin/main`으로 새로 시작한다.
-   - 아니면 `orca worktree create --name <짧은이름> --branch <등록한 브랜치 이름> --issue <번호>`로 만들고 그 폴더에서 일한다. 등록한 뒤라야 번호가 있으므로 2번 다음에 한다.
-2. **등록**: `/home/dev/code/baton/bin/baton direct start --repo <저장소 경로> --file <issue.md> --branch <브랜치 이름> --runner orca`. 브랜치 이름은 지금 워크스페이스를 쓰면 `git branch --show-current`가 보여 주는 이름을 그대로 넣고, 새로 만들 때는 만들 이름을 정해 넣고 `orca worktree create`의 `--branch`에도 같은 이름을 쓴다. 지금 워크스페이스에 이슈를 연결하고 이름을 `#<번호> <제목>`으로 바꾼다. 새 워크스페이스를 만들 때는 `--runner orca`를 빼서 지금 워크스페이스 이름이 바뀌지 않게 한다. 이때 티켓 space로 옮기지 않았다는 안내는 무시한다.
+1. **작업 폴더를 정한다.** `orca worktree current --json`으로 지금 워크스페이스를 본다.
+   - **그대로 쓴다**: `isMainWorktree`가 false이고, 커밋하지 않은 변경과 `origin/main`에 없는 커밋이 없고, 다른 이슈가 연결돼 있지 않다.
+   - **새 브랜치로 다시 쓴다**: 연결된 이슈가 닫혔고, 지금 브랜치의 PR이 `MERGED`이고, 그 PR의 `headRefOid`가 지금 `HEAD`와 같고(`gh pr view <브랜치> --json state,headRefOid`), 커밋하지 않은 변경이 없다. `git fetch origin` 뒤 `git switch --no-track -c <새 브랜치> origin/main`을 돌린다.
+   - **새로 만든다**: 나머지.
+2. **시작**: 지금 워크스페이스를 쓰면 `direct start`에 `--runner orca`를 붙인다. 브랜치 이름은 지금 브랜치로 기록된다. 새로 만들면 `--new-workspace`를 붙인다. baton이 이슈가 연결된 워크스페이스를 만들고 폴더를 작업 규칙에 적어 준다.
 3. **PR을 올린 뒤** `orca worktree set --worktree <작업 워크스페이스> --pr <PR 번호> --workspace-status in-review`를 돌린다. 작업 워크스페이스는 지금 것이면 `active`, 새로 만든 것이면 `path:<폴더>`다.
-4. **넘기기**: `baton land`를 그대로 쓴다. 머지되면 baton이 이 대화가 도는 워크스페이스는 지우지 않고 completed로 바꾸고, 채팅이 없는 워크스페이스는 지운다. 머지되지 못하면 작업 워크스페이스에 떠 있는 채팅에 알리고, 채팅이 없으면 새 세션을 띄워 같은 PR에서 이어 간다.
+4. **넘긴 뒤**: 머지되면 baton이 이 대화가 도는 워크스페이스는 completed로 바꾸고, 채팅이 없는 워크스페이스는 지운다.
 
 일을 나눠 맡길 때는 `orchestration` 스킬을 쓴다. herdr-delegate는 쓰지 않는다.

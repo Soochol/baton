@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import io
 import json
+import shutil
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -9,10 +11,12 @@ from pathlib import Path
 from unittest import mock
 
 from baton import cli
-from baton.direct import finish_direct, start_direct
-from baton.github import GitHubClient
+from baton.direct import DirectStart, Place, finish_direct, start_direct
+from baton.github import GitHubClient, Issue
 from baton.issue import lint_issue
 from baton.notes import HUMAN_NOTES_MARKER, collect_notes, needs_human, notes_errors, parse_notes, write_notes
+from baton.rules import place_rule
+from baton.tick import build_poteto_prompt
 
 REPO = "vally/baton-sandbox"
 
@@ -263,22 +267,97 @@ class DirectTest(unittest.TestCase):
         self.moves.append((number, title))
         return "옮김"
 
-    def test_start_registers_an_issue_baton_will_not_pick_up(self) -> None:
+    def _start(self, fake: FakeGitHub, branch: str | None = None) -> DirectStart:
+        def open_folder(number: int, title: str, name: str) -> Place:
+            return Place(place_rule("ready", folder=f"/wt/ticket-{number}", branch=name), name)
+
+        return start_direct(fake.client(), self.repo, self.draft, branch=branch, move=self._move, open_folder=open_folder)
+
+    def test_start_registers_an_issue_and_hands_over_the_shared_rules(self) -> None:
         fake = FakeGitHub()
-        ref, result, moved = start_direct(fake.client(), self.repo, self.draft, branch="fix/total-row", move=self._move)
-        self.assertTrue(result.ok, result.errors)
-        self.assertEqual(fake.labels[ref.number], ["baton:direct"])
+        started = self._start(fake, "fix/total-row")
+        number = started.ref.number
+        self.assertTrue(started.lint.ok, started.lint.errors)
+        self.assertEqual(fake.labels[number], ["baton:direct"])
         self.assertIn("baton:direct", fake.repo_labels)
-        self.assertEqual(fake.assignees[ref.number], ["@me"])
-        self.assertEqual(fake.comments[ref.number], ["브랜치: `fix/total-row`"])
-        self.assertEqual((self.moves, moved), ([(ref.number, "합계 줄 누락")], "옮김"))
+        self.assertEqual(fake.assignees[number], ["@me"])
+        self.assertEqual(fake.comments[number], ["브랜치: `fix/total-row`"])
+        self.assertEqual((self.moves, started.moved), ([(number, "합계 줄 누락")], "옮김"))
+
+        issue = Issue(number=number, title="t", body="b", author="o", labels=[], state="OPEN", url="")
+        baton_session = build_poteto_prompt(repo_slug=REPO, issue=issue, mode="plain")
+        shared = [line for line in started.rules.splitlines() if not line.startswith("- 작업 폴더:")]
+        self.assertGreater(len(shared), 15)
+        for line in shared:
+            self.assertIn(line, baton_session)
+        self.assertIn(f"/wt/ticket-{number}에서 일한다", started.rules)
+        self.assertNotRegex(started.rules, r"\{[a-z]+\}")
+
+    def test_start_names_the_branch_after_the_ticket_when_none_is_given(self) -> None:
+        fake = FakeGitHub()
+        started = self._start(fake)
+        self.assertEqual(fake.comments[started.ref.number], [f"브랜치: `ticket/{started.ref.number}`"])
 
     def test_start_stops_at_a_draft_that_fails_lint(self) -> None:
         fake = FakeGitHub()
         self.draft.write_text(BUG_DRAFT, encoding="utf-8")
-        ref, result, _ = start_direct(fake.client(), self.repo, self.draft, branch=None, move=self._move)
-        self.assertFalse(result.ok)
-        self.assertEqual((ref.number, fake.labels, self.moves), (0, {}, []))
+        started = self._start(fake)
+        self.assertFalse(started.lint.ok)
+        self.assertEqual((started.ref.number, fake.labels, self.moves), (0, {}, []))
+
+    def _real_repo(self) -> None:
+        origin = Path(self._dir.name) / "origin.git"
+        shutil.rmtree(self.repo)
+        for args in (
+            ["init", "-q", "--bare", "-b", "main", str(origin)],
+            ["clone", "-q", str(origin), str(self.repo)],
+            ["-C", str(self.repo), "checkout", "-q", "-b", "main"],
+            ["-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "base"],
+            ["-C", str(self.repo), "push", "-q", "origin", "main"],
+            ["-C", str(self.repo), "branch", "taken"],
+        ):
+            subprocess.run(["git", *args], check=True, capture_output=True)
+
+    def test_cli_start_makes_a_worktree_even_without_a_repo_contract(self) -> None:
+        self._real_repo()
+        fake = FakeGitHub()
+        with mock.patch.object(cli, "move_to_ticket_space", self._move):
+            code, out, err = run_cli(fake, ["direct", "start", "--repo", str(self.repo), "--file", str(self.draft)])
+        self.assertEqual(code, 0, err)
+        folder = self.repo.parent / "repo-wt" / "ticket-50"
+        branch = subprocess.run(["git", "-C", str(folder), "branch", "--show-current"], check=True, capture_output=True, text=True).stdout.strip()
+        self.assertEqual(branch, "ticket/50")
+        self.assertIn(str(folder), out)
+
+    def test_cli_start_registers_nothing_when_the_branch_exists(self) -> None:
+        self._real_repo()
+        fake = FakeGitHub()
+        code, _, err = run_cli(fake, ["direct", "start", "--repo", str(self.repo), "--file", str(self.draft), "--branch", "taken"])
+        self.assertEqual(code, 1)
+        self.assertIn("이미 있는 브랜치입니다", err)
+        self.assertEqual(fake.labels, {})
+
+    def test_cli_start_can_open_a_new_orca_workspace(self) -> None:
+        self._real_repo()
+        fake = FakeGitHub()
+        with mock.patch.object(cli.OrcaClient, "create_workspace", return_value="/ws/ticket-50") as create:
+            code, out, err = run_cli(fake, ["direct", "start", "--repo", str(self.repo), "--file", str(self.draft), "--new-workspace"])
+        self.assertEqual(code, 0, err)
+        create.assert_called_once_with(self.repo.resolve(), 50, "합계 줄 누락", "ticket/50")
+        self.assertIn("/ws/ticket-50에서 일한다", out)
+        self.assertEqual(self.moves, [])
+
+    def test_ask_puts_the_question_on_a_running_ticket_only(self) -> None:
+        fake = FakeGitHub()
+        fake.add_issue(7, labels=["baton:impl"])
+        fake.add_issue(8, labels=["baton:direct"])
+        question = Path(self._dir.name) / "q.md"
+        question.write_text("A와 B 중 무엇? 추천 A", encoding="utf-8")
+        self.assertEqual(run_cli(fake, ["ask", f"{REPO}#7", "--file", str(question)])[0], 0)
+        self.assertEqual(fake.labels[7], ["baton:impl", "baton:human", "baton:needs-you"])
+        self.assertEqual(fake.comments[7], ["A와 B 중 무엇? 추천 A"])
+        self.assertEqual(run_cli(fake, ["ask", f"{REPO}#8", "--file", str(question)])[0], 1)
+        self.assertEqual((fake.labels[8], fake.comments[8]), (["baton:direct"], []))
 
     def test_finish_leaves_notes_closes_the_issue_and_drops_the_label(self) -> None:
         fake = FakeGitHub()

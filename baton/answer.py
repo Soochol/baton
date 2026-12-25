@@ -1,8 +1,22 @@
 from __future__ import annotations
 
 from baton.github import GitHubClient
+from baton.landing import DIRECT_LABEL, HUMAN_LABELS, IMPL_LABEL
 
-HUMAN_LABEL = "baton:human"
+HUMAN_LABEL = HUMAN_LABELS[0]
+
+
+def ask_human(gh: GitHubClient, repo_slug: str, number: int, question: str) -> str:
+    if not question.strip():
+        return "질문이 비어 있습니다"
+    progress = gh.get_issue_progress(repo_slug, number)
+    if DIRECT_LABEL in progress.labels:
+        return "direct 티켓입니다. 이 대화에서 사용자에게 바로 묻습니다"
+    if IMPL_LABEL not in progress.labels:
+        return f"{repo_slug}#{number}은 진행 중인 티켓이 아닙니다({IMPL_LABEL} 없음)"
+    gh.add_comment(repo_slug, number, question.strip())
+    gh.edit_issue_labels(repo_slug, number, add=HUMAN_LABELS)
+    return ""
 
 
 def answer_ticket(gh: GitHubClient, repo_slug: str, number: int, text: str) -> str:

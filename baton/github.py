@@ -831,7 +831,7 @@ class GitClient:
         if branch_check.returncode == 0:
             self._run(["worktree", "add", str(worktree_path), branch], cwd=repo_path)
         else:
-            self._run(["worktree", "add", "-b", branch, str(worktree_path), base], cwd=repo_path)
+            self._run(["worktree", "add", "--no-track", "-b", branch, str(worktree_path), base], cwd=repo_path)
         return True
 
     def remove_worktree(self, repo_path: Path, worktree_path: Path) -> None:
@@ -874,6 +874,16 @@ class GitClient:
             if not self.remote_branch_exists(repo_path, branch, remote=remote):
                 return
             raise ExternalCommandError(["git", "push", remote, "--delete", ref], res.returncode, res.stderr)
+
+    def main_checkout(self, folder: Path) -> Path:
+        common_dir = self._run(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=folder).strip()
+        return Path(common_dir).parent
+
+    def has_branch(self, repo_path: Path, branch: str) -> bool:
+        return self._runner(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], repo_path).returncode == 0
+
+    def current_branch(self, folder: Path) -> str:
+        return self._run(["branch", "--show-current"], cwd=folder).strip()
 
     def linked_worktree(self, folder: Path) -> Path | None:
         """Return the worktree holding `folder`, or None when it is the repository's main checkout."""
