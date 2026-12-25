@@ -2429,6 +2429,9 @@ class LeadLabelTest(IsolatedTickTestCase):
         self.assertIn("--hold를 붙여 보류로 올린다", prompt)
         self.assertIn("정책·제품 결정이 필요한 일은 보류하지 않는다", prompt)
         self.assertIn("후속 이슈에서 대신 정한 정책·제품 결정", prompt)
+        self.assertIn("같은 원인이 있는 곳을 저장소 전체에서 찾아", prompt)
+        self.assertIn("같은 원인을 위치별 후속 이슈로 나누지 않는다", prompt)
+        self.assertIn("코드와 시험으로 확인할 수 있는 일은 할 가치가 불확실해도 보류하지 않는다", prompt)
         self.assertNotIn("{baton}", prompt)
 
 
