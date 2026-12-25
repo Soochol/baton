@@ -6,9 +6,9 @@ from typing import Callable
 
 from baton.github import GitHubClient, IssueRef
 from baton.issue import LintResult, create_issue_from_file, resolve_repo_target
+from baton.landing import DIRECT_LABEL
 from baton.notes import has_notes, notes_errors, post_notes
 
-DIRECT_LABEL = "baton:direct"
 BRANCH_COMMENT_PREFIX = "브랜치:"
 
 MoveToTicketSpace = Callable[[Path, int, str], str]

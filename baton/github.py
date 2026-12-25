@@ -43,6 +43,7 @@ BATON_LABELS: list[tuple[str, str, str]] = [
     ("baton:ready", "0E8A16", "baton: 접수 대기"),
     ("baton:impl", "1D76DB", "baton: 구현 진행"),
     ("baton:direct", "0052CC", "baton 밖: 대화 중인 세션이 직접 구현 중"),
+    ("baton:land", "0E7490", "baton: 세션이 넘김, 머지를 기다려 마무리한다"),
     ("baton:verify", "5319E7", "baton: 검증 진행"),
     ("baton:review", "FBCA04", "baton: 리뷰 진행"),
     ("baton:ship-wait", "006B75", "baton: PR 준비됨, 사람 머지 대기"),
@@ -123,6 +124,7 @@ class PullRequest:
     title: str = ""
     merge_commit_oid: str = ""
     mergeable: str = ""
+    labels: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -580,6 +582,7 @@ class GitHubClient:
             title=str(raw.get("title", "")),
             merge_commit_oid=merge_oid,
             mergeable=str(raw.get("mergeable") or "").upper(),
+            labels=tuple(str(label.get("name", "")) for label in raw.get("labels") or [] if isinstance(label, dict)),
         )
 
     def create_pr(
@@ -615,7 +618,7 @@ class GitHubClient:
             "-R",
             repo,
             "--json",
-            "number,url,state,headRefName,headRefOid,baseRefName,title,mergeCommit,mergeable",
+            "number,url,state,headRefName,headRefOid,baseRefName,title,mergeCommit,mergeable,labels",
         ]
         res = self._runner(cmd, None)
         if res.returncode != 0 or not res.stdout.strip():
@@ -648,6 +651,12 @@ class GitHubClient:
         priority = {"OPEN": 0, "MERGED": 1, "CLOSED": 2}
         prs.sort(key=lambda p: (priority.get(p.state, 3), -p.number))
         return prs[0]
+
+    def add_pr_label(self, repo: str, number: int, label: str) -> None:
+        self._run(["pr", "edit", str(number), "-R", repo, "--add-label", label])
+
+    def merge_pr(self, repo: str, number: int, *, head: str) -> None:
+        self._run(["pr", "merge", str(number), "-R", repo, "--squash", "--match-head-commit", head])
 
     def get_pr_diff(self, repo: str, pr_ref: str | int) -> str:
         return self._run(["pr", "diff", str(pr_ref), "-R", repo])
@@ -864,6 +873,30 @@ class GitClient:
         if res.returncode != 0:
             if not self.remote_branch_exists(repo_path, branch, remote=remote):
                 return
+            raise ExternalCommandError(["git", "push", remote, "--delete", ref], res.returncode, res.stderr)
+
+    def linked_worktree(self, folder: Path) -> Path | None:
+        """Return the worktree holding `folder`, or None when it is the repository's main checkout."""
+        out = self._run(["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"], cwd=folder)
+        top, git_dir, common_dir = out.splitlines()[:3]
+        return None if git_dir == common_dir else Path(top)
+
+    def remove_clean_worktree(self, repo_path: Path, worktree_path: Path) -> str:
+        """Remove a worktree without forcing; return why git refused, or an empty string."""
+        res = self._runner(["git", "worktree", "remove", str(worktree_path)], repo_path)
+        return "" if res.returncode == 0 else (res.stderr.strip() or f"종료 코드 {res.returncode}")
+
+    def delete_branch_at(self, repo_path: Path, branch: str, sha: str) -> None:
+        """Delete a local branch only while it still points at `sha` and no worktree has it checked out."""
+        tip = self._runner(["git", "rev-parse", "--verify", "--quiet", self._branch_ref(branch)], repo_path)
+        if tip.returncode == 0 and tip.stdout.strip() == sha:
+            self._runner(["git", "branch", "-D", branch], repo_path)
+
+    def delete_remote_branch_at(self, repo_path: Path, branch: str, sha: str, remote: str = "origin") -> None:
+        """Delete a remote branch only while it still points at `sha`; an already deleted branch is fine."""
+        ref = self._branch_ref(branch)
+        res = self._runner(["git", "push", f"--force-with-lease={ref}:{sha}", remote, f":{ref}"], repo_path)
+        if res.returncode != 0 and self._run(["ls-remote", "--heads", remote, ref], cwd=repo_path).startswith(sha):
             raise ExternalCommandError(["git", "push", remote, "--delete", ref], res.returncode, res.stderr)
 
     def is_dirty(self, worktree_path: Path) -> bool:

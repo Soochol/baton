@@ -199,6 +199,25 @@ class OrcaClient:
             self._call(["worktree", "set", "--worktree", selector, "--workspace-status", "completed", "--comment", KEPT_COMMENT])
             return exc.stderr.strip()
 
+    def worktree_id_at(self, folder: Path) -> str | None:
+        for worktree in self._listed(["worktree", "list", "--limit", "1000"], "worktrees"):
+            if Path(str(worktree.get("path"))) == folder:
+                return str(worktree.get("id"))
+        return None
+
+    def chat_in(self, worktree_id: str) -> str | None:
+        """Return the only chat living in a workspace; several chats leave no way to tell whose ticket it is."""
+        agents = [agent for agent in self._listed(["agent", "list"], "agents") if agent.get("worktreeId") == worktree_id]
+        chats = [str(agent["orcaSessionId"]) for agent in agents if agent.get("kind") == "chat" and agent.get("orcaSessionId")]
+        return chats[0] if len(chats) == 1 else None
+
+    def release(self, worktree_id: str) -> str:
+        """Remove a finished workspace, but only mark it completed while a chat still lives in it."""
+        if any(agent.get("worktreeId") == worktree_id for agent in self._listed(["agent", "list"], "agents")):
+            self._call(["worktree", "set", "--worktree", f"id:{worktree_id}", "--workspace-status", "completed"])
+            return ""
+        return self.close(OrcaSession("", worktree_id))
+
     def link_current_workspace(self, issue_number: int, title: str) -> None:
         self._call(
             [

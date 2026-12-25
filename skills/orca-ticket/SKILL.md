@@ -22,6 +22,6 @@ description: 할 일을 baton 양식의 GitHub 이슈로 등록하고 Orca에서
    - 아니면 `orca worktree create --name <짧은이름> --branch <등록한 브랜치 이름> --issue <번호>`로 만들고 그 폴더에서 일한다. 등록한 뒤라야 번호가 있으므로 2번 다음에 한다.
 2. **등록**: `/home/dev/code/baton/bin/baton direct start --repo <저장소 경로> --file <issue.md> --branch <브랜치 이름> --runner orca`. 브랜치 이름은 지금 워크스페이스를 쓰면 `git branch --show-current`가 보여 주는 이름을 그대로 넣고, 새로 만들 때는 만들 이름을 정해 넣고 `orca worktree create`의 `--branch`에도 같은 이름을 쓴다. 지금 워크스페이스에 이슈를 연결하고 이름을 `#<번호> <제목>`으로 바꾼다. 새 워크스페이스를 만들 때는 `--runner orca`를 빼서 지금 워크스페이스 이름이 바뀌지 않게 한다. 이때 티켓 space로 옮기지 않았다는 안내는 무시한다.
 3. **PR을 올린 뒤** `orca worktree set --worktree <작업 워크스페이스> --pr <PR 번호> --workspace-status in-review`를 돌린다. 작업 워크스페이스는 지금 것이면 `active`, 새로 만든 것이면 `path:<폴더>`다.
-4. **마무리**: `baton direct finish`까지는 같다. 그 명령이 알려 주는 남은 일 대신 여기를 따른다. 원격 브랜치와 초안 폴더는 지운다. 이 대화가 도는 워크스페이스는 지우지 않고 `--workspace-status completed`로 바꾼다. 지우면 이 대화도 끝난다. 이 티켓용으로 새로 만든 워크스페이스는 `orca worktree rm --worktree path:<폴더> --delete-branch`로 지운다. 거절되면 `--force`를 쓰지 않고 사용자에게 이유를 알린다.
+4. **넘기기**: `baton land`를 그대로 쓴다. 머지되면 baton이 이 대화가 도는 워크스페이스는 지우지 않고 completed로 바꾸고, 채팅이 없는 워크스페이스는 지운다. 머지되지 못하면 작업 워크스페이스에 떠 있는 채팅에 알리고, 채팅이 없으면 새 세션을 띄워 같은 PR에서 이어 간다.
 
 일을 나눠 맡길 때는 `orchestration` 스킬을 쓴다. herdr-delegate는 쓰지 않는다.

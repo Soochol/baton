@@ -5,7 +5,6 @@ import errno
 import fcntl
 import json
 import re
-import shlex
 import shutil
 import sys
 import time
@@ -31,9 +30,10 @@ from baton.config import (
     load_projects,
 )
 from baton.flow import ACTIVE_STAGES, STAGE_LABELS, current_stage
-from baton.github import ExternalCommandError, GitHubClient, Issue, parse_iso_utc
+from baton.github import ExternalCommandError, GitClient, GitHubClient, Issue, parse_iso_utc
 from baton.hc import HcClient, TerminalInfo, format_lead_tab_name, sanitize_terminal_name
 from baton.issue import LARGE_SIZE, lint_issue, size_of
+from baton.landing import LAND_LABEL, LandingDesk, load_landing, load_landings, relay_note
 from baton.lead import _load_json, cleanup_ticket_terminals, ensure_issue_dir, issue_dir_path
 from baton.notes import HUMAN_NOTES_MARKER, NOTES_LABEL, NOTES_MISSING_MARKER
 from baton.orca import OrcaClient, OrcaSession, forget_session, load_sessions, save_session
@@ -46,7 +46,6 @@ TICKET_SPACE_TITLE_LIMIT = 20
 TICK_STAGES = ("baton:ready", *ACTIVE_STAGES, "baton:ship-wait")
 POTETO_TICK_STAGES = ("baton:ready", "baton:impl")
 POTETO_RULES_PATH = BATON_ROOT / "roles" / "poteto-rules.md"
-WAIT_FOR_MERGE_PATH = BATON_ROOT / "skills" / "ticket" / "wait_for_merge.py"
 MATT_FLOW_PATH = BATON_ROOT / "roles" / "matt-flow.md"
 POTETO_PLAYBOOK_RULES_PATH = BATON_ROOT / "roles" / "poteto-playbook-rules.md"
 MATT_HEADER = "Matt Pocock 스킬(mattpocock-skills)로 이 이슈를 끝까지 처리한다."
@@ -76,12 +75,12 @@ def default_tick_lock_path() -> Path:
 
 
 @contextlib.contextmanager
-def _acquire_tick_lock(lock_path: Path | None = None) -> Iterator[bool]:
+def _acquire_tick_lock(lock_path: Path | None = None, *, wait: bool = False) -> Iterator[bool]:
     path = lock_path or default_tick_lock_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+", encoding="utf-8") as fh:
         try:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
             if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
                 yield False
@@ -173,7 +172,7 @@ def load_poteto_rules_template(rules_path: Path | None = None) -> str:
     return path.read_text(encoding="utf-8").strip()
 
 
-def build_poteto_merge_rule(repo_cfg: RepoConfig | None = None, *, repo_slug: str, mode: str = "poteto", size: str = "") -> str:
+def build_poteto_merge_rule(repo_cfg: RepoConfig | None = None, *, mode: str = "poteto", size: str = "") -> str:
     merge_cfg = repo_cfg.merge if repo_cfg is not None else MergeConfig()
     required_checks = repo_cfg.checks.required if repo_cfg is not None else []
     if mode != PLAIN_MODE:
@@ -183,27 +182,16 @@ def build_poteto_merge_rule(repo_cfg: RepoConfig | None = None, *, repo_slug: st
     else:
         ready = "수락 기준의 증거를 확인하면"
     if merge_cfg.method == "queue":
-        label_arg = shlex.quote(merge_cfg.label)
-        rule = (
-            f"{ready} PR을 올리고 바로 gh pr edit <PR> --add-label {label_arg}로 머지 큐에 올린다. PR의 필수 검사는 큐가 기다리므로 세션은 기다리지 않는다. "
-            "gh pr merge는 쓰지 않는다. 올린 뒤에는 "
-            f"python3 {WAIT_FOR_MERGE_PATH} --repo {repo_slug} --pr <PR> --label {label_arg}를 백그라운드로 하나만 돌리고 바로 턴을 끝낸다. "
-            "타이머를 걸거나 중간에 상태를 조회하지 않고, 그 명령이 끝났을 때만 이어서 한다. "
-            "출력이 merged면 머지된 뒤 할 일을 한다. label-removed면(충돌·CI 실패) 원인을 고쳐 다시 올리고 다시 돌린다. "
-            "closed나 timeout이면 이슈에 상황을 댓글로 남기고 baton:human, baton:needs-you 라벨을 붙이고 멈춘다."
-        )
+        rule = f"{ready} PR을 올리고 바로 아래 land로 넘긴다. land가 머지 큐에 올리고, 필수 검사와 머지는 큐가 한다."
     elif merge_cfg.method == "direct":
-        rule = (
-            f"필수 검사가 통과하고 {ready} "
-            "gh pr merge <PR> --squash --match-head-commit <검증한 HEAD>로 머지한다."
-        )
+        rule = f"{ready} PR을 올리고 바로 아래 land로 넘긴다. 필수 검사가 통과하면 baton이 머지한다."
     else:
         raise ConfigError(f"지원하지 않는 merge.method입니다: {merge_cfg.method!r}")
 
     if required_checks:
         checks_text = ", ".join(required_checks)
         rule = f"{rule} (필수 검사: {checks_text})"
-    return rule
+    return f"{rule} 큐 라벨을 직접 붙이거나 gh pr merge를 쓰지 않고, 머지를 기다리지 않는다."
 
 
 def _render_poteto_rules(template: str, *, issue_number: int, repo_slug: str, merge_rule: str) -> str:
@@ -226,12 +214,13 @@ def build_poteto_prompt(
     mode: str = "poteto",
     agent: str = "claude",
     on_orca: bool = False,
+    relay: str = "",
 ) -> str:
     safe_title = redact_secrets(issue.title)
     safe_body = redact_secrets(issue.body).strip()
     rules_template = load_poteto_rules_template(rules_path)
     size = size_of(issue.body)
-    merge_rule = build_poteto_merge_rule(repo_cfg, repo_slug=repo_slug, mode=mode, size=size)
+    merge_rule = build_poteto_merge_rule(repo_cfg, mode=mode, size=size)
     rendered_rules = _render_poteto_rules(
         rules_template,
         issue_number=issue.number,
@@ -257,7 +246,7 @@ def build_poteto_prompt(
         *orca_rules,
     ]
     if resume:
-        lines.extend(["", POTETO_RESUME_NOTE])
+        lines.extend(["", relay or POTETO_RESUME_NOTE])
     return redact_secrets("\n".join(lines) + "\n")
 
 
@@ -489,6 +478,11 @@ def _start_lead_terminal(
     return lead_addr
 
 
+def _relay_for(repo_path: Path, issue: Issue, issues_root: Path | None) -> str:
+    landing = load_landing(repo_path.name, issue.number, issues_root)
+    return relay_note(landing) if landing is not None else ""
+
+
 def _launch_poteto_session(
     *,
     repo_path: Path,
@@ -505,7 +499,7 @@ def _launch_poteto_session(
 ) -> str:
     ticket_id = f"{repo_slug}#{issue.number}"
     issue_dir = ensure_issue_dir(repo_path.name, issue.number, issues_root=issues_root)
-    prompt_text = build_poteto_prompt(repo_slug=repo_slug, issue=issue, repo_cfg=repo_cfg, resume=resume, mode=lead.mode, agent=lead.agent)
+    prompt_text = build_poteto_prompt(repo_slug=repo_slug, issue=issue, repo_cfg=repo_cfg, resume=resume, mode=lead.mode, agent=lead.agent, relay=_relay_for(repo_path, issue, issues_root))
     prompt_path = issue_dir / "poteto-prompt.md"
     prompt_path.write_text(prompt_text, encoding="utf-8")
 
@@ -548,7 +542,8 @@ def _launch_orca_session(
     resume: bool = False,
 ) -> OrcaSession:
     prompt = build_poteto_prompt(
-        repo_slug=repo_slug, issue=issue, repo_cfg=repo_cfg, resume=resume, mode=lead.mode, agent=lead.agent, on_orca=True
+        repo_slug=repo_slug, issue=issue, repo_cfg=repo_cfg, resume=resume, mode=lead.mode, agent=lead.agent, on_orca=True,
+        relay=_relay_for(repo_path, issue, issues_root),
     )
     session = orca.launch(repo_path, issue, lead, prompt)
     save_session(repo_path.name, issue.number, session, issues_root)
@@ -620,6 +615,7 @@ def run_tick(
     gh: GitHubClient | None = None,
     hc: HcClient | None = None,
     orca: OrcaClient | None = None,
+    git: GitClient | None = None,
     out: TextIO | None = None,
     err: TextIO | None = None,
     tab_rename_sleep_fn: Callable[[float], None] | None = None,
@@ -639,6 +635,7 @@ def run_tick(
             gh=gh,
             hc=hc,
             orca=orca,
+            git=git,
             out=out_stream,
             err=err_stream,
             tab_rename_sleep_fn=tab_rename_sleep_fn,
@@ -655,6 +652,7 @@ def _run_tick_locked(
     gh: GitHubClient | None = None,
     hc: HcClient | None = None,
     orca: OrcaClient | None = None,
+    git: GitClient | None = None,
     out: TextIO | None = None,
     err: TextIO | None = None,
     tab_rename_sleep_fn: Callable[[float], None] | None = None,
@@ -664,6 +662,7 @@ def _run_tick_locked(
     gh = gh or GitHubClient()
     hc = hc or HcClient()
     orca = orca or OrcaClient()
+    git = git or GitClient()
     orca_sessions: dict[str, OrcaSession] = {}
     orca_unreachable: dict[str, str] = {}
     projects = list(projects_override) if projects_override is not None else load_projects(projects_path)
@@ -744,6 +743,61 @@ def _run_tick_locked(
 
     for repo_path, repo_cfg, repo_slug, repo_owner, issues, closed_targets, space_id in repo_bundles:
         if repo_cfg.lead.mode in SESSION_LEAD_MODES:
+
+            def send_to_lead(number: int, text: str) -> bool:
+                ticket_id = f"{repo_slug}#{number}"
+                info = live_lead_details.get(ticket_id)
+                if info is None:
+                    return False
+                if ticket_id in orca_sessions:
+                    orca.send(info.id or info.name, text)
+                elif not hc.try_send(info.id or info.name, text):
+                    raise ExternalCommandError(["hc", "send", info.id or info.name], 1, "세션이 메시지를 받지 못함")
+                return True
+
+            def relaunch(issue: Issue) -> str:
+                nonlocal active_impl_count, live_active_leads
+                ticket_id = f"{repo_slug}#{issue.number}"
+                if active_impl_count >= MAX_CONCURRENT_LEADS:
+                    return f"동시 구현 상한({MAX_CONCURRENT_LEADS}) 도달"
+                lead = lead_for_labels(repo_cfg.lead, issue.labels)
+                if ORCA_LABEL in issue.labels or ticket_id in orca_sessions:
+                    _launch_orca_session(
+                        orca, repo_path=repo_path, repo_cfg=repo_cfg, lead=lead, repo_slug=repo_slug,
+                        issue=issue, issues_root=issues_root, resume=True,
+                    )
+                else:
+                    finished = finished_poteto_details.get(ticket_id)
+                    if finished is not None and (finished.id or finished.name):
+                        hc.rm(finished.id or finished.name)
+                    _launch_poteto_session(
+                        repo_path=repo_path, repo_cfg=repo_cfg, lead=lead, repo_slug=repo_slug, issue=issue,
+                        space=_resolve_lead_space(hc, repo_cfg, repo_path, issue, space_id, err), hc=hc, err=err,
+                        issues_root=issues_root, tab_rename_sleep_fn=tab_rename_sleep_fn, resume=True,
+                    )
+                live_tickets.add(ticket_id)
+                active_impl_count += 1
+                live_active_leads += 1
+                return ""
+
+            desk = LandingDesk(
+                gh=gh, git=git, hc=hc, orca=orca, repo_path=repo_path, repo_cfg=repo_cfg, repo_slug=repo_slug,
+                issues_root=issues_root, send_to_lead=send_to_lead, relaunch=relaunch, dry_run=dry_run,
+            )
+            for number, landing in load_landings(repo_path.name, issues_root).items():
+                ticket_id = f"{repo_slug}#{number}"
+                on_orca = ticket_id in orca_sessions or bool(landing.orca_worktree)
+                if on_orca and repo_slug in orca_unreachable:
+                    decisions.append(TickDecision(ticket_id, "skip", "Orca에 연결하지 못함", repo_path, number, LAND_LABEL))
+                    continue
+                try:
+                    step = desk.advance(number, landing)
+                except (ExternalCommandError, ConfigError) as exc:
+                    err.write(f"경고: {ticket_id}의 머지 뒤 처리를 다음 tick에 다시 합니다: {exc}\n")
+                    continue
+                if step is not None:
+                    decisions.append(TickDecision(ticket_id, step.action, step.reason, repo_path, number, LAND_LABEL))
+
             for issue_num, has_impl_label in closed_targets:
                 ticket_id = f"{repo_slug}#{issue_num}"
                 orca_session = orca_sessions.get(ticket_id)
@@ -1334,8 +1388,8 @@ def collect_status(
         for issue in gh.list_issues(repo_slug, labels=["baton:followup"], state="open"):
             if current_stage(issue.labels) is None and "baton:human" not in issue.labels:
                 followups.append((f"{repo_slug}#{issue.number}", issue.title))
-        for issue in _list_issues_by_labels(gh, repo_slug, (*STAGE_LABELS, "baton:human")):
-            stage = current_stage(issue.labels)
+        for issue in _list_issues_by_labels(gh, repo_slug, (*STAGE_LABELS, LAND_LABEL, "baton:human")):
+            stage = current_stage(issue.labels) or (LAND_LABEL if LAND_LABEL in issue.labels else None)
             if stage is None and "baton:human" not in issue.labels:
                 continue
             ticket_id = f"{repo_slug}#{issue.number}"

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 from typing import Sequence
@@ -26,14 +27,16 @@ from baton.config import (
     write_lead_settings,
 )
 from baton.direct import finish_direct, start_direct
-from baton.github import ExternalCommandError, GitHubClient
+from baton.github import ExternalCommandError, GitClient, GitHubClient
+from baton.hc import HcClient
 from baton.init import run_init
 from baton.issue import render_issue_template, create_issue_from_file, lint_issue, resolve_repo_target
+from baton.landing import land_ticket
 from baton.lead import TicketLead, parse_ticket_ref
 from baton.notes import NotesEntry, clear_notes, collect_notes, notes_errors, post_notes, write_deploy_notes, write_notes
-from baton.orca import link_direct_workspace
+from baton.orca import OrcaClient, link_direct_workspace
 from baton.statusboard import redact_secrets
-from baton.tick import collect_status, run_tick
+from baton.tick import _acquire_tick_lock, collect_status, run_tick
 from baton.ticket_space import move_to_ticket_space
 
 
@@ -201,6 +204,42 @@ def _cmd_direct_finish(args: argparse.Namespace) -> int:
     for line in finish.done:
         sys.stdout.write(f"{line}\n")
     sys.stdout.write("남은 일: 이 티켓용으로 만든 브랜치와 worktree를 지웁니다. 이 대화가 도는 폴더는 지우지 않습니다.\n")
+    return 0
+
+
+def _cmd_land(args: argparse.Namespace) -> int:
+    repo_slug, number = parse_ticket_ref(args.ticket)
+    text = _read_notes_file(args.notes)
+    if text is None:
+        return 1
+    gh = GitHubClient()
+    entry = next((e for e in load_projects() if e.path.exists() and gh.resolve_repo_slug(e.path) == repo_slug), None)
+    if entry is None:
+        sys.stderr.write(f"오류: {repo_slug}은 baton에 등록된 저장소가 아니라 머지를 이어받을 수 없습니다\n")
+        return 1
+    with _acquire_tick_lock(wait=True):
+        result = land_ticket(
+            gh=gh,
+            git=GitClient(),
+            hc=HcClient(),
+            orca=OrcaClient(),
+            repo_cfg=load_effective_repo_config(entry.path, project=entry),
+            repo_path=entry.path,
+            repo_slug=repo_slug,
+            number=number,
+            pr_number=args.pr,
+            notes_text=text,
+            cwd=Path.cwd(),
+            terminal=os.environ.get("HC_TERMINAL_ID", ""),
+        )
+    if result.errors:
+        for err in result.errors:
+            sys.stderr.write(f"오류: {err}\n")
+        return 1
+    sys.stdout.write(
+        f"넘김: {repo_slug}#{number}, PR #{args.pr}. 이 세션의 일은 끝났습니다. 머지를 기다리지 않습니다.\n"
+        "머지되면 baton이 댓글을 남기고 이슈, 브랜치, 작업 폴더를 정리합니다. 머지되지 못하면 baton이 이 세션에 알립니다.\n"
+    )
     return 0
 
 
@@ -400,6 +439,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_direct_finish.add_argument("--pr", type=int, required=True, help="이 이슈를 닫는 머지된 PR 번호")
     p_direct_finish.add_argument("--notes", required=True, help="다섯 칸을 채운 '사람이 알 것' 파일")
     p_direct_finish.set_defaults(func=_cmd_direct_finish)
+
+    p_land = sub.add_parser("land", help="PR을 머지에 넘기고 세션을 끝낸다. 머지 확인과 마무리는 tick이 한다. PR 브랜치의 작업 폴더에서 돌린다")
+    p_land.add_argument("ticket", help="티켓 식별자 (<owner/name>#<번호>)")
+    p_land.add_argument("--pr", type=int, required=True, help="넘길 PR 번호")
+    p_land.add_argument("--notes", required=True, help="다섯 칸을 채운 '사람이 알 것' 파일")
+    p_land.set_defaults(func=_cmd_land)
 
     p_tick = sub.add_parser("tick", help="등록된 저장소를 조회해 리드 실행")
     p_tick.add_argument("--dry-run", action="store_true", help="변경 없이 할 일만 출력")
