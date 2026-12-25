@@ -96,6 +96,9 @@ class LeadConfig:
 
 
 LEAD_LABEL_PREFIX = "lead:"
+ORCA_RUNNER = "orca"
+RUNNER_CHOICES = (ORCA_RUNNER,)
+ORCA_LABEL = f"run:{ORCA_RUNNER}"
 
 
 def lead_label(agent: str) -> str:

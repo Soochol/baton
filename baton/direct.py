@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from baton.github import BATON_LABELS, GitHubClient, IssueRef
+from baton.github import GitHubClient, IssueRef
 from baton.issue import LintResult, create_issue_from_file, resolve_repo_target
 from baton.notes import has_notes, notes_errors, post_notes
 
@@ -20,13 +20,6 @@ class DirectFinish:
     done: list[str]
 
 
-def _ensure_direct_label(gh: GitHubClient, repo_slug: str) -> None:
-    if DIRECT_LABEL in gh.list_labels(repo_slug):
-        return
-    name, color, description = next(label for label in BATON_LABELS if label[0] == DIRECT_LABEL)
-    gh.create_label(repo_slug, name, color, description)
-
-
 def start_direct(
     gh: GitHubClient,
     repo_path: Path,
@@ -36,7 +29,7 @@ def start_direct(
     move: MoveToTicketSpace,
 ) -> tuple[IssueRef, LintResult, str]:
     repo_slug, _ = resolve_repo_target(gh, str(repo_path))
-    _ensure_direct_label(gh, repo_slug)
+    gh.ensure_label(repo_slug, DIRECT_LABEL)
     ref, result = create_issue_from_file(gh, str(repo_path), file_path, direct=True)
     if not result.ok or result.issue is None:
         return ref, result, ""

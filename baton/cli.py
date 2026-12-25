@@ -10,6 +10,8 @@ from dataclasses import replace
 from baton.answer import answer_ticket
 from baton.config import (
     LEAD_LABEL_CHOICES,
+    ORCA_RUNNER,
+    RUNNER_CHOICES,
     SESSION_LEAD_MODES,
     VALID_LEAD_AGENTS,
     ConfigError,
@@ -29,6 +31,7 @@ from baton.init import run_init
 from baton.issue import render_issue_template, create_issue_from_file, lint_issue, resolve_repo_target
 from baton.lead import TicketLead, parse_ticket_ref
 from baton.notes import NotesEntry, clear_notes, collect_notes, notes_errors, post_notes, write_deploy_notes, write_notes
+from baton.orca import link_direct_workspace
 from baton.statusboard import redact_secrets
 from baton.tick import collect_status, run_tick
 from baton.ticket_space import move_to_ticket_space
@@ -69,7 +72,7 @@ def _cmd_issue_create(args: argparse.Namespace) -> int:
         return 1
 
     gh = GitHubClient()
-    ref, result = create_issue_from_file(gh, args.repo, path, title=args.title, lead=args.lead or (), hold=args.hold, after=args.after or (), origin=args.origin)
+    ref, result = create_issue_from_file(gh, args.repo, path, title=args.title, lead=args.lead or (), hold=args.hold, after=args.after or (), origin=args.origin, runner=args.runner)
     if not result.ok:
         for err in result.errors:
             sys.stderr.write(f"오류: {err}\n")
@@ -173,7 +176,8 @@ def _cmd_direct_start(args: argparse.Namespace) -> int:
         sys.stderr.write(f"오류: 저장소 경로가 없습니다: {repo_path}\n")
         return 1
 
-    ref, result, moved = start_direct(GitHubClient(), repo_path, path, branch=args.branch, move=move_to_ticket_space)
+    move = link_direct_workspace if args.runner == ORCA_RUNNER else move_to_ticket_space
+    ref, result, moved = start_direct(GitHubClient(), repo_path, path, branch=args.branch, move=move)
     if not result.ok:
         for err in result.errors:
             sys.stderr.write(f"오류: {err}\n")
@@ -354,6 +358,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_create.add_argument("--hold", action="store_true", help="baton:ready 대신 baton:followup을 붙여 사람이 baton:ready를 붙일 때까지 baton이 받지 않게 한다")
     p_create.add_argument("--after", type=int, action="append", metavar="번호", help="먼저 머지돼야 하는 같은 저장소 이슈 번호. '## 선행' 절로 넣고, baton은 그 이슈가 머지되기 전에는 받지 않는다. 여러 번 쓸 수 있다")
     p_create.add_argument("--from", dest="origin", type=int, metavar="번호", help="이 이슈를 남긴 이슈 번호. '## 출처' 절로 넣는다. --lead로 흐름을 주지 않으면 lead:plain을 붙인다. 후속이 3단계를 넘으면 --hold처럼 보류로 올린다")
+    p_create.add_argument("--runner", choices=RUNNER_CHOICES, help="세션을 띄울 곳. orca면 run:orca를 붙여 Orca 워크스페이스에서 돌린다. 생략하면 Herdr")
     p_create.set_defaults(func=_cmd_issue_create)
 
     p_labels = sub.add_parser("labels", help="저장소 baton 라벨 관리")
@@ -388,6 +393,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_direct_start.add_argument("--repo", required=True, help="저장소 경로")
     p_direct_start.add_argument("--file", required=True, help="이슈 초안 마크다운 파일")
     p_direct_start.add_argument("--branch", help="작업할 브랜치 이름. 이슈 댓글로 남긴다")
+    p_direct_start.add_argument("--runner", choices=RUNNER_CHOICES, help="orca면 티켓 space로 옮기는 대신 지금 Orca 워크스페이스에 이슈를 연결한다")
     p_direct_start.set_defaults(func=_cmd_direct_start)
     p_direct_finish = direct_sub.add_parser("finish", help="PR 머지를 확인하고 '사람이 알 것' 댓글, 이슈 닫기, baton:direct 떼기를 한다")
     p_direct_finish.add_argument("ticket", help="티켓 식별자 (<owner/name>#<번호>)")
