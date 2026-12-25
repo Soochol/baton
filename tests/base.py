@@ -31,3 +31,38 @@ class IsolatedTickTestCase(unittest.TestCase):
         sleep_patcher = mock.patch("time.sleep", lambda _: None)
         sleep_patcher.start()
         self.addCleanup(sleep_patcher.stop)
+
+
+class FakeResult:
+    def __init__(self, returncode: int = 0, stdout: str = "", stderr: str = "") -> None:
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = stderr
+
+
+def _hc_ls_item(term: dict[str, object]) -> dict[str, object]:
+    """Build real `hc ls --json` terminal item (no `labels`, string `status`)."""
+    status_obj = term.get("status")
+    status_str = status_obj["state"] if isinstance(status_obj, dict) else status_obj
+    return {
+        "address": term["address"],
+        "name": term["name"],
+        "state": term["state"],
+        "status": status_str,
+        "turn": term.get("turn", 0),
+        "cwd": term.get("cwd"),
+    }
+
+
+def _hc_get_item(term: dict[str, object]) -> dict[str, object]:
+    """Build real `hc get --json` terminal item (`status` is dict, `labels` present, `name` nullable)."""
+    return {
+        "address": term["address"],
+        "name": term["name"],
+        "state": term["state"],
+        "status": term.get("status"),
+        "turn": term.get("turn", 0),
+        "labels": term.get("labels", {}),
+        "exit_code": term.get("exit_code"),
+        "cwd": term.get("cwd"),
+    }

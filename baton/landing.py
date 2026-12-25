@@ -3,15 +3,16 @@ from __future__ import annotations
 import contextlib
 import json
 from dataclasses import asdict, dataclass, replace
+from datetime import datetime
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Sequence
 
-from baton.config import SESSION_LEAD_MODES, RepoConfig
+from baton.config import RepoConfig, default_issues_root
 from baton.github import CheckRunInfo, ExternalCommandError, GitClient, GitHubClient, Issue, PullRequest
 from baton.hc import HcClient, TerminalInfo
-from baton.lead import _latest_checks_by_name, _load_json, default_issues_root, ensure_issue_dir, issue_dir_path
 from baton.notes import NOTES_LABEL, notes_errors, post_notes
 from baton.orca import OrcaClient, load_sessions
+from baton.ticket_state import ensure_issue_dir, issue_dir_path, load_json
 
 LAND_LABEL = "baton:land"
 IMPL_LABEL = "baton:impl"
@@ -23,6 +24,27 @@ RETURNED = "returned"
 MAX_EJECTIONS = 3
 PASSED = {"SUCCESS", "NEUTRAL", "SKIPPED"}
 FAILED = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"}
+
+
+def _check_sort_key(item: CheckRunInfo) -> tuple[int, float]:
+    non_stale = 0 if item.conclusion == "STALE" else 1
+    raw_ts = item.completed_at or item.started_at
+    ts_val = 0.0
+    if raw_ts:
+        try:
+            ts_val = datetime.fromisoformat(raw_ts.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            ts_val = 0.0
+    return (non_stale, ts_val)
+
+
+def _latest_checks_by_name(checks: Sequence[CheckRunInfo]) -> dict[str, CheckRunInfo]:
+    by_name: dict[str, CheckRunInfo] = {}
+    for item in checks:
+        prev = by_name.get(item.name)
+        if prev is None or _check_sort_key(item) >= _check_sort_key(prev):
+            by_name[item.name] = item
+    return by_name
 
 
 @dataclass(frozen=True)
@@ -54,7 +76,7 @@ def _landing_path(project_name: str, number: int, issues_root: Path | None) -> P
 
 
 def load_landing(project_name: str, number: int, issues_root: Path | None = None) -> Landing | None:
-    data = _load_json(_landing_path(project_name, number, issues_root))
+    data = load_json(_landing_path(project_name, number, issues_root))
     if data is None:
         return None
     try:
@@ -107,8 +129,6 @@ def land_ticket(
     issues_root: Path | None = None,
 ) -> LandResult:
     errors = notes_errors(notes_text)
-    if repo_cfg.lead.mode not in SESSION_LEAD_MODES:
-        errors.append("script 모드 저장소에서는 land를 쓰지 않습니다")
     issue = gh.get_issue_progress(repo_slug, number)
     owner_stage = next((label for label in (IMPL_LABEL, DIRECT_LABEL) if label in issue.labels), None)
     previous = load_landing(repo_path.name, number, issues_root)

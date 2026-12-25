@@ -195,6 +195,8 @@ class IssueTest(unittest.TestCase):
                 return FakeResult(0, json.dumps({"number": number, "title": "o", "body": body, "author": {"login": "vally"}, "labels": [], "state": "OPEN", "url": ""}))
             if cmd[:3] == ["gh", "issue", "create"]:
                 return FakeResult(0, "https://github.com/vally/baton-sandbox/issues/41\n")
+            if cmd[:3] == ["gh", "label", "list"]:
+                return FakeResult(0, json.dumps([{"name": "lead:poteto"}]))
             return FakeResult(1, "", "unexpected command")
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -218,8 +220,8 @@ class IssueTest(unittest.TestCase):
         with_agent = self._create_from(VALID_FEATURE, lead=("agy",))[0][0]
         self.assertIn("lead:agy", with_agent)
         self.assertIn("lead:plain", with_agent)
-        with_flow = self._create_from(VALID_FEATURE, lead=("matt",))[0][0]
-        self.assertIn("lead:matt", with_flow)
+        with_flow = self._create_from(VALID_FEATURE, lead=("poteto",))[0][0]
+        self.assertIn("lead:poteto", with_flow)
         self.assertNotIn("lead:plain", with_flow)
 
     def test_risky_followup_is_held_without_the_hold_flag(self) -> None:

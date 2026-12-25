@@ -17,7 +17,7 @@ from baton.github import GitClient, GitHubClient
 from baton.issue import create_issue_from_file
 from baton.orca import OrcaClient
 from baton.runner import session_runner
-from tests.test_harness import FakeResult
+from tests.base import FakeResult
 from tests.test_issue import VALID_FEATURE
 
 SLUG = "vally/baton-sandbox"

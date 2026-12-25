@@ -4,21 +4,16 @@ import contextlib
 import errno
 import fcntl
 import json
-import shutil
 import sys
-import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping, Sequence, TextIO
+from typing import Callable, Iterator, Mapping, Sequence, TextIO
 
 from baton.config import (
-    BATON_ROOT,
     ConfigError,
-    MATT_MODE,
     ORCA_LABEL,
     PLAIN_MODE,
-    SESSION_LEAD_MODES,
     LeadConfig,
     ProjectEntry,
     RepoConfig,
@@ -27,26 +22,21 @@ from baton.config import (
     load_effective_repo_config,
     load_projects,
 )
-from baton.flow import ACTIVE_STAGES, STAGE_LABELS, current_stage
 from baton.github import ExternalCommandError, GitClient, GitHubClient, Issue, parse_iso_utc
 from baton.hc import HcClient, TerminalInfo, format_lead_tab_name, sanitize_terminal_name
 from baton.issue import LARGE_SIZE, lint_issue, size_of
 from baton.landing import LAND_LABEL, Landing, LandingDesk, load_landing, load_landings
-from baton.lead import _load_json, cleanup_ticket_terminals, ensure_issue_dir, issue_dir_path
 from baton.notes import HUMAN_NOTES_MARKER, NOTES_LABEL, NOTES_MISSING_MARKER
 from baton.orca import OrcaClient, OrcaSession, forget_session, load_sessions, save_session
+from baton.redact import redact_secrets
 from baton.rules import flow_rules, place_rule, work_rules
-from baton.statusboard import redact_secrets
+from baton.ticket_state import STAGE_LABELS, current_stage, ensure_issue_dir, issue_dir_path, load_json
 
 MAX_CONCURRENT_LEADS = 20
 WRAP_UP_GRACE = timedelta(minutes=30)
 NOTES_MISSING_MESSAGE = f"{NOTES_MISSING_MARKER}\n세션이 '사람이 알 것' 댓글을 남기지 않고 끝났습니다. 배포 때 할 일, 바뀐 동작, 확인하지 못한 것을 PR과 댓글에서 직접 확인하고 baton:notes를 뗍니다."
 TICKET_SPACE_TITLE_LIMIT = 20
-TICK_STAGES = ("baton:ready", *ACTIVE_STAGES, "baton:ship-wait")
-POTETO_TICK_STAGES = ("baton:ready", "baton:impl")
-MATT_HEADER = "Matt Pocock 스킬(mattpocock-skills)로 이 이슈를 끝까지 처리한다."
 PLAIN_HEADER = "이 이슈를 끝까지 처리한다. 방법론 스킬 없이 이슈 본문과 아래 규칙을 따른다."
-SESSION_HEADERS = {MATT_MODE: MATT_HEADER, PLAIN_MODE: PLAIN_HEADER}
 POTETO_HEADERS = {"claude": "/pstack:poteto-mode", "agy": "/poteto-mode"}
 POTETO_HUMAN_ANSWERED_MESSAGE = "사람이 답했다. 이슈 댓글을 읽고 이어서 진행하라"
 POTETO_RESUME_NOTE = "이어서 진행, 이슈 댓글과 PR 상태부터 확인"
@@ -85,13 +75,6 @@ def _acquire_tick_lock(lock_path: Path | None = None, *, wait: bool = False) -> 
             fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
-def _resolve_baton_bin() -> str:
-    on_path = shutil.which("baton")
-    if on_path:
-        return "baton"
-    return str(BATON_ROOT / "bin" / "baton")
-
-
 def _list_issues_by_labels(gh: GitHubClient, repo_slug: str, stage_labels: tuple[str, ...]) -> list[Issue]:
     seen: set[int] = set()
     issues: list[Issue] = []
@@ -111,7 +94,7 @@ def predecessor_wait_reason(gh: GitHubClient, repo_slug: str, issue_number: int,
             progress = gh.get_issue_progress(repo_slug, number)
         except ExternalCommandError as exc:
             return f"선행 #{number}을 읽지 못함: {exc}"
-        if "baton:merged" in progress.labels or (progress.state == "CLOSED" and progress.state_reason == "COMPLETED"):
+        if progress.state == "CLOSED" and progress.state_reason == "COMPLETED":
             continue
         if progress.state == "CLOSED":
             return f"선행 #{number}이 완료 없이 닫힘: 선행 절을 고치거나 그 이슈를 다시 연다"
@@ -119,43 +102,32 @@ def predecessor_wait_reason(gh: GitHubClient, repo_slug: str, issue_number: int,
     return None
 
 
-def _collect_live_lead_details(
-    hc: HcClient,
-    *,
-    cleanup_finished: bool = False,
-    finished_poteto_out: dict[str, TerminalInfo] | None = None,
-) -> dict[str, TerminalInfo]:
-    include_finished = cleanup_finished or finished_poteto_out is not None
-    lead_by_ticket: dict[str, TerminalInfo] = {}
-    for t in hc.ls(all_terminals=include_finished, labels={"harness.role": "lead"}):
-        target = t.id or t.name
-        if not t.is_live and not include_finished:
-            continue
-        detail = hc.get(target) if (target and not t.labels) else t
+def _collect_leads(hc: HcClient) -> tuple[dict[str, TerminalInfo], dict[str, TerminalInfo]]:
+    live: dict[str, TerminalInfo] = {}
+    finished: dict[str, TerminalInfo] = {}
+    for terminal in hc.ls(all_terminals=True, labels={"harness.role": "lead"}):
+        target = terminal.id or terminal.name
+        detail = hc.get(target) if (target and not terminal.labels) else terminal
         if detail is None:
             continue
-        if not detail.is_live:
-            if detail.labels.get("harness.mode") == "poteto":
-                tid = detail.labels.get("harness.ticket")
-                if tid and finished_poteto_out is not None:
-                    finished_poteto_out[tid] = detail
-            elif cleanup_finished and target:
-                hc.rm(target)
+        ticket_id = detail.labels.get("harness.ticket")
+        if ticket_id:
+            (live if detail.is_live else finished)[ticket_id] = detail
+    return live, finished
+
+
+def _remove_ticket_terminals(hc: HcClient, ticket_id: str) -> None:
+    for terminal in hc.ls(all_terminals=True, labels={"harness.ticket": ticket_id}):
+        target = terminal.id or terminal.name
+        if not target:
             continue
-        tid = detail.labels.get("harness.ticket")
-        if tid:
-            lead_by_ticket[tid] = detail
-    return lead_by_ticket
-
-
-def _collect_live_leads(hc: HcClient, *, cleanup_finished: bool = False) -> dict[str, str]:
-    details = _collect_live_lead_details(hc, cleanup_finished=cleanup_finished)
-    return {tid: (info.status or info.state) for tid, info in details.items()}
-
-
-def _is_active_impl_issue(issue: Issue) -> bool:
-    stage = current_stage(issue.labels)
-    return stage in ACTIVE_STAGES and "baton:human" not in issue.labels
+        info = hc.get(target) or terminal
+        if info.labels.get("harness.ticket", ticket_id) != ticket_id:
+            continue
+        final_target = info.id or info.name or target
+        if info.is_live:
+            hc.kill(final_target)
+        hc.rm(final_target)
 
 
 def build_poteto_prompt(
@@ -174,13 +146,12 @@ def build_poteto_prompt(
         place = place_rule("relay-orca" if on_orca else "relay", folder=landing.worktree, branch=landing.branch, pr=landing.pr)
     else:
         place = place_rule("orca" if on_orca else "herdr")
-    flow = {
-        "poteto": "flow-poteto",
-        PLAIN_MODE: "flow-plain" if size_of(issue.body) == LARGE_SIZE else "",
-        MATT_MODE: "matt-flow",
-    }[mode]
+    if mode == PLAIN_MODE:
+        flow = "flow-plain" if size_of(issue.body) == LARGE_SIZE else ""
+    else:
+        flow = "flow-poteto"
     lines = [
-        SESSION_HEADERS.get(mode) or POTETO_HEADERS[agent],
+        PLAIN_HEADER if mode == PLAIN_MODE else POTETO_HEADERS[agent],
         "",
         f"저장소: {repo_slug}",
         f"이슈: #{issue.number} {title}",
@@ -219,7 +190,7 @@ def _load_poteto_state(
     path = _poteto_state_path(project_name, issue_number, issues_root=issues_root, create=False)
     if path is None:
         return {}
-    return _load_json(path) or {}
+    return load_json(path) or {}
 
 
 def _set_poteto_human_blocked(
@@ -234,7 +205,7 @@ def _set_poteto_human_blocked(
         return
     if not blocked and not path.exists():
         return
-    state = _load_json(path) or {}
+    state = load_json(path) or {}
     if bool(state.get("was_human_blocked")) == blocked:
         return
     state["was_human_blocked"] = blocked
@@ -286,7 +257,7 @@ def _record_poteto_human_resumed(
     if path is None or (not create and not path.exists()):
         return
     existed = path.exists()
-    state = (_load_json(path) or {}) if existed else {}
+    state = (load_json(path) or {}) if existed else {}
     changed = False
     if bool(state.get("was_human_blocked")) or not existed:
         state["was_human_blocked"] = False
@@ -612,16 +583,10 @@ def _run_tick_locked(
         out.write("등록된 저장소가 없습니다.\n")
         return []
 
-    finished_poteto_details: dict[str, TerminalInfo] = {}
-    live_lead_details = _collect_live_lead_details(
-        hc,
-        cleanup_finished=not dry_run,
-        finished_poteto_out=finished_poteto_details,
-    )
-    live_tickets = set(live_lead_details.keys())
-    poteto_lead_details = {**finished_poteto_details, **live_lead_details}
+    live_lead_details, finished_lead_details = _collect_leads(hc)
+    live_tickets = set(live_lead_details)
+    lead_details = {**finished_lead_details, **live_lead_details}
 
-    baton_bin = _resolve_baton_bin()
     decisions: list[TickDecision] = []
 
     repo_bundles: list[tuple[Path, RepoConfig, str, str, list[Issue], list[tuple[int, bool]], str | None]] = []
@@ -644,33 +609,21 @@ def _run_tick_locked(
 
         repo_slug = gh.resolve_repo_slug(repo_path)
         repo_owner = gh.get_repo_owner(repo_slug)
-        is_poteto = repo_cfg.lead.mode in SESSION_LEAD_MODES
-        issues = _list_issues_by_labels(gh, repo_slug, POTETO_TICK_STAGES if is_poteto else TICK_STAGES)
-        if is_poteto:
-            recorded = load_sessions(repo_path.name, issues_root)
-            orca_sessions.update({f"{repo_slug}#{number}": session for number, session in recorded.items()})
-            try:
-                orca_leads = orca.leads(repo_slug, recorded)
-            except ExternalCommandError as exc:
-                orca_unreachable[repo_slug] = exc.stderr.strip()
-                err.write(f"경고: {repo_slug}의 Orca 세션을 확인하지 못했습니다: {exc.stderr.strip()}\n")
-                orca_leads = {}
-            poteto_lead_details.update(orca_leads)
-            live_orca_leads = {tid: info for tid, info in orca_leads.items() if info.is_live}
-            live_lead_details.update(live_orca_leads)
-            live_tickets.update(live_orca_leads)
-        closed_targets = (
-            _collect_poteto_closed_targets(gh, repo_slug, issues, poteto_lead_details) if is_poteto else []
-        )
-
-        for issue in issues:
-            tid = f"{repo_slug}#{issue.number}"
-            stage = current_stage(issue.labels)
-            if is_poteto:
-                if stage in POTETO_TICK_STAGES and tid in live_tickets:
-                    active_impl_tickets.add(tid)
-            elif _is_active_impl_issue(issue) or (stage == "baton:ready" and tid in live_tickets):
-                active_impl_tickets.add(tid)
+        issues = _list_issues_by_labels(gh, repo_slug, STAGE_LABELS)
+        recorded = load_sessions(repo_path.name, issues_root)
+        orca_sessions.update({f"{repo_slug}#{number}": session for number, session in recorded.items()})
+        try:
+            orca_leads = orca.leads(repo_slug, recorded)
+        except ExternalCommandError as exc:
+            orca_unreachable[repo_slug] = exc.stderr.strip()
+            err.write(f"경고: {repo_slug}의 Orca 세션을 확인하지 못했습니다: {exc.stderr.strip()}\n")
+            orca_leads = {}
+        lead_details.update(orca_leads)
+        live_orca_leads = {tid: info for tid, info in orca_leads.items() if info.is_live}
+        live_lead_details.update(live_orca_leads)
+        live_tickets.update(live_orca_leads)
+        closed_targets = _collect_poteto_closed_targets(gh, repo_slug, issues, lead_details)
+        active_impl_tickets.update(tid for tid in (f"{repo_slug}#{issue.number}" for issue in issues) if tid in live_tickets)
 
         space_id: str | None = None
         if repo_cfg.herdr_space:
@@ -681,228 +634,159 @@ def _run_tick_locked(
         repo_bundles.append((repo_path, repo_cfg, repo_slug, repo_owner, issues, closed_targets, space_id))
 
     active_impl_count = len(active_impl_tickets)
-    live_active_leads = len(live_tickets & active_impl_tickets)
 
     for repo_path, repo_cfg, repo_slug, repo_owner, issues, closed_targets, space_id in repo_bundles:
-        if repo_cfg.lead.mode in SESSION_LEAD_MODES:
+        def send_to_lead(number: int, text: str) -> bool:
+            ticket_id = f"{repo_slug}#{number}"
+            info = live_lead_details.get(ticket_id)
+            if info is None:
+                return False
+            if ticket_id in orca_sessions:
+                orca.send(info.id or info.name, text)
+            elif not hc.try_send(info.id or info.name, text):
+                raise ExternalCommandError(["hc", "send", info.id or info.name], 1, "세션이 메시지를 받지 못함")
+            return True
 
-            def send_to_lead(number: int, text: str) -> bool:
-                ticket_id = f"{repo_slug}#{number}"
-                info = live_lead_details.get(ticket_id)
-                if info is None:
-                    return False
-                if ticket_id in orca_sessions:
-                    orca.send(info.id or info.name, text)
-                elif not hc.try_send(info.id or info.name, text):
-                    raise ExternalCommandError(["hc", "send", info.id or info.name], 1, "세션이 메시지를 받지 못함")
-                return True
+        def relaunch(issue: Issue) -> str:
+            nonlocal active_impl_count
+            ticket_id = f"{repo_slug}#{issue.number}"
+            if active_impl_count >= MAX_CONCURRENT_LEADS:
+                return f"동시 구현 상한({MAX_CONCURRENT_LEADS}) 도달"
+            lead = lead_for_labels(repo_cfg.lead, issue.labels)
+            if ORCA_LABEL in issue.labels or ticket_id in orca_sessions:
+                _launch_orca_session(
+                    orca, repo_path=repo_path, lead=lead, repo_slug=repo_slug,
+                    issue=issue, issues_root=issues_root, resume=True,
+                )
+            else:
+                finished = finished_lead_details.get(ticket_id)
+                if finished is not None and (finished.id or finished.name):
+                    hc.rm(finished.id or finished.name)
+                _launch_poteto_session(
+                    repo_path=repo_path, lead=lead, repo_slug=repo_slug, issue=issue,
+                    space=_resolve_lead_space(hc, repo_cfg, repo_path, issue, space_id, err), hc=hc, err=err,
+                    issues_root=issues_root, tab_rename_sleep_fn=tab_rename_sleep_fn, resume=True,
+                )
+            live_tickets.add(ticket_id)
+            active_impl_count += 1
+            return ""
 
-            def relaunch(issue: Issue) -> str:
-                nonlocal active_impl_count, live_active_leads
-                ticket_id = f"{repo_slug}#{issue.number}"
-                if active_impl_count >= MAX_CONCURRENT_LEADS:
-                    return f"동시 구현 상한({MAX_CONCURRENT_LEADS}) 도달"
-                lead = lead_for_labels(repo_cfg.lead, issue.labels)
-                if ORCA_LABEL in issue.labels or ticket_id in orca_sessions:
-                    _launch_orca_session(
-                        orca, repo_path=repo_path, lead=lead, repo_slug=repo_slug,
-                        issue=issue, issues_root=issues_root, resume=True,
-                    )
-                else:
-                    finished = finished_poteto_details.get(ticket_id)
-                    if finished is not None and (finished.id or finished.name):
-                        hc.rm(finished.id or finished.name)
-                    _launch_poteto_session(
-                        repo_path=repo_path, lead=lead, repo_slug=repo_slug, issue=issue,
-                        space=_resolve_lead_space(hc, repo_cfg, repo_path, issue, space_id, err), hc=hc, err=err,
-                        issues_root=issues_root, tab_rename_sleep_fn=tab_rename_sleep_fn, resume=True,
-                    )
-                live_tickets.add(ticket_id)
-                active_impl_count += 1
-                live_active_leads += 1
-                return ""
+        desk = LandingDesk(
+            gh=gh, git=git, hc=hc, orca=orca, repo_path=repo_path, repo_cfg=repo_cfg, repo_slug=repo_slug,
+            issues_root=issues_root, send_to_lead=send_to_lead, relaunch=relaunch, dry_run=dry_run,
+        )
+        for number, landing in load_landings(repo_path.name, issues_root).items():
+            ticket_id = f"{repo_slug}#{number}"
+            on_orca = ticket_id in orca_sessions or bool(landing.orca_worktree)
+            if on_orca and repo_slug in orca_unreachable:
+                decisions.append(TickDecision(ticket_id, "skip", "Orca에 연결하지 못함", repo_path, number, LAND_LABEL))
+                continue
+            try:
+                step = desk.advance(number, landing)
+            except (ExternalCommandError, ConfigError) as exc:
+                err.write(f"경고: {ticket_id}의 머지 뒤 처리를 다음 tick에 다시 합니다: {exc}\n")
+                continue
+            if step is not None:
+                decisions.append(TickDecision(ticket_id, step.action, step.reason, repo_path, number, LAND_LABEL))
 
-            desk = LandingDesk(
-                gh=gh, git=git, hc=hc, orca=orca, repo_path=repo_path, repo_cfg=repo_cfg, repo_slug=repo_slug,
-                issues_root=issues_root, send_to_lead=send_to_lead, relaunch=relaunch, dry_run=dry_run,
-            )
-            for number, landing in load_landings(repo_path.name, issues_root).items():
-                ticket_id = f"{repo_slug}#{number}"
-                on_orca = ticket_id in orca_sessions or bool(landing.orca_worktree)
-                if on_orca and repo_slug in orca_unreachable:
-                    decisions.append(TickDecision(ticket_id, "skip", "Orca에 연결하지 못함", repo_path, number, LAND_LABEL))
-                    continue
-                try:
-                    step = desk.advance(number, landing)
-                except (ExternalCommandError, ConfigError) as exc:
-                    err.write(f"경고: {ticket_id}의 머지 뒤 처리를 다음 tick에 다시 합니다: {exc}\n")
-                    continue
-                if step is not None:
-                    decisions.append(TickDecision(ticket_id, step.action, step.reason, repo_path, number, LAND_LABEL))
-
-            for issue_num, has_impl_label in closed_targets:
-                ticket_id = f"{repo_slug}#{issue_num}"
-                orca_session = orca_sessions.get(ticket_id)
-                if orca_session is not None and repo_slug in orca_unreachable:
-                    decisions.append(TickDecision(ticket_id, "skip", "Orca에 연결하지 못함", repo_path, issue_num, "baton:impl"))
-                    continue
-                if ticket_id in live_tickets and _is_wrapping_up(gh, repo_slug, issue_num, err):
-                    decisions.append(
-                        TickDecision(ticket_id, "skip", "이슈 닫힘, 세션 마무리 대기", repo_path, issue_num, "baton:impl")
-                    )
-                    continue
-                if dry_run:
-                    decisions.append(
-                        TickDecision(
-                            ticket_id,
-                            "would_cleanup",
-                            "닫힌 이슈 세션·라벨 정리 예정",
-                            repo_path,
-                            issue_num,
-                            "baton:impl",
-                            space_id,
-                        )
-                    )
-                else:
-                    if orca_session is None:
-                        cleanup_ticket_terminals(hc, ticket_id, skip_terminal=None)
-                    else:
-                        try:
-                            kept_reason = orca.close(orca_session)
-                        except ExternalCommandError as exc:
-                            err.write(f"경고: {ticket_id}의 Orca 워크스페이스를 정리하지 못했습니다: {exc.stderr.strip()}\n")
-                            decisions.append(TickDecision(ticket_id, "skip", "Orca 정리 실패, 다음 tick에 다시 시도", repo_path, issue_num, "baton:impl"))
-                            continue
-                        if kept_reason:
-                            err.write(f"경고: {ticket_id}의 Orca 워크스페이스를 남겼습니다: {kept_reason}\n")
-                        forget_session(repo_path.name, issue_num, issues_root)
-                    if has_impl_label:
-                        gh.edit_issue_labels(repo_slug, issue_num, remove=["baton:impl"])
-                    _set_poteto_human_blocked(repo_path.name, issue_num, False, issues_root=issues_root)
-                    _flag_missing_human_notes(gh, repo_slug, issue_num, err)
-                    live_tickets.discard(ticket_id)
-                    live_lead_details.pop(ticket_id, None)
-                    decisions.append(
-                        TickDecision(
-                            ticket_id,
-                            "cleanup",
-                            "닫힌 이슈 세션·라벨 정리",
-                            repo_path,
-                            issue_num,
-                            "baton:impl",
-                            space_id,
-                        )
-                    )
-
-            for issue in issues:
-                stage = current_stage(issue.labels)
-                ticket_id = f"{repo_slug}#{issue.number}"
-                if stage not in POTETO_TICK_STAGES:
-                    continue
-                on_orca = ORCA_LABEL in issue.labels or ticket_id in orca_sessions
-                if on_orca and repo_slug in orca_unreachable:
-                    decisions.append(TickDecision(ticket_id, "skip", "Orca에 연결하지 못함", repo_path, issue.number, stage))
-                    continue
-
-                if stage == "baton:impl":
-                    if "baton:human" in issue.labels:
-                        if not dry_run:
-                            _set_poteto_human_blocked(
-                                repo_path.name,
-                                issue.number,
-                                True,
-                                issues_root=issues_root,
-                            )
-                        decisions.append(
-                            TickDecision(ticket_id, "skip", "baton:human 대기 중", repo_path, issue.number, stage)
-                        )
-                        continue
-
-                    poteto_state = _load_poteto_state(
-                        repo_path.name,
-                        issue.number,
-                        issues_root=issues_root,
-                    )
-                    latest_unlabeled_at = _safe_latest_human_unlabeled_at(
-                        gh,
-                        repo_slug,
-                        issue.number,
+        for issue_num, has_impl_label in closed_targets:
+            ticket_id = f"{repo_slug}#{issue_num}"
+            orca_session = orca_sessions.get(ticket_id)
+            if orca_session is not None and repo_slug in orca_unreachable:
+                decisions.append(TickDecision(ticket_id, "skip", "Orca에 연결하지 못함", repo_path, issue_num, "baton:impl"))
+                continue
+            if ticket_id in live_tickets and _is_wrapping_up(gh, repo_slug, issue_num, err):
+                decisions.append(
+                    TickDecision(ticket_id, "skip", "이슈 닫힘, 세션 마무리 대기", repo_path, issue_num, "baton:impl")
+                )
+                continue
+            if dry_run:
+                decisions.append(
+                    TickDecision(
                         ticket_id,
-                        err,
+                        "would_cleanup",
+                        "닫힌 이슈 세션·라벨 정리 예정",
+                        repo_path,
+                        issue_num,
+                        "baton:impl",
+                        space_id,
                     )
-                    if _should_resume_poteto_human_cleared(poteto_state, latest_unlabeled_at):
-                        if ticket_id in live_tickets:
-                            if dry_run:
-                                decisions.append(
-                                    TickDecision(
-                                        ticket_id,
-                                        "would_resume",
-                                        "baton:human 해제 — 세션에 재개 메시지 전송 예정",
-                                        repo_path,
-                                        issue.number,
-                                        stage,
-                                        space_id,
-                                    )
-                                )
-                            else:
-                                term_info = live_lead_details[ticket_id]
-                                target = term_info.id or term_info.name
-                                if ticket_id in orca_sessions:
-                                    try:
-                                        orca.send(target, POTETO_HUMAN_ANSWERED_MESSAGE)
-                                    except ExternalCommandError as exc:
-                                        decisions.append(TickDecision(ticket_id, "skip", f"Orca 세션에 답을 전하지 못함: {exc.stderr.strip()}", repo_path, issue.number, stage))
-                                        continue
-                                else:
-                                    hc.send(target, POTETO_HUMAN_ANSWERED_MESSAGE)
-                                _record_poteto_human_resumed(
-                                    repo_path.name,
-                                    issue.number,
-                                    latest_unlabeled_at,
-                                    issues_root=issues_root,
-                                )
-                                if "baton:needs-you" in issue.labels:
-                                    gh.edit_issue_labels(repo_slug, issue.number, remove=["baton:needs-you"])
-                                decisions.append(
-                                    TickDecision(
-                                        ticket_id,
-                                        "resume",
-                                        "baton:human 해제 — 세션에 재개 메시지 전송",
-                                        repo_path,
-                                        issue.number,
-                                        stage,
-                                        space_id,
-                                    )
-                                )
-                            continue
+                )
+            else:
+                if orca_session is None:
+                    _remove_ticket_terminals(hc, ticket_id)
+                else:
+                    try:
+                        kept_reason = orca.close(orca_session)
+                    except ExternalCommandError as exc:
+                        err.write(f"경고: {ticket_id}의 Orca 워크스페이스를 정리하지 못했습니다: {exc.stderr.strip()}\n")
+                        decisions.append(TickDecision(ticket_id, "skip", "Orca 정리 실패, 다음 tick에 다시 시도", repo_path, issue_num, "baton:impl"))
+                        continue
+                    if kept_reason:
+                        err.write(f"경고: {ticket_id}의 Orca 워크스페이스를 남겼습니다: {kept_reason}\n")
+                    forget_session(repo_path.name, issue_num, issues_root)
+                if has_impl_label:
+                    gh.edit_issue_labels(repo_slug, issue_num, remove=["baton:impl"])
+                _set_poteto_human_blocked(repo_path.name, issue_num, False, issues_root=issues_root)
+                _flag_missing_human_notes(gh, repo_slug, issue_num, err)
+                live_tickets.discard(ticket_id)
+                live_lead_details.pop(ticket_id, None)
+                decisions.append(
+                    TickDecision(
+                        ticket_id,
+                        "cleanup",
+                        "닫힌 이슈 세션·라벨 정리",
+                        repo_path,
+                        issue_num,
+                        "baton:impl",
+                        space_id,
+                    )
+                )
 
-                        if active_impl_count >= MAX_CONCURRENT_LEADS:
-                            decisions.append(
-                                TickDecision(
-                                    ticket_id,
-                                    "skip",
-                                    f"동시 구현 상한({MAX_CONCURRENT_LEADS}) 도달",
-                                    repo_path,
-                                    issue.number,
-                                    stage,
-                                )
-                            )
-                            continue
+        for issue in issues:
+            stage = current_stage(issue.labels)
+            ticket_id = f"{repo_slug}#{issue.number}"
+            if stage not in STAGE_LABELS:
+                continue
+            on_orca = ORCA_LABEL in issue.labels or ticket_id in orca_sessions
+            if on_orca and repo_slug in orca_unreachable:
+                decisions.append(TickDecision(ticket_id, "skip", "Orca에 연결하지 못함", repo_path, issue.number, stage))
+                continue
 
-                        try:
-                            lead = lead_for_labels(repo_cfg.lead, issue.labels)
-                        except ConfigError as exc:
-                            decisions.append(
-                                TickDecision(ticket_id, "skip", str(exc), repo_path, issue.number, stage)
-                            )
-                            continue
+            if stage == "baton:impl":
+                if "baton:human" in issue.labels:
+                    if not dry_run:
+                        _set_poteto_human_blocked(
+                            repo_path.name,
+                            issue.number,
+                            True,
+                            issues_root=issues_root,
+                        )
+                    decisions.append(
+                        TickDecision(ticket_id, "skip", "baton:human 대기 중", repo_path, issue.number, stage)
+                    )
+                    continue
 
+                poteto_state = _load_poteto_state(
+                    repo_path.name,
+                    issue.number,
+                    issues_root=issues_root,
+                )
+                latest_unlabeled_at = _safe_latest_human_unlabeled_at(
+                    gh,
+                    repo_slug,
+                    issue.number,
+                    ticket_id,
+                    err,
+                )
+                if _should_resume_poteto_human_cleared(poteto_state, latest_unlabeled_at):
+                    if ticket_id in live_tickets:
                         if dry_run:
                             decisions.append(
                                 TickDecision(
                                     ticket_id,
-                                    "would_launch",
-                                    "baton:human 해제 — 세션 재시작 예정",
+                                    "would_resume",
+                                    "baton:human 해제 — 세션에 재개 메시지 전송 예정",
                                     repo_path,
                                     issue.number,
                                     stage,
@@ -910,40 +794,16 @@ def _run_tick_locked(
                                 )
                             )
                         else:
-                            old_term = finished_poteto_details.get(ticket_id)
-                            if old_term is not None:
-                                old_target = old_term.id or old_term.name
-                                if old_target:
-                                    hc.rm(old_target)
-                            lead_space = None
-                            if on_orca:
+                            term_info = live_lead_details[ticket_id]
+                            target = term_info.id or term_info.name
+                            if ticket_id in orca_sessions:
                                 try:
-                                    _launch_orca_session(
-                                        orca,
-                                        repo_path=repo_path,
-                                        lead=lead,
-                                        repo_slug=repo_slug,
-                                        issue=issue,
-                                        issues_root=issues_root,
-                                        resume=True,
-                                    )
+                                    orca.send(target, POTETO_HUMAN_ANSWERED_MESSAGE)
                                 except ExternalCommandError as exc:
-                                    decisions.append(TickDecision(ticket_id, "skip", f"Orca 실행 실패: {exc.stderr.strip()}", repo_path, issue.number, stage))
+                                    decisions.append(TickDecision(ticket_id, "skip", f"Orca 세션에 답을 전하지 못함: {exc.stderr.strip()}", repo_path, issue.number, stage))
                                     continue
                             else:
-                                lead_space = _resolve_lead_space(hc, repo_cfg, repo_path, issue, space_id, err)
-                                _launch_poteto_session(
-                                    repo_path=repo_path,
-                                    lead=lead,
-                                    repo_slug=repo_slug,
-                                    issue=issue,
-                                    space=lead_space,
-                                    hc=hc,
-                                    err=err,
-                                    issues_root=issues_root,
-                                    tab_rename_sleep_fn=tab_rename_sleep_fn,
-                                    resume=True,
-                                )
+                                hc.send(target, POTETO_HUMAN_ANSWERED_MESSAGE)
                             _record_poteto_human_resumed(
                                 repo_path.name,
                                 issue.number,
@@ -955,185 +815,110 @@ def _run_tick_locked(
                             decisions.append(
                                 TickDecision(
                                     ticket_id,
-                                    "launch",
-                                    "baton:human 해제 — 세션 재시작",
+                                    "resume",
+                                    "baton:human 해제 — 세션에 재개 메시지 전송",
                                     repo_path,
                                     issue.number,
                                     stage,
-                                    lead_space.id if lead_space else None,
+                                    space_id,
                                 )
                             )
-
-                        live_tickets.add(ticket_id)
-                        active_impl_count += 1
-                        live_active_leads += 1
                         continue
 
-                    reason = "poteto 세션 진행 중" if ticket_id in live_tickets else "poteto 세션 없음"
-                    decisions.append(TickDecision(ticket_id, "skip", reason, repo_path, issue.number, stage))
-                    continue
-
-                if "baton:human" in issue.labels:
-                    decisions.append(
-                        TickDecision(ticket_id, "skip", "baton:human 대기 중", repo_path, issue.number, stage)
-                    )
-                    continue
-
-                if ticket_id in live_tickets:
-                    decisions.append(
-                        TickDecision(ticket_id, "skip", "리드가 이미 살아 있음", repo_path, issue.number, stage)
-                    )
-                    continue
-
-                if issue.author != repo_owner:
-                    decisions.append(
-                        TickDecision(
-                            ticket_id,
-                            "skip",
-                            f"작성자({issue.author})가 저장소 주인({repo_owner})이 아님",
-                            repo_path,
-                            issue.number,
-                            stage,
+                    if active_impl_count >= MAX_CONCURRENT_LEADS:
+                        decisions.append(
+                            TickDecision(
+                                ticket_id,
+                                "skip",
+                                f"동시 구현 상한({MAX_CONCURRENT_LEADS}) 도달",
+                                repo_path,
+                                issue.number,
+                                stage,
+                            )
                         )
-                    )
-                    continue
+                        continue
 
-                lint = lint_issue(issue.body, allowed_risks=repo_cfg.issue_risks)
-                if not lint.ok:
-                    decisions.append(
-                        TickDecision(
-                            ticket_id,
-                            "skip",
-                            f"형식 검사 실패: {'; '.join(lint.errors)}",
-                            repo_path,
-                            issue.number,
-                            stage,
+                    try:
+                        lead = lead_for_labels(repo_cfg.lead, issue.labels)
+                    except ConfigError as exc:
+                        decisions.append(
+                            TickDecision(ticket_id, "skip", str(exc), repo_path, issue.number, stage)
                         )
-                    )
-                    continue
+                        continue
 
-                predecessor_wait = predecessor_wait_reason(gh, repo_slug, issue.number, lint.issue.predecessors if lint.issue else ())
-                if predecessor_wait:
-                    decisions.append(TickDecision(ticket_id, "skip", predecessor_wait, repo_path, issue.number, stage))
-                    continue
-
-                if active_impl_count >= MAX_CONCURRENT_LEADS:
-                    decisions.append(
-                        TickDecision(
-                            ticket_id,
-                            "skip",
-                            f"동시 구현 상한({MAX_CONCURRENT_LEADS}) 도달",
-                            repo_path,
-                            issue.number,
-                            stage,
+                    if dry_run:
+                        decisions.append(
+                            TickDecision(
+                                ticket_id,
+                                "would_launch",
+                                "baton:human 해제 — 세션 재시작 예정",
+                                repo_path,
+                                issue.number,
+                                stage,
+                                space_id,
+                            )
                         )
-                    )
-                    continue
-
-                try:
-                    lead = lead_for_labels(repo_cfg.lead, issue.labels)
-                except ConfigError as exc:
-                    decisions.append(
-                        TickDecision(ticket_id, "skip", str(exc), repo_path, issue.number, stage)
-                    )
-                    continue
-
-                if dry_run:
-                    decisions.append(
-                        TickDecision(
-                            ticket_id,
-                            "would_launch",
-                            "baton:ready 접수 (poteto)",
-                            repo_path,
-                            issue.number,
-                            stage,
-                            space_id,
-                        )
-                    )
-                else:
-                    lead_space = None
-                    launched: OrcaSession | None = None
-                    term_target = ""
-                    if on_orca:
-                        try:
-                            launched = _launch_orca_session(
-                                orca,
+                    else:
+                        old_term = finished_lead_details.get(ticket_id)
+                        if old_term is not None:
+                            old_target = old_term.id or old_term.name
+                            if old_target:
+                                hc.rm(old_target)
+                        lead_space = None
+                        if on_orca:
+                            try:
+                                _launch_orca_session(
+                                    orca,
+                                    repo_path=repo_path,
+                                    lead=lead,
+                                    repo_slug=repo_slug,
+                                    issue=issue,
+                                    issues_root=issues_root,
+                                    resume=True,
+                                )
+                            except ExternalCommandError as exc:
+                                decisions.append(TickDecision(ticket_id, "skip", f"Orca 실행 실패: {exc.stderr.strip()}", repo_path, issue.number, stage))
+                                continue
+                        else:
+                            lead_space = _resolve_lead_space(hc, repo_cfg, repo_path, issue, space_id, err)
+                            _launch_poteto_session(
                                 repo_path=repo_path,
                                 lead=lead,
                                 repo_slug=repo_slug,
                                 issue=issue,
+                                space=lead_space,
+                                hc=hc,
+                                err=err,
                                 issues_root=issues_root,
+                                tab_rename_sleep_fn=tab_rename_sleep_fn,
+                                resume=True,
                             )
-                        except ExternalCommandError as exc:
-                            decisions.append(TickDecision(ticket_id, "skip", f"Orca 실행 실패: {exc.stderr.strip()}", repo_path, issue.number, stage))
-                            continue
-                    else:
-                        lead_space = _resolve_lead_space(hc, repo_cfg, repo_path, issue, space_id, err)
-                        term_target = _launch_poteto_session(
-                            repo_path=repo_path,
-                            lead=lead,
-                            repo_slug=repo_slug,
-                            issue=issue,
-                            space=lead_space,
-                            hc=hc,
-                            err=err,
-                            issues_root=issues_root,
-                            tab_rename_sleep_fn=tab_rename_sleep_fn,
-                        )
-                    try:
-                        gh.edit_issue_labels(repo_slug, issue.number, add=["baton:impl"], remove=["baton:ready"])
-                    except Exception:
-                        if launched is not None:
-                            try:
-                                orca.close(launched)
-                                forget_session(repo_path.name, issue.number, issues_root)
-                            except ExternalCommandError as cleanup_exc:
-                                err.write(f"경고: {ticket_id} Orca 세션 정리 실패: {cleanup_exc}\n")
-                            raise
-                        try:
-                            hc.kill(term_target)
-                        except Exception as cleanup_exc:
-                            err.write(f"경고: {ticket_id} 세션 터미널({term_target}) 종료 실패: {cleanup_exc}\n")
-                        try:
-                            hc.rm(term_target)
-                        except Exception as cleanup_exc:
-                            err.write(f"경고: {ticket_id} 세션 터미널({term_target}) 삭제 실패: {cleanup_exc}\n")
-                        raise
-                    latest_unlabeled_at = _safe_latest_human_unlabeled_at(
-                        gh,
-                        repo_slug,
-                        issue.number,
-                        ticket_id,
-                        err,
-                    )
-                    _record_poteto_human_resumed(
-                        repo_path.name,
-                        issue.number,
-                        latest_unlabeled_at,
-                        issues_root=issues_root,
-                    )
-                    decisions.append(
-                        TickDecision(
-                            ticket_id,
-                            "launch",
-                            "baton:ready 접수 (poteto)",
-                            repo_path,
+                        _record_poteto_human_resumed(
+                            repo_path.name,
                             issue.number,
-                            stage,
-                            lead_space.id if lead_space else None,
+                            latest_unlabeled_at,
+                            issues_root=issues_root,
                         )
-                    )
+                        if "baton:needs-you" in issue.labels:
+                            gh.edit_issue_labels(repo_slug, issue.number, remove=["baton:needs-you"])
+                        decisions.append(
+                            TickDecision(
+                                ticket_id,
+                                "launch",
+                                "baton:human 해제 — 세션 재시작",
+                                repo_path,
+                                issue.number,
+                                stage,
+                                lead_space.id if lead_space else None,
+                            )
+                        )
 
-                live_tickets.add(ticket_id)
-                active_impl_count += 1
-                live_active_leads += 1
-            continue
+                    live_tickets.add(ticket_id)
+                    active_impl_count += 1
+                    continue
 
-        for issue in issues:
-            stage = current_stage(issue.labels)
-            ticket_id = f"{repo_slug}#{issue.number}"
-
-            if stage not in TICK_STAGES:
+                reason = "poteto 세션 진행 중" if ticket_id in live_tickets else "poteto 세션 없음"
+                decisions.append(TickDecision(ticket_id, "skip", reason, repo_path, issue.number, stage))
                 continue
 
             if "baton:human" in issue.labels:
@@ -1148,103 +933,147 @@ def _run_tick_locked(
                 )
                 continue
 
-            if stage == "baton:ready":
-                if issue.author != repo_owner:
-                    decisions.append(
-                        TickDecision(
-                            ticket_id,
-                            "skip",
-                            f"작성자({issue.author})가 저장소 주인({repo_owner})이 아님",
-                            repo_path,
-                            issue.number,
-                            stage,
-                        )
+            if issue.author != repo_owner:
+                decisions.append(
+                    TickDecision(
+                        ticket_id,
+                        "skip",
+                        f"작성자({issue.author})가 저장소 주인({repo_owner})이 아님",
+                        repo_path,
+                        issue.number,
+                        stage,
                     )
-                    continue
-
-                lint = lint_issue(issue.body, allowed_risks=repo_cfg.issue_risks)
-                if not lint.ok:
-                    decisions.append(
-                        TickDecision(
-                            ticket_id,
-                            "skip",
-                            f"형식 검사 실패: {'; '.join(lint.errors)}",
-                            repo_path,
-                            issue.number,
-                            stage,
-                        )
-                    )
-                    continue
-
-                predecessor_wait = predecessor_wait_reason(gh, repo_slug, issue.number, lint.issue.predecessors if lint.issue else ())
-                if predecessor_wait:
-                    decisions.append(TickDecision(ticket_id, "skip", predecessor_wait, repo_path, issue.number, stage))
-                    continue
-
-                if active_impl_count >= MAX_CONCURRENT_LEADS:
-                    decisions.append(
-                        TickDecision(
-                            ticket_id,
-                            "skip",
-                            f"동시 구현 상한({MAX_CONCURRENT_LEADS}) 도달",
-                            repo_path,
-                            issue.number,
-                            stage,
-                        )
-                    )
-                    continue
-            elif stage in ACTIVE_STAGES:
-                if live_active_leads >= MAX_CONCURRENT_LEADS:
-                    decisions.append(
-                        TickDecision(
-                            ticket_id,
-                            "skip",
-                            f"동시 구현 상한({MAX_CONCURRENT_LEADS}) 도달",
-                            repo_path,
-                            issue.number,
-                            stage,
-                        )
-                    )
-                    continue
-
-            if ORCA_LABEL in issue.labels:
-                decisions.append(TickDecision(ticket_id, "skip", "script 리드는 Orca에서 돌리지 않음", repo_path, issue.number, stage))
+                )
                 continue
 
-            reason = "baton:ready 접수" if stage == "baton:ready" else f"{stage} 리드 복구"
-            term_name = sanitize_terminal_name(repo_path.name, f"-{issue.number}")
-            labels = {"harness.ticket": ticket_id, "harness.role": "lead"}
+            lint = lint_issue(issue.body, allowed_risks=repo_cfg.issue_risks)
+            if not lint.ok:
+                decisions.append(
+                    TickDecision(
+                        ticket_id,
+                        "skip",
+                        f"형식 검사 실패: {'; '.join(lint.errors)}",
+                        repo_path,
+                        issue.number,
+                        stage,
+                    )
+                )
+                continue
+
+            predecessor_wait = predecessor_wait_reason(gh, repo_slug, issue.number, lint.issue.predecessors if lint.issue else ())
+            if predecessor_wait:
+                decisions.append(TickDecision(ticket_id, "skip", predecessor_wait, repo_path, issue.number, stage))
+                continue
+
+            if active_impl_count >= MAX_CONCURRENT_LEADS:
+                decisions.append(
+                    TickDecision(
+                        ticket_id,
+                        "skip",
+                        f"동시 구현 상한({MAX_CONCURRENT_LEADS}) 도달",
+                        repo_path,
+                        issue.number,
+                        stage,
+                    )
+                )
+                continue
+
+            try:
+                lead = lead_for_labels(repo_cfg.lead, issue.labels)
+            except ConfigError as exc:
+                decisions.append(
+                    TickDecision(ticket_id, "skip", str(exc), repo_path, issue.number, stage)
+                )
+                continue
 
             if dry_run:
                 decisions.append(
-                    TickDecision(ticket_id, "would_launch", reason, repo_path, issue.number, stage, space_id)
+                    TickDecision(
+                        ticket_id,
+                        "would_launch",
+                        "baton:ready 접수 (poteto)",
+                        repo_path,
+                        issue.number,
+                        stage,
+                        space_id,
+                    )
                 )
             else:
-                lead_space = _resolve_lead_space(hc, repo_cfg, repo_path, issue, space_id, err)
-                _start_lead_terminal(
-                    hc,
-                    [baton_bin, "lead", ticket_id],
-                    name=term_name,
-                    cwd=repo_path,
-                    labels=labels,
-                    issue=issue,
-                    space=lead_space,
-                    ticket_id=ticket_id,
-                    err=err,
-                    sleep_fn=tab_rename_sleep_fn,
+                lead_space = None
+                launched: OrcaSession | None = None
+                term_target = ""
+                if on_orca:
+                    try:
+                        launched = _launch_orca_session(
+                            orca,
+                            repo_path=repo_path,
+                            lead=lead,
+                            repo_slug=repo_slug,
+                            issue=issue,
+                            issues_root=issues_root,
+                        )
+                    except ExternalCommandError as exc:
+                        decisions.append(TickDecision(ticket_id, "skip", f"Orca 실행 실패: {exc.stderr.strip()}", repo_path, issue.number, stage))
+                        continue
+                else:
+                    lead_space = _resolve_lead_space(hc, repo_cfg, repo_path, issue, space_id, err)
+                    term_target = _launch_poteto_session(
+                        repo_path=repo_path,
+                        lead=lead,
+                        repo_slug=repo_slug,
+                        issue=issue,
+                        space=lead_space,
+                        hc=hc,
+                        err=err,
+                        issues_root=issues_root,
+                        tab_rename_sleep_fn=tab_rename_sleep_fn,
+                    )
+                try:
+                    gh.edit_issue_labels(repo_slug, issue.number, add=["baton:impl"], remove=["baton:ready"])
+                except Exception:
+                    if launched is not None:
+                        try:
+                            orca.close(launched)
+                            forget_session(repo_path.name, issue.number, issues_root)
+                        except ExternalCommandError as cleanup_exc:
+                            err.write(f"경고: {ticket_id} Orca 세션 정리 실패: {cleanup_exc}\n")
+                        raise
+                    try:
+                        hc.kill(term_target)
+                    except Exception as cleanup_exc:
+                        err.write(f"경고: {ticket_id} 세션 터미널({term_target}) 종료 실패: {cleanup_exc}\n")
+                    try:
+                        hc.rm(term_target)
+                    except Exception as cleanup_exc:
+                        err.write(f"경고: {ticket_id} 세션 터미널({term_target}) 삭제 실패: {cleanup_exc}\n")
+                    raise
+                latest_unlabeled_at = _safe_latest_human_unlabeled_at(
+                    gh,
+                    repo_slug,
+                    issue.number,
+                    ticket_id,
+                    err,
+                )
+                _record_poteto_human_resumed(
+                    repo_path.name,
+                    issue.number,
+                    latest_unlabeled_at,
+                    issues_root=issues_root,
                 )
                 decisions.append(
                     TickDecision(
-                        ticket_id, "launch", reason, repo_path, issue.number, stage, lead_space.id if lead_space else None
+                        ticket_id,
+                        "launch",
+                        "baton:ready 접수 (poteto)",
+                        repo_path,
+                        issue.number,
+                        stage,
+                        lead_space.id if lead_space else None,
                     )
                 )
 
             live_tickets.add(ticket_id)
-            if stage == "baton:ready":
-                active_impl_count += 1
-                live_active_leads += 1
-            elif stage in ACTIVE_STAGES:
-                live_active_leads += 1
+            active_impl_count += 1
 
     for d in decisions:
         prefix = "[dry-run] " if dry_run else ""
@@ -1252,16 +1081,10 @@ def _run_tick_locked(
     return decisions
 
 
-def _find_runtime(project_name: str, issue_number: int, issues_root: Path | None = None) -> dict[str, object] | None:
-    return _load_json(issue_dir_path(project_name, issue_number, issues_root=issues_root) / "runtime.json")
-
-
-def _format_elapsed(issue: Issue, runtime: dict[str, object] | None, now_ts: float) -> str:
+def _format_elapsed(issue: Issue, now_ts: float) -> str:
     start_ts: float | None = None
-    if runtime and isinstance(runtime.get("stage_started_at"), (int, float)):
-        start_ts = float(runtime["stage_started_at"])
-    elif issue.updated_at or issue.created_at:
-        raw = issue.updated_at or issue.created_at
+    raw = issue.updated_at or issue.created_at
+    if raw:
         try:
             dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
             start_ts = dt.timestamp()
@@ -1298,11 +1121,10 @@ def collect_status(
         out.write("등록된 저장소가 없습니다.\n")
         return []
 
-    lead_details: dict[str, TerminalInfo] = {}
     try:
-        lead_details = _collect_live_lead_details(hc, cleanup_finished=False)
+        lead_details, _ = _collect_leads(hc)
     except Exception:
-        pass
+        lead_details = {}
 
     rows: list[dict[str, str]] = []
     followups: list[tuple[str, str]] = []
@@ -1331,34 +1153,15 @@ def collect_status(
             if stage is None and "baton:human" not in issue.labels:
                 continue
             ticket_id = f"{repo_slug}#{issue.number}"
-            runtime = _find_runtime(entry.path.name, issue.number, issues_root=issues_root)
             term_info = lead_details.get(ticket_id)
             raw_lead_status = (term_info.status or term_info.state) if term_info is not None else "-"
-            is_poteto = (
-                (term_info is not None and term_info.labels.get("harness.mode") == "poteto")
-                or (repo_cfg is not None and repo_cfg.lead.mode in SESSION_LEAD_MODES)
-            )
-            waiting_checks = (
-                not is_poteto
-                and stage == "baton:verify"
-                and "baton:human" not in issue.labels
-                and raw_lead_status != "-"
-                and runtime is not None
-                and bool(runtime.get("waiting_checks"))
-            )
-            if is_poteto:
-                if repo_cfg is not None:
-                    try:
-                        lead = lead_for_labels(repo_cfg.lead, issue.labels)
-                        lead_status = f"{lead.mode} ({lead.agent}/{lead.model}: {raw_lead_status})"
-                    except ConfigError as exc:
-                        lead_status = f"poteto ({exc}: {raw_lead_status})"
-                else:
-                    lead_status = f"poteto ({raw_lead_status})"
-            elif waiting_checks:
-                lead_status = f"{raw_lead_status} checks"
-            else:
-                lead_status = raw_lead_status
+            lead_status = raw_lead_status
+            if repo_cfg is not None:
+                try:
+                    lead = lead_for_labels(repo_cfg.lead, issue.labels)
+                    lead_status = f"{lead.mode} ({lead.agent}/{lead.model}: {raw_lead_status})"
+                except ConfigError as exc:
+                    lead_status = f"{exc} ({raw_lead_status})"
             if ORCA_LABEL in issue.labels or issue.number in orca_sessions:
                 lead_status = f"{lead_status} · Orca"
             if stage == "baton:ready":
@@ -1371,7 +1174,6 @@ def collect_status(
                 if (
                     "baton:needs-you" in issue.labels
                     or "baton:human" in issue.labels
-                    or stage == "baton:ship-wait"
                     or raw_lead_status == "blocked"
                 )
                 else "아니오"
@@ -1380,7 +1182,7 @@ def collect_status(
                 {
                     "ticket": ticket_id,
                     "stage": stage or "-",
-                    "elapsed": _format_elapsed(issue, runtime, now_val),
+                    "elapsed": _format_elapsed(issue, now_val),
                     "human_turn": human_turn,
                     "lead": lead_status,
                 }

@@ -16,8 +16,7 @@ from baton.landing import RETURNED, load_landing
 from baton.notes import HUMAN_NOTES_MARKER
 from baton.orca import OrcaClient
 from baton.tick import run_tick
-from tests.base import IsolatedTickTestCase
-from tests.test_harness import FakeResult
+from tests.base import FakeResult, IsolatedTickTestCase
 from tests.test_notes import DEPLOY_NOTES, QUIET_NOTES
 from tests.test_orca import FakeOrca
 from tests.test_poteto import _make_issue
@@ -335,6 +334,16 @@ class LandingTest(IsolatedTickTestCase):
         self.checks = [{"name": "ci-ok", "status": "COMPLETED", "conclusion": "SUCCESS"}]
         self.assertEqual(self.tick(), ["merge"])
         self.assertEqual(self.tick(), ["settle"])
+
+    def test_a_rerun_check_counts_by_its_latest_result(self) -> None:
+        self.set_config('method = "direct"')
+        self.land()
+        self.checks = [
+            {"name": "ci-ok", "status": "COMPLETED", "conclusion": "SUCCESS", "completedAt": "2026-12-14T02:00:00Z"},
+            {"name": "ci-ok", "status": "COMPLETED", "conclusion": "FAILURE", "completedAt": "2026-12-14T01:00:00Z"},
+        ]
+        self.tick()
+        self.assertEqual(self.pr["state"], "MERGED")
 
     def test_direct_repositories_return_failed_checks(self) -> None:
         self.set_config('method = "direct"')
