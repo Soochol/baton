@@ -322,7 +322,7 @@ class DirectTest(unittest.TestCase):
         self._real_repo()
         fake = FakeGitHub()
         with mock.patch.object(cli, "move_to_ticket_space", self._move):
-            code, out, err = run_cli(fake, ["direct", "start", "--repo", str(self.repo), "--file", str(self.draft)])
+            code, out, err = run_cli(fake, ["direct", "start", "--repo", str(self.repo), "--file", str(self.draft), "--runner", "herdr"])
         self.assertEqual(code, 0, err)
         folder = self.repo.parent / "repo-wt" / "ticket-50"
         branch = subprocess.run(["git", "-C", str(folder), "branch", "--show-current"], check=True, capture_output=True, text=True).stdout.strip()
@@ -340,8 +340,11 @@ class DirectTest(unittest.TestCase):
     def test_cli_start_can_open_a_new_orca_workspace(self) -> None:
         self._real_repo()
         fake = FakeGitHub()
-        with mock.patch.object(cli.OrcaClient, "create_workspace", return_value="/ws/ticket-50") as create:
-            code, out, err = run_cli(fake, ["direct", "start", "--repo", str(self.repo), "--file", str(self.draft), "--new-workspace"])
+        with (
+            mock.patch.object(cli.OrcaClient, "create_workspace", return_value="/ws/ticket-50") as create,
+            mock.patch.object(cli.OrcaClient, "current_workspace", return_value={"path": str(self.repo), "isMainWorktree": True}),
+        ):
+            code, out, err = run_cli(fake, ["direct", "start", "--repo", str(self.repo), "--file", str(self.draft), "--runner", "orca"])
         self.assertEqual(code, 0, err)
         create.assert_called_once_with(self.repo.resolve(), 50, "합계 줄 누락", "ticket/50")
         self.assertIn("/ws/ticket-50에서 일한다", out)

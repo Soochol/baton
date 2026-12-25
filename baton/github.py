@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
 from urllib.parse import quote
 
-from baton.config import MATT_MODE, ORCA_LABEL, PLAIN_MODE, lead_label
+from baton.config import MATT_MODE, ORCA_LABEL, PLAIN_MODE, POTETO_MODE, lead_label
 
 
 class CommandResult(Protocol):
@@ -57,6 +57,7 @@ BATON_LABELS: list[tuple[str, str, str]] = [
 LEAD_LABELS: list[tuple[str, str, str]] = [
     (lead_label("claude"), "D4C5F9", "baton: poteto 리드를 claude로"),
     (lead_label("agy"), "BFD4F2", "baton: poteto 리드를 agy로"),
+    (lead_label(POTETO_MODE), "FEF2C0", "baton: poteto-mode 세션으로"),
     (lead_label(MATT_MODE), "C2E0C6", "baton: Matt Pocock 스킬 세션으로"),
     (lead_label(PLAIN_MODE), "EDEDED", "baton: 방법론 없는 세션으로"),
 ]
@@ -878,6 +879,9 @@ class GitClient:
     def main_checkout(self, folder: Path) -> Path:
         common_dir = self._run(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=folder).strip()
         return Path(common_dir).parent
+
+    def start_branch(self, folder: Path, branch: str, base: str = "origin/main") -> None:
+        self._run(["switch", "--no-track", "-c", branch, base], cwd=folder)
 
     def has_branch(self, repo_path: Path, branch: str) -> bool:
         return self._runner(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], repo_path).returncode == 0

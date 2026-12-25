@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Sequence
 
-from baton.config import FLOW_LABEL_MODES, ORCA_LABEL, ORCA_RUNNER, PLAIN_MODE, ConfigError, LeadConfig, lead_for_labels, lead_label, load_repo_config
+from baton.config import FLOW_LABEL_MODES, ORCA_LABEL, ORCA_RUNNER, PLAIN_MODE, POTETO_MODE, ConfigError, LeadConfig, lead_for_labels, lead_label, load_repo_config
 from baton.github import ExternalCommandError, GitHubClient, IssueRef
 
 VALID_KINDS = ("bug", "feature", "chore")
@@ -295,8 +295,10 @@ def create_issue_from_file(
     if not hold and not direct and result.issue.origin is not None:
         held_reason = risky_followup_reason(result.issue.risk) or chained_followup_reason(gh, repo_slug, result.issue.origin)
         hold = bool(held_reason)
-    if result.issue.origin is not None and not any(value in FLOW_LABEL_MODES for value in lead):
-        lead = (*lead, PLAIN_MODE)
+    if not any(value in FLOW_LABEL_MODES for value in lead):
+        lead = (*lead, *default_flow(result.issue))
+    if POTETO_MODE in lead:
+        gh.ensure_label(repo_slug, lead_label(POTETO_MODE))
     labels = ["baton:direct"] if direct else ["baton:followup" if hold else "baton:ready", *(lead_label(value) for value in lead)]
     try:
         lead_for_labels(LeadConfig(), labels)
@@ -307,6 +309,11 @@ def create_issue_from_file(
         labels.append(ORCA_LABEL)
     ref = gh.create_issue(repo_slug, effective_title, result.issue.body, labels=labels)
     return replace(ref, held_reason=held_reason), result
+
+
+def default_flow(issue: ParsedIssue) -> tuple[str, ...]:
+    safe_chore = issue.kind == "chore" and issue.risk == NO_RISK
+    return (PLAIN_MODE,) if issue.origin is not None or safe_chore else ()
 
 
 def _runs_on_orca(gh: GitHubClient, repo_slug: str, number: int) -> bool:
