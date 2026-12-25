@@ -23,6 +23,13 @@ class Place:
     branch: str = ""
 
 
+@dataclass(frozen=True)
+class Reuse:
+    folder: Path
+    branch: str
+    needs_new_branch: bool
+
+
 OpenFolder = Callable[[int, str, str], Place]
 
 
@@ -84,6 +91,38 @@ def new_workspace(orca: OrcaClient, git: GitClient, repo_path: Path, number: int
     except ExternalCommandError as exc:
         return Place(f"{place_rule('herdr')} (Orca 워크스페이스를 만들지 못했다: {exc.stderr.strip()})")
     return Place(place_rule("ready", folder=folder, branch=branch), branch)
+
+
+def reusable_workspace(orca: OrcaClient, git: GitClient, gh: GitHubClient, repo_slug: str, repo_path: Path) -> Reuse | None:
+    """Decide whether this Orca workspace can take a new ticket without touching anyone's unfinished work."""
+    try:
+        current = orca.current_workspace()
+        folder = Path(str(current.get("path") or ""))
+        if current.get("isMainWorktree") is not False or git.main_checkout(folder) != repo_path or git.is_dirty(folder):
+            return None
+        linked = current.get("linkedIssue")
+        if linked and gh.get_issue_progress(repo_slug, int(linked)).state.upper() != "CLOSED":
+            return None
+        git.fetch(folder, "origin")
+        branch = git.current_branch(folder)
+        if git.is_ancestor(folder, "HEAD", "origin/main"):
+            return Reuse(folder, branch, needs_new_branch=bool(linked) or not branch)
+        pr = gh.find_pr_for_branch(repo_slug, branch) if linked and branch else None
+        if pr is not None and pr.state == "MERGED" and pr.head_oid == git.head_sha(folder):
+            return Reuse(folder, branch, needs_new_branch=True)
+    except ExternalCommandError:
+        return None
+    return None
+
+
+def reuse_workspace(git: GitClient, reuse: Reuse, branch: str) -> Place:
+    if not reuse.needs_new_branch:
+        return Place(place_rule("orca"), reuse.branch)
+    try:
+        git.start_branch(reuse.folder, branch)
+    except ExternalCommandError as exc:
+        return Place(f"{place_rule('orca')} (새 브랜치 {branch}를 만들지 못했다: {exc.stderr.strip()})")
+    return Place(place_rule("orca"), branch)
 
 
 def finish_direct(gh: GitHubClient, repo_slug: str, number: int, *, pr: int, notes_text: str) -> DirectFinish:

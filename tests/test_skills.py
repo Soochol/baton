@@ -32,7 +32,7 @@ def _baton_invocations(text: str) -> Iterator[tuple[str, list[str]]]:
 class SkillTest(unittest.TestCase):
     def test_skill_names_match_their_folders(self) -> None:
         paths = sorted(SKILLS_DIR.glob("*/SKILL.md"))
-        self.assertEqual({p.parent.name for p in paths}, {"baton", "ticket", "setup-baton", "orca-baton", "orca-ticket"})
+        self.assertEqual({p.parent.name for p in paths}, {"baton", "ticket"})
         for path in paths:
             match = _NAME_RE.search(path.read_text(encoding="utf-8"))
             self.assertIsNotNone(match, path)
@@ -57,7 +57,7 @@ class SkillTest(unittest.TestCase):
                     if token.startswith("--"):
                         self.assertIn(token.split("=")[0], options, f"{path.parent.name}: `{span}`")
                 checked += 1
-        self.assertGreater(checked, 10)
+        self.assertGreater(checked, 8)
 
 
 if __name__ == "__main__":

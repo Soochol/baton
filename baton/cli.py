@@ -26,16 +26,17 @@ from baton.config import (
     resolve_models,
     write_lead_settings,
 )
-from baton.direct import Place, finish_direct, new_workspace, new_worktree, start_direct, worktrees_dir
+from baton.direct import Place, finish_direct, new_workspace, new_worktree, reusable_workspace, reuse_workspace, start_direct, worktrees_dir
 from baton.github import ExternalCommandError, GitClient, GitHubClient
 from baton.hc import HcClient
 from baton.init import run_init
-from baton.issue import render_issue_template, create_issue_from_file, lint_issue, resolve_repo_target
+from baton.issue import ParsedIssue, render_issue_template, create_issue_from_file, default_flow, lint_issue, resolve_repo_target
 from baton.landing import land_ticket
 from baton.lead import TicketLead, parse_ticket_ref
 from baton.notes import NotesEntry, clear_notes, collect_notes, notes_errors, post_notes, write_deploy_notes, write_notes
 from baton.orca import OrcaClient, link_direct_workspace
-from baton.rules import followup_guide, place_rule
+from baton.rules import followup_guide
+from baton.runner import RUNNER_NAMES, session_runner
 from baton.statusboard import redact_secrets
 from baton.tick import _acquire_tick_lock, collect_status, run_tick
 from baton.ticket_space import move_to_ticket_space
@@ -61,7 +62,23 @@ def _cmd_issue_lint(args: argparse.Namespace) -> int:
 
     assert result.issue is not None
     sys.stdout.write(f"통과: 종류={result.issue.kind}, 크기={result.issue.size}, 위험={result.issue.risk}\n")
+    sys.stdout.write(f"baton에 넘기면: {_launch_plan(result.issue, args.repo)}\n")
     return 0
+
+
+def _launch_plan(issue: ParsedIssue, repo_arg: str | None) -> str:
+    flow = next(iter(default_flow(issue)), "")
+    contract = Path(repo_arg).expanduser().resolve() if repo_arg else None
+    if not flow and contract is not None and (contract / "baton.toml").exists():
+        flow = load_effective_repo_config(contract).lead.mode
+    if issue.origin is not None:
+        place = "출처 이슈가 도는 곳"
+    else:
+        try:
+            place = RUNNER_NAMES[session_runner()]
+        except ConfigError as exc:
+            place = f"띄울 곳을 정해야 함({exc})"
+    return f"흐름 {flow or '저장소 기본'} · 띄울 곳 {place}"
 
 
 def _cmd_issue_template(args: argparse.Namespace) -> int:
@@ -76,13 +93,18 @@ def _cmd_issue_create(args: argparse.Namespace) -> int:
         return 1
 
     gh = GitHubClient()
-    ref, result = create_issue_from_file(gh, args.repo, path, title=args.title, lead=args.lead or (), hold=args.hold, after=args.after or (), origin=args.origin, runner=args.runner)
+    parsed = lint_issue(path.read_text(encoding="utf-8")).issue
+    origin = args.origin or (parsed.origin if parsed is not None else None)
+    runner = args.runner or (None if origin else session_runner())
+    ref, result = create_issue_from_file(gh, args.repo, path, title=args.title, lead=args.lead or (), hold=args.hold, after=args.after or (), origin=args.origin, runner=runner)
     if not result.ok:
         for err in result.errors:
             sys.stderr.write(f"오류: {err}\n")
         return 1
 
     sys.stdout.write(f"등록됨: #{ref.number} {ref.url}\n")
+    if runner:
+        sys.stdout.write(f"띄울 곳: {RUNNER_NAMES[runner]}\n")
     if args.hold:
         sys.stdout.write("baton:ready 대신 baton:followup을 붙였습니다. 사람이 baton:ready를 붙이면 baton이 받습니다.\n")
     elif ref.held_reason:
@@ -180,27 +202,32 @@ def _cmd_direct_start(args: argparse.Namespace) -> int:
         sys.stderr.write(f"오류: 저장소 경로가 없습니다: {repo_path}\n")
         return 1
 
+    gh = GitHubClient()
     git = GitClient()
+    orca = OrcaClient()
     main_path = git.main_checkout(repo_path)
-    in_this_workspace = args.runner == ORCA_RUNNER and not args.new_workspace
-    if not in_this_workspace and args.branch and git.has_branch(main_path, args.branch):
+    if args.branch and git.has_branch(main_path, args.branch):
         sys.stderr.write(f"오류: 이미 있는 브랜치입니다: {args.branch}. 다른 이름을 줍니다\n")
         return 1
     worktrees = worktrees_dir(main_path)
-    this_branch = git.current_branch(Path.cwd()) if in_this_workspace else ""
+    on_orca = (args.runner or session_runner()) == ORCA_RUNNER
+    reuse = reusable_workspace(orca, git, gh, resolve_repo_target(gh, str(main_path))[0], main_path) if on_orca else None
 
     def open_folder(number: int, title: str, branch: str) -> Place:
-        if in_this_workspace:
-            return Place(place_rule("orca"), this_branch)
-        if args.new_workspace:
-            return new_workspace(OrcaClient(), git, main_path, number, title, branch)
+        if reuse is not None:
+            return reuse_workspace(git, reuse, branch)
+        if on_orca:
+            return new_workspace(orca, git, main_path, number, title, branch)
         return new_worktree(git, worktrees, main_path, number, branch)
 
-    if args.new_workspace:
-        move = lambda _repo, _number, _title: "새 Orca 워크스페이스를 만들었습니다. 이 대화의 워크스페이스는 그대로입니다."
-    else:
-        move = link_direct_workspace if args.runner == ORCA_RUNNER else move_to_ticket_space
-    started = start_direct(GitHubClient(), main_path, path, branch=args.branch, move=move, open_folder=open_folder)
+    def move(repo: Path, number: int, title: str) -> str:
+        if reuse is not None:
+            return link_direct_workspace(repo, number, title)
+        if on_orca:
+            return "지금 워크스페이스에는 다른 일이 있어 새 Orca 워크스페이스에서 합니다."
+        return move_to_ticket_space(repo, number, title)
+
+    started = start_direct(gh, main_path, path, branch=args.branch, move=move, open_folder=open_folder)
     if not started.lint.ok:
         for err in started.lint.errors:
             sys.stderr.write(f"오류: {err}\n")
@@ -432,11 +459,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_create.add_argument("--repo", required=True, help="저장소 경로 또는 owner/name")
     p_create.add_argument("--file", required=True, help="이슈 초안 마크다운 파일")
     p_create.add_argument("--title", help="이슈 제목(파일 첫 줄 '# 제목' 대신 지정)")
-    p_create.add_argument("--lead", choices=LEAD_LABEL_CHOICES, action="append", help="세션 리드 라벨(lead:<값>)을 함께 붙인다. 에이전트(claude, agy) 하나와 흐름(matt, plain) 하나를 함께 줄 수 있다")
+    p_create.add_argument("--lead", choices=LEAD_LABEL_CHOICES, action="append", help="세션 리드 라벨(lead:<값>)을 함께 붙인다. 에이전트(claude, agy) 하나와 흐름(poteto, matt, plain) 하나를 함께 줄 수 있다. 흐름을 생략하면 위험 없는 chore와 후속 이슈는 plain, 나머지는 저장소 기본이다")
     p_create.add_argument("--hold", action="store_true", help="baton:ready 대신 baton:followup을 붙여 사람이 baton:ready를 붙일 때까지 baton이 받지 않게 한다")
     p_create.add_argument("--after", type=int, action="append", metavar="번호", help="먼저 머지돼야 하는 같은 저장소 이슈 번호. '## 선행' 절로 넣고, baton은 그 이슈가 머지되기 전에는 받지 않는다. 여러 번 쓸 수 있다")
-    p_create.add_argument("--from", dest="origin", type=int, metavar="번호", help="이 이슈를 남긴 이슈 번호. '## 출처' 절로 넣는다. --lead로 흐름을 주지 않으면 lead:plain을 붙인다. 후속이 3단계를 넘으면 --hold처럼 보류로 올린다")
-    p_create.add_argument("--runner", choices=RUNNER_CHOICES, help="세션을 띄울 곳. orca면 run:orca를 붙여 Orca 워크스페이스에서 돌린다. 생략하면 Herdr")
+    p_create.add_argument("--from", dest="origin", type=int, metavar="번호", help="이 이슈를 남긴 이슈 번호. '## 출처' 절로 넣는다. 후속이 3단계를 넘으면 --hold처럼 보류로 올린다")
+    p_create.add_argument("--runner", choices=RUNNER_CHOICES, help="세션을 띄울 곳. 생략하면 이 세션이 도는 곳(Orca 또는 Herdr)이고, --from을 주면 그 이슈가 도는 곳이다")
     p_create.set_defaults(func=_cmd_issue_create)
 
     p_labels = sub.add_parser("labels", help="저장소 baton 라벨 관리")
@@ -480,8 +507,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_direct_start.add_argument("--repo", required=True, help="저장소 경로")
     p_direct_start.add_argument("--file", required=True, help="이슈 초안 마크다운 파일")
     p_direct_start.add_argument("--branch", help="작업할 브랜치 이름. 생략하면 ticket/<번호>. 이슈 댓글로 남긴다")
-    p_direct_start.add_argument("--runner", choices=RUNNER_CHOICES, help="orca면 티켓 space로 옮기는 대신 지금 Orca 워크스페이스에 이슈를 연결한다")
-    p_direct_start.add_argument("--new-workspace", action="store_true", help="지금 워크스페이스 대신 새 Orca 워크스페이스를 만들어 거기서 작업한다")
+    p_direct_start.add_argument("--runner", choices=RUNNER_CHOICES, help="작업할 곳. 생략하면 이 세션이 도는 곳(Orca 또는 Herdr)")
     p_direct_start.set_defaults(func=_cmd_direct_start)
     p_direct_finish = direct_sub.add_parser("finish", help="PR 머지를 확인하고 '사람이 알 것' 댓글, 이슈 닫기, baton:direct 떼기를 한다")
     p_direct_finish.add_argument("ticket", help="티켓 식별자 (<owner/name>#<번호>)")

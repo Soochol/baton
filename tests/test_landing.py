@@ -354,7 +354,9 @@ class LandingTest(IsolatedTickTestCase):
         self.assertEqual(self.tick(), ["settle"])
         self.assertTrue(self.work.exists())
         self.assertEqual(self.orca.named("worktree", "rm"), [])
-        self.assertIn("completed", self.orca.named("worktree", "set")[0])
+        statuses = [call[call.index("--workspace-status") + 1] for call in self.orca.named("worktree", "set")]
+        self.assertEqual(statuses, ["in-review", "in-review", "completed"])
+        self.assertIn("12", self.orca.named("worktree", "set")[0])
 
 
 def cli_projects(path: Path):

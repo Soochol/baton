@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -129,7 +130,8 @@ def land_ticket(
 
     worktree = git.linked_worktree(cwd)
     session = hc.get(terminal) if terminal else None
-    on_orca_lead = number in load_sessions(repo_path.name, issues_root)
+    orca_lead = load_sessions(repo_path.name, issues_root).get(number)
+    on_orca_lead = orca_lead is not None
     orca_worktree = ""
     if worktree is not None and session is None and not on_orca_lead:
         orca_worktree = _orca_worktree_id(orca, worktree)
@@ -151,6 +153,10 @@ def land_ticket(
     gh.edit_issue_labels(repo_slug, number, add=[LAND_LABEL], remove=[owner_stage] if owner_stage in issue.labels else [])
     if repo_cfg.merge.method == "queue" and pr.state == "OPEN":
         gh.add_pr_label(repo_slug, pr.number, repo_cfg.merge.label)
+    shown_in = orca_lead.worktree_id if orca_lead is not None else orca_worktree
+    if shown_in:
+        with contextlib.suppress(ExternalCommandError):
+            orca.show_pr(shown_in, pr.number)
     return LandResult([], landing)
 
 

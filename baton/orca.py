@@ -199,6 +199,13 @@ class OrcaClient:
             self._call(["worktree", "set", "--worktree", selector, "--workspace-status", "completed", "--comment", KEPT_COMMENT])
             return exc.stderr.strip()
 
+    def current_workspace(self) -> dict[str, Any]:
+        worktree = self._call(["worktree", "current"]).get("worktree")
+        return worktree if isinstance(worktree, dict) else {}
+
+    def show_pr(self, worktree_id: str, pr_number: int) -> None:
+        self._call(["worktree", "set", "--worktree", f"id:{worktree_id}", "--pr", str(pr_number), "--workspace-status", "in-review"])
+
     def worktree_id_at(self, folder: Path) -> str | None:
         for worktree in self._listed(["worktree", "list", "--limit", "1000"], "worktrees"):
             if Path(str(worktree.get("path"))) == folder:

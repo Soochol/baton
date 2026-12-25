@@ -23,7 +23,7 @@ GitHub 이슈 티켓을 접수해 구현·검증·리뷰를 거쳐 "PR 준비됨
 - `roles/`: 지시문. `work.md`가 모든 세션이 받는 작업 규칙이고, `flow-*.md`(흐름), `place.md`(작업 폴더), `followup.md`(후속 이슈)는 해당할 때만 붙는다. `implementer.md`, `reviewer.md`는 스크립트 모드용이다
 - `models.toml`: 기본 에이전트·모델 설정
 - `bin/baton issue template`: 이슈 본문 양식. 형식 검사와 같은 상수에서 나온다
-- `skills/baton`, `skills/ticket`: 에이전트용 스킬. `baton` 스킬은 CLI 쓰는 법(등록, 리드 고르기, 상태, 후속 이슈 실행, 저장소 등록), `ticket` 스킬은 사용자와 네 가지(목표, 통과·실패 기준, 증거, 아는 정보와 제약)를 묻고 `baton` 스킬로 등록한다. `ln -s "$PWD/skills/baton" ~/.claude/skills/baton`처럼 링크해 쓴다. `tests/test_skills.py`가 스킬에 적힌 `baton` 명령과 옵션이 CLI에 있는지 확인한다
+- `skills/baton`, `skills/ticket`: 에이전트용 스킬. `ticket` 스킬은 새 티켓의 초안·승인·넘기기, `baton` 스킬은 올린 티켓을 살피고 다루는 법(상태, 답하기, 사람이 알 것, 후속 이슈, 리드와 모델, 저장소 등록)이다. Herdr와 Orca에서 같은 스킬을 쓴다. `ln -s "$PWD/skills/baton" ~/.claude/skills/baton`처럼 링크해 쓴다. `tests/test_skills.py`가 스킬에 적힌 `baton` 명령과 옵션이 CLI에 있는지 확인한다
 
 ## 명령
 
@@ -38,7 +38,7 @@ bin/baton answer <owner/name>#<번호> "<답>"
 bin/baton notes post <owner/name>#<번호> --file <파일>
 bin/baton ask <owner/name>#<번호> --file <파일>
 bin/baton followup <owner/name>#<번호>
-bin/baton direct start --repo <경로> --file <파일> [--branch <이름>] [--runner orca | --new-workspace]
+bin/baton direct start --repo <경로> --file <파일> [--branch <이름>] [--runner orca|herdr]
 bin/baton direct finish <owner/name>#<번호> --pr <PR 번호> --notes <파일>
 bin/baton land <owner/name>#<번호> --pr <PR 번호> --notes <파일>
 bin/baton tick [--dry-run]
@@ -149,8 +149,8 @@ ticket_space = "vally #{number}"
 - `baton:human` 해제: 세션이 `baton:human`을 붙였다가 사람이 떼면(`baton answer`가 답 댓글과 함께 뗀다), 세션 터미널이 살아 있을 때는 `"사람이 답했다. 이슈 댓글을 읽고 이어서 진행하라"`를 `hc send`로 전송하고, 죽었으면 같은 지시문 뒤에 `"이어서 진행, 이슈 댓글과 PR 상태부터 확인"`을 붙여 새 세션을 띄웁니다.
 - 이슈가 닫히면(`state = "closed"`, PR의 `Closes`로 닫힌 경우 포함) 해당 세션 터미널을 정리하고 `baton:impl` 라벨을 뗍니다. 세션이 살아 있으면 "사람이 알 것" 댓글이 올라올 때까지 기다리고, 닫힌 지 30분이 지나면 댓글이 없어도 정리합니다. 완료 없이(`NOT_PLANNED`) 닫힌 이슈는 기다리지 않습니다. 열려 있는 동안에는 종료된 터미널을 지우지 않습니다.
 - `baton status`와 `baton models --repo <경로>`에서 간단 모드의 `agent`·`model`을 확인할 수 있습니다.
-- 사용자 리드 설정(`~/.config/baton/lead.toml`, `BATON_LEAD_FILE`로 경로 변경): 기본 에이전트(`agent`)와 에이전트별 모델(`[models]`)을 저장소 `[lead]`보다 앞서 정합니다. 저장소를 고치지 않고 다음 tick부터 적용됩니다. `baton setup show`로 확인하고 `baton setup lead --agent <claude|agy> --model <모델>`, `baton setup model --agent <claude|agy> --model <모델>`, `baton setup reset`으로 바꿉니다. setup-baton 스킬이 이 명령을 씁니다.
-- 티켓별 리드(`lead:claude`, `lead:agy`, `lead:matt`, `lead:plain` 라벨): 세션 모드(`poteto`, `matt`) 저장소에서 이슈 라벨이 `[lead]`보다 앞섭니다. `lead:claude`·`lead:agy`는 에이전트를 고르고, 고른 에이전트가 `[lead] agent`와 같으면 `[lead] model`을, 다르면 `lead.toml`에 적힌 그 에이전트의 모델, 없으면 기본 모델(claude는 `claude-opus-5-5`, agy는 `gemini-4-neon-high`)을 씁니다. `lead:matt`·`lead:plain`은 흐름을 바꾸고 에이전트 라벨과 함께 쓸 수 있습니다. 에이전트 라벨 둘, 또는 흐름 라벨 둘이 함께 있으면 접수·재시작하지 않고 건너뜁니다. 세션 재시작(`baton:human` 해제)도 같은 규칙이고, `baton status`의 리드 칸에 고른 흐름·에이전트·모델이 나옵니다. `baton issue create --lead <값>`(여러 번 가능)이 `baton:ready`와 함께 라벨을 붙이고, `baton labels ensure`·`baton init`이 네 라벨을 만듭니다. 스크립트 모드 저장소에서는 라벨을 읽지 않습니다.
+- 사용자 리드 설정(`~/.config/baton/lead.toml`, `BATON_LEAD_FILE`로 경로 변경): 기본 에이전트(`agent`)와 에이전트별 모델(`[models]`)을 저장소 `[lead]`보다 앞서 정합니다. 저장소를 고치지 않고 다음 tick부터 적용됩니다. `baton setup show`로 확인하고 `baton setup lead --agent <claude|agy> --model <모델>`, `baton setup model --agent <claude|agy> --model <모델>`, `baton setup reset`으로 바꿉니다. `baton` 스킬이 이 명령을 씁니다.
+- 티켓별 리드(`lead:claude`, `lead:agy`, `lead:poteto`, `lead:matt`, `lead:plain` 라벨): 세션 모드(`poteto`, `matt`) 저장소에서 이슈 라벨이 `[lead]`보다 앞섭니다. `lead:claude`·`lead:agy`는 에이전트를 고르고, 고른 에이전트가 `[lead] agent`와 같으면 `[lead] model`을, 다르면 `lead.toml`에 적힌 그 에이전트의 모델, 없으면 기본 모델(claude는 `claude-opus-5-5`, agy는 `gemini-4-neon-high`)을 씁니다. 흐름을 따로 주지 않으면 `## 위험`이 `없음`인 chore와 후속 이슈에는 baton이 `lead:plain`을 붙이고, 나머지는 저장소 기본 흐름으로 돕니다. `lead:poteto`·`lead:matt`·`lead:plain`은 흐름을 바꾸고 에이전트 라벨과 함께 쓸 수 있습니다. 에이전트 라벨 둘, 또는 흐름 라벨 둘이 함께 있으면 접수·재시작하지 않고 건너뜁니다. 세션 재시작(`baton:human` 해제)도 같은 규칙이고, `baton status`의 리드 칸에 고른 흐름·에이전트·모델이 나옵니다. `baton issue create --lead <값>`(여러 번 가능)이 `baton:ready`와 함께 라벨을 붙이고, `baton labels ensure`·`baton init`이 이 라벨들을 만듭니다. 스크립트 모드 저장소에서는 라벨을 읽지 않습니다.
 - Matt 흐름(`[lead] mode = "matt"` 또는 `lead:matt`): 지시문 첫 줄이 poteto-mode 명령 대신 Matt Pocock 스킬 안내이고, `roles/work.md` 뒤에 `roles/matt-flow.md`를 붙입니다. 세션은 `ask-matt`로 흐름을 골라 이슈 댓글로 남긴 뒤 그 흐름의 스킬 `SKILL.md`를 읽고 따릅니다. `/ticket`을 거친 이슈라 `implement`나 `diagnosing-bugs`부터 시작하고, 사람과의 대화가 필요한 흐름(`grill-with-docs`, `prototype`, `wayfinder` 등)이면 시작하지 않고 `baton:human`으로 멈춥니다. 세션 실행·라벨 전이·`baton:human` 처리·정리는 poteto와 같습니다.
 - Plain 흐름(`[lead] mode = "plain"` 또는 `lead:plain`): 지시문 첫 줄이 방법론 스킬 없이 이슈 본문과 규칙만 따르라는 안내입니다. 이슈의 `## 크기`가 `L`이면 `roles/flow-plain.md`를 붙여 PR 전에 독립 리뷰를 한 번 거칩니다. 종류·크기·위험과 상관없이 받습니다. 세션 실행·라벨 전이·`baton:human` 처리·정리는 poteto와 같습니다.
 - 선행 이슈: 본문의 `## 선행` 절(한 줄에 `- #번호`)이나 `baton issue create --after <번호>`로 먼저 머지돼야 하는 같은 저장소 이슈를 적습니다. tick은 `baton:ready`여도 선행 이슈가 `baton:merged`이거나 완료(`COMPLETED`)로 닫히기 전에는 받지 않고, `tick --dry-run`과 `baton status` 리드 칸에 `선행 #N 머지 대기`를 보입니다. 선행이 완료 없이 닫혔거나 읽지 못하면 이유를 보이고 받지 않습니다. 순서 있는 묶음도 모두 `baton:ready`로 올리면 앞 티켓이 머지된 다음 tick에 뒤 티켓이 시작됩니다. poteto 세션은 `git fetch origin` 뒤 `origin/main`에서 브랜치를 만들어 선행의 변경 위에서 시작합니다.
@@ -161,14 +161,15 @@ ticket_space = "vally #{number}"
 
 ### Orca에서 돌리기 (`run:orca`)
 
-세션 모드 저장소에서 `run:orca` 라벨이 붙은 티켓은 Herdr 대신 Orca 워크스페이스에서 돕니다. 라벨이 없는 티켓은 그대로 Herdr에 뜹니다. `baton issue create --runner orca`가 라벨을 붙이고, `orca-ticket`·`orca-baton` 스킬이 이 옵션을 씁니다.
+세션 모드 저장소에서 `run:orca` 라벨이 붙은 티켓은 Herdr 대신 Orca 워크스페이스에서 돕니다. 라벨이 없는 티켓은 그대로 Herdr에 뜹니다. `baton issue create`는 등록하는 세션이 Orca 안이면(`baton/runner.py`가 환경 변수로 가림) 라벨을 붙이고, `--runner orca|herdr`가 그보다 앞섭니다. 두 곳의 표시가 함께 있으면 등록하지 않고 `--runner`를 요구합니다. `baton issue lint`가 정해질 흐름과 띄울 곳을 미리 보입니다.
 
 - 접수하면 이슈가 연결된 새 워크스페이스를 만들고 그 안에 채팅 세션을 띄웁니다. 지시문의 작업 폴더 문장이 Orca용으로 바뀝니다. claude와 agy 리드를 모두 씁니다. agy는 이 계정에서 쓸 수 있는 모델인지 먼저 확인하고, 아니면 띄우지 않고 이유를 보입니다.
 - 세션과 워크스페이스 id는 `~/.local/state/baton/issues/<저장소>/<번호>/orca-session.json`에 적습니다. 실행 응답을 잃어도 다음 tick은 그 이슈의 워크스페이스를 찾아 이어 쓰고 새로 만들지 않습니다.
 - 이슈가 닫히면 워크스페이스를 지웁니다. 저장하지 않은 파일이 있으면 지우지 않고 completed로 옮깁니다. `--force`는 쓰지 않습니다.
 - Orca에 연결하지 못하면 Orca 티켓만 건너뛰고 Herdr 티켓은 계속 돕니다.
 - CLI는 `orca-ide`로 찾습니다. cron 환경의 `orca`는 GNOME 화면 낭독기일 수 있습니다. 다른 경로는 `BATON_ORCA_BIN`으로 정합니다.
-- `baton direct start --runner orca`는 새 worktree를 만들고 티켓 space로 옮기는 대신 지금 Orca 워크스페이스에 이슈를 연결합니다. `--new-workspace`는 이슈가 연결된 새 워크스페이스를 채팅 없이 만듭니다.
+- Orca 안에서 `baton direct start`를 돌리면, 지금 워크스페이스가 깨끗하고 다른 일이 없으면 그대로 쓰고, 끝난 티켓의 워크스페이스면(이슈가 닫히고 PR이 지금 HEAD로 머지됨) `origin/main`에서 새 브랜치로 다시 쓰고, 아니면 이슈가 연결된 새 워크스페이스를 만듭니다(`baton/direct.py`의 `reusable_workspace`).
+- `baton land`는 워크스페이스에 PR을 연결하고 in-review로 바꿉니다.
 
 ### 직접 구현 (`baton direct`)
 
