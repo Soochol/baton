@@ -1,8 +1,9 @@
 // GitHub에서 읽은 PR을 사이드바 아이콘 하나로 바꾼다. Herdr에 기대지 않아 node로 시험한다.
 
-const PR_FIELDS = "number url state mergeable updatedAt isInMergeQueue labels(first:20){nodes{name}} "
+const PR_FIELDS = "number title url state mergeable updatedAt isInMergeQueue labels(first:20){nodes{name}} "
   + "commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){totalCount nodes{... on CheckRun{conclusion} ... on StatusContext{state}}}}}}}";
 
+const TITLE_MAX = 48;
 const DEFAULT_BRANCHES = new Set(["main", "master"]);
 const PASSED = new Set(["SUCCESS", "SKIPPED", "NEUTRAL"]);
 
@@ -42,16 +43,36 @@ export function prFor(target, repository, branches) {
   return pickPr(item?.closedByPullRequestsReferences?.nodes ?? (item?.state ? [item] : []));
 }
 
+export const createdPr = (number, repository) => {
+  const item = repository[`i${number}`];
+  return item?.state && item.number === number ? item : null;
+};
+
 export function describePr(pr) {
   const rollup = pr.commits?.nodes?.[0]?.commit?.statusCheckRollup;
   const total = rollup?.contexts?.totalCount ?? 0;
   const passed = (rollup?.contexts?.nodes ?? []).filter(c => PASSED.has(c.conclusion ?? c.state)).length;
   const checks = total ? `검사 ${passed}/${total} 통과` : "검사 없음";
-  const shown = (kind, text) => ({ kind, number: pr.number, url: pr.url, tip: `#${pr.number} · ${text}` });
+  const title = pr.title.length > TITLE_MAX ? `${pr.title.slice(0, TITLE_MAX - 1).trimEnd()}…` : pr.title;
+  const shown = (kind, label, detail) => {
+    const status = [label, detail].filter(Boolean).join(" · ");
+    return { kind, number: pr.number, url: pr.url, title, status, tip: `#${pr.number} ${title}\n${status}` };
+  };
   if (pr.state === "MERGED") return shown("merged", "머지됨");
-  if (pr.mergeable === "CONFLICTING") return shown("failed", `충돌 · ${checks}`);
-  if (rollup?.state === "FAILURE" || rollup?.state === "ERROR") return shown("failed", `CI 실패 · ${checks}`);
-  if (pr.isInMergeQueue || pr.labels?.nodes?.some(l => l.name === "queue")) return shown("queued", `머지 큐 대기 · ${checks}`);
+  if (pr.state === "CLOSED") return shown("closed", "머지 없이 닫힘");
+  if (pr.mergeable === "CONFLICTING") return shown("failed", "충돌", checks);
+  if (rollup?.state === "FAILURE" || rollup?.state === "ERROR") return shown("failed", "CI 실패", checks);
+  if (pr.isInMergeQueue || pr.labels?.nodes?.some(l => l.name === "queue")) return shown("queued", "머지 큐 대기", checks);
   if (!rollup) return shown("unchecked", checks);
-  return rollup.state === "SUCCESS" ? shown("passed", `CI 통과 · ${checks}`) : shown("running", `CI 도는 중 · ${checks}`);
+  return rollup.state === "SUCCESS" ? shown("passed", "CI 통과", checks) : shown("running", "CI 도는 중", checks);
+}
+
+// created: 세션이 만든 순서의 [{ slug, pr }]. 줄에는 닫히지 않은 마지막 PR을, 툴팁에는 새것부터 모두 보인다.
+export function describeSession(created) {
+  const all = created.map(({ slug, pr }) => ({ repo: slug.split("/")[1], ...describePr(pr) })).reverse();
+  const last = all.find(pr => pr.kind !== "closed");
+  if (!last) return null;
+  const manyRepos = new Set(all.map(pr => pr.repo)).size > 1;
+  const entries = all.map(pr => `${manyRepos ? `${pr.repo} ` : ""}#${pr.number} ${pr.title}\n${pr.status}`);
+  return { ...last, tip: [`이 세션의 PR ${all.length}개`, ...entries].join("\n\n") };
 }

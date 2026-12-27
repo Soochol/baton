@@ -216,11 +216,13 @@ max_issues = 2   # 생략하면 2
 python3 -m unittest discover -s tests
 ```
 
-## Herdr 사이드바 이슈 링크와 PR 상태
+## Herdr 사이드바 이름, 이슈 링크, PR 상태
 
 `herdr/install`을 돌리면 Herdr 사이드바의 space·에이전트 줄을 Ctrl+클릭할 때 그 티켓의 GitHub 이슈가 브라우저로 열립니다. Ctrl을 누른 채 올리면 이름에 밑줄과 링크 아이콘이 붙습니다. 이슈는 리드 터미널의 `harness.ticket` 라벨에서, 없으면 space 이름의 `#번호`와 space 폴더의 origin에서 찾습니다.
 
-에이전트 줄 오른쪽에는 그 작업의 PR 상태 아이콘과 PR 번호가 붙습니다. 올리면 상태와 통과한 검사 수가 나오고, 누르면 PR이 열립니다.
+space·에이전트 줄은 `프로젝트 · 세션 목적`으로 보입니다. 프로젝트는 space 이름에서 `#번호`를 뺀 것이고, 목적은 에이전트가 붙인 터미널 제목입니다. 제목이 없으면 직접 붙인 탭 이름을 씁니다. 에이전트가 여럿인 space는 Spaces 목록에 프로젝트만 나옵니다. 보이는 글자만 바꾸므로 실제 space 이름은 그대로이고, 줄에 올리면 툴팁에 나옵니다.
+
+에이전트 줄 오른쪽에는 그 작업의 PR 상태 아이콘과 PR 번호가 붙습니다. 올리면 PR 제목, 상태, 통과한 검사 수가 나오고, 누르면 PR이 열립니다.
 
 | 아이콘 | 뜻 |
 |---|---|
@@ -231,9 +233,10 @@ python3 -m unittest discover -s tests
 | 보라 머지 | 머지됨 |
 | 회색 PR | 검사가 없음 |
 
-- PR은 main·master가 아닌 브랜치 이름으로 찾고, 없으면 이슈 번호에 연결된 PR을 찾습니다. 열린 PR이 먼저이고, 없으면 가장 최근에 머지된 PR입니다.
+- Claude 세션이 만든 PR이 있으면 그중 마지막 것을 보입니다. 툴팁에는 세션이 만든 PR이 새것부터 10개까지 나옵니다. 만든 PR은 Claude Code의 세션 기록에서 읽습니다(`herdr/session-prs.py`). `/clear`를 하면 새로 셉니다.
+- 세션이 만든 PR이 없으면 main·master가 아닌 브랜치 이름으로 찾고, 그다음 이슈 번호에 연결된 PR을 찾습니다. 손으로 연 Claude 세션은 이슈 번호로 찾지 않습니다. 열린 PR이 먼저이고, 없으면 가장 최근에 머지된 PR입니다.
 - 창이 보이는 동안 45초마다 `gh`로 저장소마다 한 번 묻습니다. 읽지 못하면 앞 상태를 흐리게 보여 줍니다.
 - 접은 사이드바에는 아이콘이 없습니다.
-- 설치 스크립트는 Herdr 기본 `sheet-side`를 `my-sheet-side`로 새로 복제하고 `herdr/`의 js·svg 파일과 `herdr/sidebar.patch`를 얹은 뒤, 레이아웃 `my-main`(없으면 `main` 복제)이 그 사이드바를 쓰게 합니다.
+- 설치 스크립트는 Herdr 기본 `sheet-side`를 `my-sheet-side`로 새로 복제하고 `herdr/`의 js·svg 파일, `session-prs.py`, `herdr/sidebar.patch`를 얹은 뒤, 레이아웃 `my-main`(없으면 `main` 복제)이 그 사이드바를 쓰게 합니다.
 - Herdr 업데이트 뒤 다시 돌립니다. patch가 맞지 않으면 아무것도 바꾸지 않고 실패합니다.
 - 되돌리기: `herdr-app do layout.switch '{"name":"main"}'`
