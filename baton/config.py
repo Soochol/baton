@@ -68,6 +68,7 @@ class LeadConfig:
     agent: str = DEFAULT_LEAD_AGENT
     model: str = DEFAULT_POTETO_MODELS[DEFAULT_LEAD_AGENT]
     models: Mapping[str, str] = field(default_factory=dict)
+    small_models: Mapping[str, str] = field(default_factory=dict)
 
 
 LEAD_LABEL_PREFIX = "lead:"
@@ -135,7 +136,7 @@ def _parse_ticket_space(raw: object, cfg_path: Path) -> str | None:
     return raw
 
 
-def _read_toml(path: Path) -> dict[str, object]:
+def read_toml(path: Path) -> dict[str, object]:
     try:
         with path.open("rb") as fh:
             data = tomllib.load(fh)
@@ -167,7 +168,7 @@ def load_projects(path: Path | None = None) -> list[ProjectEntry]:
     if not path.exists():
         return []
 
-    data = _read_toml(path)
+    data = read_toml(path)
     raw_projects = data.get("project", [])
     if not isinstance(raw_projects, list):
         raise ConfigError(f"'project'는 배열 테이블([[project]])이어야 합니다: {path}")
@@ -260,7 +261,7 @@ def load_repo_config(repo_path: Path) -> RepoConfig:
     if not cfg_path.exists():
         raise ConfigError(f"저장소 계약 파일이 없습니다: {cfg_path}")
 
-    data = _read_toml(cfg_path)
+    data = read_toml(cfg_path)
     return _parse_repo_config_dict(repo_root, data, cfg_path)
 
 
@@ -376,6 +377,7 @@ def _parse_repo_config_dict(repo_root: Path, data: dict[str, object], cfg_path: 
 class LeadSettings:
     agent: str | None = None
     models: Mapping[str, str] = field(default_factory=dict)
+    small_models: Mapping[str, str] = field(default_factory=dict)
 
 
 def resolve_lead_settings_path(path: Path | None = None) -> Path:
@@ -389,21 +391,25 @@ def load_lead_settings(path: Path | None = None) -> LeadSettings:
     path = resolve_lead_settings_path(path)
     if not path.exists():
         return LeadSettings()
-    data = _read_toml(path)
+    data = read_toml(path)
     agent = data.get("agent")
     if agent is not None and agent not in VALID_LEAD_AGENTS:
         raise ConfigError(f"agent는 {', '.join(VALID_LEAD_AGENTS)} 중 하나여야 합니다 (현재: {agent!r}): {path}")
-    raw_models = data.get("models", {})
+    return LeadSettings(agent=agent, models=_model_table(data, "models", path), small_models=_model_table(data, "small_models", path))
+
+
+def _model_table(data: Mapping[str, object], table: str, path: Path) -> dict[str, str]:
+    raw_models = data.get(table, {})
     if not isinstance(raw_models, dict):
-        raise ConfigError(f"[models]는 테이블이어야 합니다: {path}")
+        raise ConfigError(f"[{table}]는 테이블이어야 합니다: {path}")
     models: dict[str, str] = {}
     for name, model in raw_models.items():
         if name not in VALID_LEAD_AGENTS:
-            raise ConfigError(f"models의 키는 {', '.join(VALID_LEAD_AGENTS)} 중 하나여야 합니다 (현재: {name!r}): {path}")
+            raise ConfigError(f"{table}의 키는 {', '.join(VALID_LEAD_AGENTS)} 중 하나여야 합니다 (현재: {name!r}): {path}")
         if not isinstance(model, str) or not model.strip():
-            raise ConfigError(f"models.{name}은 비어 있지 않은 문자열이어야 합니다: {path}")
+            raise ConfigError(f"{table}.{name}은 비어 있지 않은 문자열이어야 합니다: {path}")
         models[name] = model.strip()
-    return LeadSettings(agent=agent, models=models)
+    return models
 
 
 def write_lead_settings(settings: LeadSettings, path: Path | None = None) -> Path:
@@ -411,11 +417,13 @@ def write_lead_settings(settings: LeadSettings, path: Path | None = None) -> Pat
     lines: list[str] = []
     if settings.agent is not None:
         lines.append(f"agent = {repr_toml_string(settings.agent)}")
-    if settings.models:
+    for table, models in (("models", settings.models), ("small_models", settings.small_models)):
+        if not models:
+            continue
         if lines:
             lines.append("")
-        lines.append("[models]")
-        lines.extend(f"{name} = {repr_toml_string(model)}" for name, model in sorted(settings.models.items()))
+        lines.append(f"[{table}]")
+        lines.extend(f"{name} = {repr_toml_string(model)}" for name, model in sorted(models.items()))
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines) + "\n" if lines else "", encoding="utf-8")
     return path
@@ -424,7 +432,7 @@ def write_lead_settings(settings: LeadSettings, path: Path | None = None) -> Pat
 def apply_lead_settings(lead: LeadConfig, settings: LeadSettings) -> LeadConfig:
     models = {lead.agent: lead.model, **settings.models}
     agent = settings.agent or lead.agent
-    return replace(lead, agent=agent, model=models.get(agent, DEFAULT_POTETO_MODELS[agent]), models=models)
+    return replace(lead, agent=agent, model=models.get(agent, DEFAULT_POTETO_MODELS[agent]), models=models, small_models=settings.small_models)
 
 
 def load_effective_repo_config(repo_path: Path, settings: LeadSettings | None = None, project: ProjectEntry | None = None) -> RepoConfig:

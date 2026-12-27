@@ -356,8 +356,42 @@ class GitHubClient:
             raise ExternalCommandError(["gh", *args], 1, f"생성된 이슈 번호를 파싱할 수 없습니다: {out!r}")
         return IssueRef(number=int(match.group(1)), url=out.splitlines()[-1].strip())
 
-    def close_issue(self, repo: str, number: int) -> None:
-        self._run(["issue", "close", str(number), "-R", repo])
+    def close_issue(self, repo: str, number: int, *, not_planned: bool = False) -> None:
+        self._run(["issue", "close", str(number), "-R", repo, *(["--reason", "not planned"] if not_planned else [])])
+
+    def edit_issue_body(self, repo: str, number: int, body: str) -> None:
+        self._run(["issue", "edit", str(number), "-R", repo, "--body", body])
+
+    def rejected_titles(self, repo: str, limit: int = 30) -> list[str]:
+        data = self._run_json(
+            ["issue", "list", "-R", repo, "--state", "closed", "--search", 'reason:"not planned"', "--limit", str(limit), "--json", "number,title"]
+        )
+        return [f"#{item['number']} {item['title']}" for item in data or [] if isinstance(item, dict)]
+
+    def commit_checks(self, repo: str, sha: str) -> list[CheckRunInfo]:
+        data = self._run_json(["api", "--method", "GET", f"repos/{repo}/commits/{sha}/check-runs?per_page=100"])
+        runs = data.get("check_runs") if isinstance(data, dict) else None
+        return [
+            CheckRunInfo(
+                name=str(run.get("name") or ""),
+                status=str(run.get("status") or "").upper(),
+                conclusion=str(run.get("conclusion") or "").upper(),
+                started_at=str(run.get("started_at") or ""),
+                completed_at=str(run.get("completed_at") or ""),
+            )
+            for run in runs or []
+            if isinstance(run, dict)
+        ]
+
+    def branch_head(self, repo: str, branch: str) -> str:
+        return self._run(["api", "--method", "GET", f"repos/{repo}/commits/{quote(branch, safe='')}", "--jq", ".sha"]).strip()
+
+    def failed_runs(self, repo: str, sha: str) -> list[int]:
+        data = self._run_json(["run", "list", "-R", repo, "--commit", sha, "--status", "failure", "--json", "databaseId"])
+        return [int(item["databaseId"]) for item in data or [] if isinstance(item, dict)]
+
+    def failed_log(self, repo: str, run_id: int) -> str:
+        return self._run(["run", "view", str(run_id), "-R", repo, "--log-failed"])
 
     def assign_issue(self, repo: str, number: int, assignee: str) -> None:
         self._run(["issue", "edit", str(number), "-R", repo, "--add-assignee", assignee])
@@ -780,6 +814,20 @@ class GitClient:
         else:
             self._run(["worktree", "add", "--no-track", "-b", branch, str(worktree_path), base], cwd=repo_path)
         return True
+
+    def refresh_checkout(self, repo_path: Path, folder: Path, base: str = "origin/main") -> None:
+        self.fetch(repo_path)
+        if self.worktree_exists(repo_path, folder):
+            self._run(["checkout", "--quiet", "--force", "--detach", base], cwd=folder)
+        else:
+            self.create_temp_worktree(repo_path, folder, base)
+
+    def recent_merges(self, folder: Path, limit: int = 8) -> list[tuple[str, str]]:
+        out = self._run(["log", "--first-parent", f"-{limit}", "--format=%H%x09%s"], cwd=folder)
+        return [(sha, title) for sha, title in (line.split("\t", 1) for line in out.splitlines())]
+
+    def changed_files(self, folder: Path, sha: str) -> list[str]:
+        return self._run(["diff", "--name-only", f"{sha}^1", sha], cwd=folder).splitlines()
 
     def remove_worktree(self, repo_path: Path, worktree_path: Path) -> None:
         if worktree_path.exists():

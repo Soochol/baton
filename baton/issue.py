@@ -6,11 +6,12 @@ from pathlib import Path
 from typing import Sequence
 
 from baton.config import FLOW_LABEL_MODES, ORCA_LABEL, ORCA_RUNNER, PLAIN_MODE, POTETO_MODE, ConfigError, LeadConfig, lead_for_labels, lead_label, load_repo_config
-from baton.github import ExternalCommandError, GitHubClient, IssueRef
+from baton.github import ExternalCommandError, GitHubClient, Issue, IssueRef
 
 VALID_KINDS = ("bug", "feature", "chore")
 TITLE_LIMIT = 20
 VALID_SIZES = ("S", "M", "L")
+SMALL_SIZE = "S"
 LARGE_SIZE = "L"
 NO_RISK = "없음"
 REQUIRED_SECTIONS = ("종류", "목표", "수락 기준", "크기", "위험")
@@ -143,6 +144,19 @@ def origin_of(text: str) -> int | None:
 
 def size_of(text: str) -> str:
     return _parse_markdown(text)[1].get("크기", "").strip()
+
+
+def risk_of(text: str) -> str:
+    return _parse_markdown(text)[1].get("위험", "").strip()
+
+
+def lead_for_issue(lead: LeadConfig, issue: Issue) -> LeadConfig:
+    chosen = lead_for_labels(lead, issue.labels)
+    small_model = lead.small_models.get(chosen.agent)
+    is_small = size_of(issue.body) == SMALL_SIZE and risk_of(issue.body) == NO_RISK
+    if small_model is None or not is_small or lead_label(POTETO_MODE) in issue.labels:
+        return chosen
+    return replace(chosen, mode=PLAIN_MODE, model=small_model)
 
 
 def lint_issue(text: str, *, allowed_risks: Sequence[str] | None = None, require_repro_status: bool = False) -> LintResult:

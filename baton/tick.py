@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Iterator, Mapping, Sequence, TextIO
 
+from baton.agents import WatchedRepo, answers_questions, load_agents, report_lines, wake_agents
 from baton.alert import alert_waiting_question, forget_alert
 from baton.config import (
     ConfigError,
@@ -19,13 +20,12 @@ from baton.config import (
     ProjectEntry,
     RepoConfig,
     baton_state_dir,
-    lead_for_labels,
     load_effective_repo_config,
     load_projects,
 )
 from baton.github import ExternalCommandError, GitClient, GitHubClient, Issue, parse_iso_utc
 from baton.hc import HcClient, TerminalInfo, format_lead_tab_name, sanitize_terminal_name
-from baton.issue import LARGE_SIZE, lint_issue, size_of
+from baton.issue import LARGE_SIZE, lead_for_issue, lint_issue, size_of
 from baton.landing import LAND_LABEL, Landing, LandingDesk, load_landing, load_landings
 from baton.notes import HUMAN_NOTES_MARKER, NOTES_LABEL, NOTES_MISSING_MARKER
 from baton.orca import OrcaClient, OrcaSession, forget_session, load_sessions, save_session
@@ -33,8 +33,9 @@ from baton.redact import redact_secrets
 from baton.rules import flow_rules, place_rule, work_rules
 from baton.ticket_state import STAGE_LABELS, current_stage, ensure_issue_dir, issue_dir_path, load_json
 
-MAX_CONCURRENT_LEADS = 20
+MAX_CONCURRENT_LEADS = 10
 WRAP_UP_GRACE = timedelta(minutes=30)
+AGENT_ANSWER_GRACE = timedelta(minutes=20)
 NOTES_MISSING_MESSAGE = f"{NOTES_MISSING_MARKER}\n세션이 '사람이 알 것' 댓글을 남기지 않고 끝났습니다. 배포 때 할 일, 바뀐 동작, 확인하지 못한 것을 PR과 댓글에서 직접 확인하고 baton:notes를 뗍니다."
 TICKET_SPACE_TITLE_LIMIT = 20
 PLAIN_HEADER = "이 이슈를 끝까지 처리한다. 방법론 스킬 없이 이슈 본문과 아래 규칙을 따른다."
@@ -519,13 +520,14 @@ def _flag_missing_human_notes(gh: GitHubClient, repo_slug: str, issue_number: in
 
 
 def _alert_or_forget(
-    gh: GitHubClient, repo_slug: str, issue: Issue, project_name: str, issues_root: Path | None, err: TextIO
+    gh: GitHubClient, repo_slug: str, issue: Issue, project_name: str, issues_root: Path | None, err: TextIO,
+    first_wait: timedelta,
 ) -> None:
     if "baton:human" not in issue.labels:
         forget_alert(project_name, issue.number, issues_root)
         return
     try:
-        alert_waiting_question(gh, repo_slug, issue, project_name, issues_root=issues_root)
+        alert_waiting_question(gh, repo_slug, issue, project_name, issues_root=issues_root, first_wait=first_wait)
     except ExternalCommandError as exc:
         err.write(f"경고: {repo_slug}#{issue.number}의 질문을 화면에 알리지 못했습니다: {exc}\n")
 
@@ -636,7 +638,8 @@ def _run_tick_locked(
         live_lead_details.update(live_orca_leads)
         live_tickets.update(live_orca_leads)
         closed_targets = _collect_poteto_closed_targets(gh, repo_slug, issues, lead_details)
-        active_impl_tickets.update(tid for tid in (f"{repo_slug}#{issue.number}" for issue in issues) if tid in live_tickets)
+        working = (f"{repo_slug}#{issue.number}" for issue in issues if "baton:human" not in issue.labels)
+        active_impl_tickets.update(tid for tid in working if tid in live_tickets)
 
         space_id: str | None = None
         if repo_cfg.herdr_space:
@@ -647,6 +650,11 @@ def _run_tick_locked(
         repo_bundles.append((repo_path, repo_cfg, repo_slug, repo_owner, issues, closed_targets, space_id))
 
     active_impl_count = len(active_impl_tickets)
+    try:
+        agents = load_agents()
+    except ConfigError as exc:
+        err.write(f"경고: 관리 에이전트를 깨우지 못합니다: {exc}\n")
+        agents = []
 
     for repo_path, repo_cfg, repo_slug, repo_owner, issues, closed_targets, space_id in repo_bundles:
         def send_to_lead(number: int, text: str) -> bool:
@@ -665,7 +673,7 @@ def _run_tick_locked(
             ticket_id = f"{repo_slug}#{issue.number}"
             if active_impl_count >= MAX_CONCURRENT_LEADS:
                 return f"동시 구현 상한({MAX_CONCURRENT_LEADS}) 도달"
-            lead = lead_for_labels(repo_cfg.lead, issue.labels)
+            lead = lead_for_issue(repo_cfg.lead, issue)
             if ORCA_LABEL in issue.labels or ticket_id in orca_sessions:
                 _launch_orca_session(
                     orca, repo_path=repo_path, lead=lead, repo_slug=repo_slug,
@@ -762,7 +770,8 @@ def _run_tick_locked(
             if stage not in STAGE_LABELS:
                 continue
             if not dry_run:
-                _alert_or_forget(gh, repo_slug, issue, repo_path.name, issues_root, err)
+                first_wait = AGENT_ANSWER_GRACE if answers_questions(agents, repo_slug) else timedelta(0)
+                _alert_or_forget(gh, repo_slug, issue, repo_path.name, issues_root, err, first_wait)
             on_orca = ORCA_LABEL in issue.labels or ticket_id in orca_sessions
             if on_orca and repo_slug in orca_unreachable:
                 decisions.append(TickDecision(ticket_id, "skip", "Orca에 연결하지 못함", repo_path, issue.number, stage))
@@ -838,6 +847,7 @@ def _run_tick_locked(
                                     space_id,
                                 )
                             )
+                        active_impl_count += 1
                         continue
 
                     if active_impl_count >= MAX_CONCURRENT_LEADS:
@@ -854,7 +864,7 @@ def _run_tick_locked(
                         continue
 
                     try:
-                        lead = lead_for_labels(repo_cfg.lead, issue.labels)
+                        lead = lead_for_issue(repo_cfg.lead, issue)
                     except ConfigError as exc:
                         decisions.append(
                             TickDecision(ticket_id, "skip", str(exc), repo_path, issue.number, stage)
@@ -994,7 +1004,7 @@ def _run_tick_locked(
                 continue
 
             try:
-                lead = lead_for_labels(repo_cfg.lead, issue.labels)
+                lead = lead_for_issue(repo_cfg.lead, issue)
             except ConfigError as exc:
                 decisions.append(
                     TickDecision(ticket_id, "skip", str(exc), repo_path, issue.number, stage)
@@ -1090,6 +1100,13 @@ def _run_tick_locked(
             live_tickets.add(ticket_id)
             active_impl_count += 1
 
+    if not dry_run:
+        watched = [
+            WatchedRepo(repo_path, repo_slug, repo_owner, tuple(repo_cfg.checks.required), tuple(issues))
+            for repo_path, repo_cfg, repo_slug, repo_owner, issues, _, _ in repo_bundles
+        ]
+        wake_agents(gh, agents, watched, err)
+
     for d in decisions:
         prefix = "[dry-run] " if dry_run else ""
         out.write(f"{prefix}{d.action}: {d.ticket} ({d.stage}) - {d.reason}\n")
@@ -1173,7 +1190,7 @@ def collect_status(
             lead_status = raw_lead_status
             if repo_cfg is not None:
                 try:
-                    lead = lead_for_labels(repo_cfg.lead, issue.labels)
+                    lead = lead_for_issue(repo_cfg.lead, issue)
                     lead_status = f"{lead.mode} ({lead.agent}/{lead.model}: {raw_lead_status})"
                 except ConfigError as exc:
                     lead_status = f"{exc} ({raw_lead_status})"
@@ -1214,6 +1231,8 @@ def collect_status(
         out.write("\n기다리는 후속 이슈 (baton:ready를 붙이면 실행):\n")
         for ticket_id, title in followups:
             out.write(f"{ticket_id:<32} {title}\n")
+    for line in report_lines():
+        out.write(f"\n{line}\n")
     if notes_count:
         out.write(f"\n사람이 알 것: {notes_count}건 (baton notes list로 모아 보고, 확인한 뒤 baton notes clear로 뗀다)\n")
     return rows

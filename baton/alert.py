@@ -64,6 +64,7 @@ def alert_waiting_question(
     *,
     issues_root: Path | None = None,
     now: datetime | None = None,
+    first_wait: timedelta = timedelta(0),
 ) -> bool:
     now = now or datetime.now(timezone.utc)
     path = ensure_issue_dir(project_name, issue.number, issues_root=issues_root) / ALERT_FILE
@@ -71,6 +72,13 @@ def alert_waiting_question(
     alerted_at = parse_iso_utc(str(state.get("alerted_at", "")))
     if alerted_at is not None and now - alerted_at < REMIND_EVERY:
         return False
+    if alerted_at is None and first_wait:
+        waiting_since = parse_iso_utc(str(state.get("waiting_since", "")))
+        if waiting_since is None:
+            path.write_text(json.dumps({"waiting_since": now.isoformat()}) + "\n", encoding="utf-8")
+            return False
+        if now - waiting_since < first_wait:
+            return False
     question = latest_question(gh.list_comments(repo_slug, issue.number)) or Question(issue.title)
     body = f"{question.ask}\n추천: {question.recommend}" if question.recommend else question.ask
     popup = state.get("popup")

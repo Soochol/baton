@@ -39,7 +39,7 @@ def _check_sort_key(item: CheckRunInfo) -> tuple[int, float]:
     return (non_stale, ts_val)
 
 
-def _latest_checks_by_name(checks: Sequence[CheckRunInfo]) -> dict[str, CheckRunInfo]:
+def latest_checks_by_name(checks: Sequence[CheckRunInfo]) -> dict[str, CheckRunInfo]:
     by_name: dict[str, CheckRunInfo] = {}
     for item in checks:
         prev = by_name.get(item.name)
@@ -257,7 +257,7 @@ class LandingDesk:
         required = self._cfg.checks.required
         if required:
             found = self._gh.get_pr_checks(self._slug, pr.number)
-            latest = _latest_checks_by_name(found.checks) if found is not None else {}
+            latest = latest_checks_by_name(found.checks) if found is not None else {}
             results = [_conclusion(latest.get(name)) for name in required]
             if any(result in FAILED for result in results):
                 return self._return(number, landing, "필수 검사 실패")

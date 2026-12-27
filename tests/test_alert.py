@@ -62,10 +62,10 @@ class WaitingQuestionTest(IsolatedTickTestCase):
         self.comments = [ASKED]
         self.show_popup.return_value = 42
 
-    def _alert(self, minutes: int) -> bool:
+    def _alert(self, minutes: int, first_wait: timedelta = timedelta(0)) -> bool:
         gh = mock.Mock(list_comments=lambda *_: [Comment(i, body) for i, body in enumerate(self.comments)])
         issue = Issue(7, "제목", "", "vally", self.labels, "OPEN", "")
-        return alert.alert_waiting_question(gh, "vally/sandbox", issue, "sandbox", issues_root=self.root, now=NOW + timedelta(minutes=minutes))
+        return alert.alert_waiting_question(gh, "vally/sandbox", issue, "sandbox", issues_root=self.root, now=NOW + timedelta(minutes=minutes), first_wait=first_wait)
 
     def test_alerts_at_once_and_again_every_thirty_minutes(self) -> None:
         self.assertEqual([self._alert(m) for m in (0, 1, 29, 30, 31, 60)], [True, False, False, True, False, True])
@@ -74,6 +74,10 @@ class WaitingQuestionTest(IsolatedTickTestCase):
         self.assertEqual(body, "어떤 문법으로 할까요?\n추천: 가. 순서대로 읽힌다")
         self.assertIsNone(replaces)
         self.assertEqual(self.show_popup.call_args_list[1].args[2], 42)
+
+    def test_gives_an_agent_twenty_minutes_before_the_first_alert(self) -> None:
+        wait = timedelta(minutes=20)
+        self.assertEqual([self._alert(m, wait) for m in (0, 19, 20, 49, 50)], [False, False, True, False, True])
 
     def test_falls_back_to_the_title(self) -> None:
         self.comments = ["진행 중"]
