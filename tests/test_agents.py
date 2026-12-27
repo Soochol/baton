@@ -211,7 +211,7 @@ class WakeTest(AgentTestCase):
         self.assertIn("502", self.err.getvalue())
 
     def test_rejects_wrong_settings(self) -> None:
-        for wrong in ('wake_on = ["x"]', 'followup_every = "6"', "max_runs_per_day = 0", 'enabled = "yes"', 'runner = "x"', "repos = 1", 'patrol_at = "4:30"', 'wake_on = ["patrol"]', 'wake_on = ["patrol"]\npatrol_at = "04:30"'):
+        for wrong in ('wake_on = ["x"]', 'followup_every = "6"', "max_runs_per_day = 0", 'enabled = "yes"', 'runner = "x"', "repos = 1", 'wake_on = ["patrol"]', 'patrols = 1'):
             (self.config / "agents.toml").write_text(f"[reo]\n{wrong}\n", encoding="utf-8")
             with self.subTest(wrong), self.assertRaises(ConfigError):
                 agents.load_agents()
@@ -316,39 +316,61 @@ class BrokenMainTest(AgentTestCase):
 
 
 class PatrolTest(AgentTestCase):
-    SETTINGS = f'[reo]\ntitle = "페로"\nenabled = true\nrepos = ["{SLUG}"]\nwake_on = ["patrol"]\npatrol_at = "04:30"\npatrol_command = ["measure", "nightly"]\n'
+    SETTINGS = f'[reo]\ntitle = "페로"\nenabled = true\nrepos = ["{SLUG}"]\nwake_on = ["patrol"]\n'
+    PERF = f'[[reo.patrols]]\nname = "perf"\nrepo = "{SLUG}"\nat = "03:00"\nuntil = "04:30"\ncommand = ["measure", "nightly"]\n'
+    E2E = f'[[reo.patrols]]\nname = "e2e"\nrepo = "{SLUG}"\nat = "05:00"\nuntil = "08:00"\ncommand = ["check", "e2e"]\nmax_issues = 5\n'
     ISSUE = {"title": "차트 확대 스타일 계산", "goal": "두 배로 줄인다", "criteria": ["확대가 10% 이상 빨라진다", "기존 시험이 통과한다"], "facts": "14ms, a.ts:3", "size": "S", "risk": "없음"}
 
     def setUp(self) -> None:
         super().setUp()
-        (self.config / "agents.toml").write_text(self.SETTINGS, encoding="utf-8")
+        (self.config / "agents.toml").write_text(self.SETTINGS + self.PERF + self.E2E, encoding="utf-8")
         self.gh = FakeGitHub(issue(8, "baton:followup"))
 
-    def wake_at(self, clock: str) -> list[str]:
+    def wake_at(self, clock: str) -> str:
         self.popen.reset_mock()
         now = datetime.fromisoformat(clock).astimezone()
         agents.wake_agents(self.gh, agents.load_agents(), [WatchedRepo(self.repo, SLUG, "vally", ("ci-ok",), ())], self.err, now)
-        return self.popen.call_args.args[0][4:6] if self.popen.called else []
+        return self.popen.call_args.args[0][-1] if self.popen.called else ""
 
-    def patrol(self, result: object, *replies: dict[str, object]) -> list[tuple[str, str]]:
+    def patrol(self, result: object, *replies: dict[str, object], name: str = "perf") -> list[tuple[str, str]]:
         with mock.patch("baton.agent_run._run_patrol", return_value=result) as run:
-            asked = self.run_event(self.gh, Event(PATROL, SLUG), *replies)
-        self.assertEqual(run.call_args.args[0], ("measure", "nightly"))
+            asked = self.run_event(self.gh, Event(PATROL, SLUG, patrol=name), *replies)
+        self.assertEqual(run.call_args.args[0], {"perf": ("measure", "nightly"), "e2e": ("check", "e2e")}[name])
         return asked
 
-    def test_wakes_once_a_day_within_three_hours(self) -> None:
-        clocks = ("2026-12-27T04:29", "2026-12-27T04:30", "2026-12-27T04:32", "2026-12-28T07:30", "2026-12-28T07:29")
-        self.assertEqual([self.wake_at(clock) for clock in clocks], [[], [PATROL, SLUG], [], [], [PATROL, SLUG]])
+    def test_each_patrol_wakes_once_a_day_within_its_hours(self) -> None:
+        clocks = {
+            "2026-12-27T02:59": "", "2026-12-27T03:00": "perf", "2026-12-27T03:01": "", "2026-12-27T05:00": "e2e", "2026-12-27T05:01": "",
+            "2026-12-28T04:30": "", "2026-12-28T05:00": "e2e", "2026-12-29T04:29": "perf", "2026-12-29T08:00": "",
+        }
+        self.assertEqual({clock: self.wake_at(clock) for clock in clocks}, clocks)
+
+    def test_rejects_wrong_patrols(self) -> None:
+        wrongs = {
+            "at": ('at = "03:00"', 'at = "3:00"'), "order": ('until = "04:30"', 'until = "03:00"'), "repo": (f'repo = "{SLUG}"', 'repo = "a/b"'),
+            "command": ('["measure", "nightly"]', "[]"), "limit": ("command", "max_issues = 0\ncommand"), "typo": ("until", "untill"), "twice": ("[[", self.PERF + "[["),
+        }
+        for kind, (right, wrong) in wrongs.items():
+            (self.config / "agents.toml").write_text(self.SETTINGS + self.PERF.replace(right, wrong, 1), encoding="utf-8")
+            with self.subTest(kind), self.assertRaises(ConfigError):
+                agents.load_agents()
+
+    def test_each_patrol_has_its_own_issue_limit(self) -> None:
+        found = {"reason": "깨졌다", "issues": [self.ISSUE] * 6}
+        for name, limit in (("perf", 2), ("e2e", 5)):
+            self.gh.created.clear()
+            self.patrol(FakeResult(0, "실패"), found, name=name)
+            self.assertEqual(len(self.gh.created), limit)
 
     def test_a_quiet_patrol_uses_no_tokens(self) -> None:
         self.assertEqual(self.patrol(FakeResult(0, "\n", "재는 중")), [])
-        self.assertEqual(agents.load_runs("reo")[-1]["did"], "점검함: 알릴 것 없음")
+        self.assertEqual(agents.load_runs("reo")[-1]["did"], "점검 perf: 알릴 것 없음")
 
     def test_a_busy_computer_is_tried_again_and_noted_once(self) -> None:
-        self.wake_at("2026-12-27T04:30")
+        self.wake_at("2026-12-27T03:00")
         for _ in range(2):
             self.assertEqual(self.patrol(FakeResult(75)), [])
-        self.assertEqual(self.wake_at("2026-12-27T04:32"), [PATROL, SLUG])
+        self.assertEqual(self.wake_at("2026-12-27T03:02"), "perf")
         self.assertEqual(len(agents.load_runs("reo")), 1)
 
     def test_a_failed_patrol_is_shown(self) -> None:

@@ -19,6 +19,7 @@ from baton.agents import (
     QUESTION,
     AgentSettings,
     Event,
+    Patrol,
     agent_lock,
     agent_state_dir,
     agents_config_dir,
@@ -41,7 +42,6 @@ from baton.ticket_state import STAGE_LABELS
 ASK_TIMEOUT = timedelta(minutes=15)
 PATROL_TIMEOUT = timedelta(minutes=90)
 PATROL_BUSY_EXIT = 75
-MAX_PATROL_ISSUES = 2
 PATROL_LIMIT = 30_000
 MAX_COST_USD = 3
 BODY_LIMIT = 12_000
@@ -168,7 +168,7 @@ def main_schema(hard: bool) -> dict[str, Any]:
     })
 
 
-def patrol_schema(risks: Sequence[str] | None) -> dict[str, Any]:
+def patrol_schema(risks: Sequence[str] | None, max_issues: int) -> dict[str, Any]:
     issue = _object({
         "title": _text("20자 이내 명사형 이슈 제목"),
         "goal": _text("무엇이 문제이고 무엇을 할지"),
@@ -179,7 +179,7 @@ def patrol_schema(risks: Sequence[str] | None) -> dict[str, Any]:
     })
     return _object({
         "reason": _text("이슈를 쓴 이유나 쓰지 않은 이유 한두 문장"),
-        "issues": {"type": "array", "items": issue, "maxItems": MAX_PATROL_ISSUES},
+        "issues": {"type": "array", "items": issue, "maxItems": max_issues},
     })
 
 
@@ -384,10 +384,10 @@ def _note_once_a_day(desk: Desk, did: str) -> None:
         desk.note(did)
 
 
-def _patrol_material(desk: Desk, found: str) -> str:
+def _patrol_material(desk: Desk, patrol: Patrol, found: str) -> str:
     known = {issue.number: issue for label in (FOLLOWUP_LABEL, *STAGE_LABELS) for issue in desk.gh.list_issues(desk.repo_slug, labels=[label], state="open") if issue.author == desk.owner}
     rejected = desk.gh.rejected_titles(desk.repo_slug)
-    parts = [f"{desk.repo_slug}의 정기 점검 결과다. 이슈로 쓸 것이 있는지 정한다. 최대 {MAX_PATROL_ISSUES}건이고 없으면 빈 목록이다.", f"## 점검 결과\n{_cut(found, PATROL_LIMIT)}"]
+    parts = [f"{desk.repo_slug}의 정기 점검 `{patrol.name}` 결과다. 이슈로 쓸 것이 있는지 정한다. 최대 {patrol.max_issues}건이고 없으면 빈 목록이다.", f"## 점검 결과\n{_cut(found, PATROL_LIMIT)}"]
     if known:
         parts.append("## 이미 열린 이슈 (겹치면 쓰지 않는다)\n" + "\n".join(f"- #{issue.number} {issue.title}" for issue in known.values()))
     if rejected:
@@ -395,26 +395,29 @@ def _patrol_material(desk: Desk, found: str) -> str:
     return "\n\n".join(parts)
 
 
-def patrol(desk: Desk, event: Event) -> None:
-    done = _run_patrol(desk.agent.patrol_command, desk.checkout)
+def run_patrol(desk: Desk, event: Event) -> None:
+    patrol = next((patrol for patrol in desk.agent.patrols if (patrol.name, patrol.repo_slug) == (event.patrol, event.repo_slug)), None)
+    if patrol is None:
+        raise ConfigError(f"{desk.agent.name}에 없는 점검입니다: {event.patrol} ({event.repo_slug})")
+    done = _run_patrol(patrol.command, desk.checkout)
     if done.returncode == PATROL_BUSY_EXIT:
         book = load_book(desk.agent.name)
-        book.patrolled_on.pop(desk.repo_slug, None)
+        book.patrolled_on.pop(patrol.name, None)
         save_book(desk.agent.name, book)
-        _note_once_a_day(desk, "점검을 미룸: PC가 바쁩니다")
+        _note_once_a_day(desk, f"점검 {patrol.name} 미룸: PC가 바쁩니다")
         return
     if done.returncode != 0:
-        alert.show_popup(f"{desk.agent.title}의 점검이 실패했습니다", redact_secrets((done.stderr or done.stdout)[-NOTE_LIMIT:]), None)
-        raise ExternalCommandError(list(desk.agent.patrol_command), done.returncode, done.stderr[-LOG_LIMIT:])
+        alert.show_popup(f"{desk.agent.title}의 점검 {patrol.name}이 실패했습니다", redact_secrets((done.stderr or done.stdout)[-NOTE_LIMIT:]), None)
+        raise ExternalCommandError(list(patrol.command), done.returncode, done.stderr[-LOG_LIMIT:])
     if not done.stdout.strip():
-        desk.note("점검함: 알릴 것 없음")
+        desk.note(f"점검 {patrol.name}: 알릴 것 없음")
         return
     risks = load_repo_config(desk.repo_path).issue_risks
-    decision = desk.decide(event, _patrol_material(desk, done.stdout), patrol_schema(risks))
-    for item in decision["issues"][:MAX_PATROL_ISSUES]:
+    decision = desk.decide(event, _patrol_material(desk, patrol, done.stdout), patrol_schema(risks, patrol.max_issues))
+    for item in decision["issues"][:patrol.max_issues]:
         _hold_patrol_issue(desk, item)
     if not decision["issues"]:
-        desk.note(f"점검함: 이슈 없음. {decision['reason']}")
+        desk.note(f"점검 {patrol.name}: 이슈 없음. {decision['reason']}")
 
 
 def _hold_patrol_issue(desk: Desk, item: dict[str, Any]) -> None:
@@ -454,7 +457,7 @@ def run_agent(
             elif event.kind == MAIN_BROKEN:
                 fix_main(desk, event, git)
             elif event.kind == PATROL:
-                patrol(desk, event)
+                run_patrol(desk, event)
         except (ExternalCommandError, ConfigError) as exc:
             desk.note(f"{event.kind} 실패: {exc}")
             raise
