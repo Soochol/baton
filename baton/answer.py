@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from baton.alert import QUESTION_PREFIX, RECOMMEND_PREFIX, read_question
 from baton.github import GitHubClient
 from baton.landing import DIRECT_LABEL, HUMAN_LABELS, IMPL_LABEL
 
@@ -9,6 +10,9 @@ HUMAN_LABEL = HUMAN_LABELS[0]
 def ask_human(gh: GitHubClient, repo_slug: str, number: int, question: str) -> str:
     if not question.strip():
         return "질문이 비어 있습니다"
+    asked = read_question(question)
+    if asked is None or not asked.recommend:
+        return f"파일 첫 줄은 '{QUESTION_PREFIX} 한 문장', 다음 줄은 '{RECOMMEND_PREFIX} 한 문장'이어야 합니다. 알림에 이 두 줄이 나갑니다"
     progress = gh.get_issue_progress(repo_slug, number)
     if DIRECT_LABEL in progress.labels:
         return "direct 티켓입니다. 이 대화에서 사용자에게 바로 묻습니다"

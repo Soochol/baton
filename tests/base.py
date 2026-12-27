@@ -31,6 +31,9 @@ class IsolatedTickTestCase(unittest.TestCase):
         sleep_patcher = mock.patch("time.sleep", lambda _: None)
         sleep_patcher.start()
         self.addCleanup(sleep_patcher.stop)
+        popup_patcher = mock.patch("baton.alert.show_popup", return_value=1)
+        self.show_popup = popup_patcher.start()
+        self.addCleanup(popup_patcher.stop)
 
 
 class FakeResult:

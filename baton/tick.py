@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Iterator, Mapping, Sequence, TextIO
 
+from baton.alert import alert_waiting_question, forget_alert
 from baton.config import (
     ConfigError,
     ORCA_LABEL,
@@ -517,6 +518,18 @@ def _flag_missing_human_notes(gh: GitHubClient, repo_slug: str, issue_number: in
         err.write(f"경고: {repo_slug}#{issue_number}의 '사람이 알 것' 확인 실패: {exc}\n")
 
 
+def _alert_or_forget(
+    gh: GitHubClient, repo_slug: str, issue: Issue, project_name: str, issues_root: Path | None, err: TextIO
+) -> None:
+    if "baton:human" not in issue.labels:
+        forget_alert(project_name, issue.number, issues_root)
+        return
+    try:
+        alert_waiting_question(gh, repo_slug, issue, project_name, issues_root=issues_root)
+    except ExternalCommandError as exc:
+        err.write(f"경고: {repo_slug}#{issue.number}의 질문을 화면에 알리지 못했습니다: {exc}\n")
+
+
 def run_tick(
     *,
     dry_run: bool = False,
@@ -748,6 +761,8 @@ def _run_tick_locked(
             ticket_id = f"{repo_slug}#{issue.number}"
             if stage not in STAGE_LABELS:
                 continue
+            if not dry_run:
+                _alert_or_forget(gh, repo_slug, issue, repo_path.name, issues_root, err)
             on_orca = ORCA_LABEL in issue.labels or ticket_id in orca_sessions
             if on_orca and repo_slug in orca_unreachable:
                 decisions.append(TickDecision(ticket_id, "skip", "Orca에 연결하지 못함", repo_path, issue.number, stage))

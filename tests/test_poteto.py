@@ -1631,6 +1631,8 @@ class PotetoModeTest(IsolatedTickTestCase):
                     to_remove = set(_extract_flag_values(cmd, "--remove-label"))
                     poteto_issues[num]["labels"] = [x for x in cur_labels if x["name"] not in to_remove]
                     return FakeResult(0, "")
+                if cmd[:2] == ["gh", "api"] and any(tok.endswith("/comments") for tok in cmd):
+                    return FakeResult(0, "[]")
                 if cmd[:2] == ["gh", "api"]:
                     endpoint = next((tok for tok in cmd if "/timeline" in tok), "")
                     if endpoint:

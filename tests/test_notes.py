@@ -355,10 +355,14 @@ class DirectTest(unittest.TestCase):
         fake.add_issue(7, labels=["baton:impl"])
         fake.add_issue(8, labels=["baton:direct"])
         question = Path(self._dir.name) / "q.md"
-        question.write_text("A와 B 중 무엇? 추천 A", encoding="utf-8")
+        for incomplete in ("A와 B 중 무엇? 추천 A", "질문: A와 B 중 무엇?"):
+            question.write_text(incomplete, encoding="utf-8")
+            self.assertEqual(run_cli(fake, ["ask", f"{REPO}#7", "--file", str(question)])[0], 1)
+            self.assertEqual((fake.labels[7], fake.comments[7]), (["baton:impl"], []))
+        question.write_text("질문: A와 B 중 무엇?\n추천: A", encoding="utf-8")
         self.assertEqual(run_cli(fake, ["ask", f"{REPO}#7", "--file", str(question)])[0], 0)
         self.assertEqual(fake.labels[7], ["baton:impl", "baton:human", "baton:needs-you"])
-        self.assertEqual(fake.comments[7], ["A와 B 중 무엇? 추천 A"])
+        self.assertEqual(fake.comments[7], ["질문: A와 B 중 무엇?\n추천: A"])
         self.assertEqual(run_cli(fake, ["ask", f"{REPO}#8", "--file", str(question)])[0], 1)
         self.assertEqual((fake.labels[8], fake.comments[8]), (["baton:direct"], []))
 

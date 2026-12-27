@@ -14,7 +14,7 @@ description: baton에 올린 티켓을 살피고 다룬다. 진행 상태, 안 �
 | `baton:ready` | baton. 다음 tick이 세션을 띄운다 |
 | `baton:impl`, `baton:direct` | 세션. baton이 띄운 세션, 사용자와 대화 중인 세션 |
 | `baton:land` | 머지 큐. 결과가 나오면 baton이 이어받는다 |
-| `baton:human` | 사람. 질문이 이슈 댓글에 있다 |
+| `baton:human` | 사람. 질문이 이슈 댓글에 있고, 답할 때까지 30분마다 화면 알림이 뜬다 |
 | `baton:followup` | 사람. `baton:ready`를 붙여야 시작한다 |
 | `baton:notes` | 끝난 티켓에 사람이 알 것이 남아 있다 |
 
