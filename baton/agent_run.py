@@ -11,9 +11,11 @@ from typing import Any, Callable, Sequence, TextIO
 from baton import alert
 from baton.agents import (
     FOLLOWUP,
+    FOLLOWUP_LABEL,
     HUMAN_LABEL,
     MAIN_BROKEN,
     MAX_QUESTION_TRIES,
+    PATROL,
     QUESTION,
     AgentSettings,
     Event,
@@ -23,6 +25,7 @@ from baton.agents import (
     held_followups,
     load_book,
     main_verdict,
+    load_runs,
     record_run,
     save_book,
 )
@@ -36,6 +39,10 @@ from baton.redact import redact_secrets
 from baton.ticket_state import STAGE_LABELS
 
 ASK_TIMEOUT = timedelta(minutes=15)
+PATROL_TIMEOUT = timedelta(minutes=90)
+PATROL_BUSY_EXIT = 75
+MAX_PATROL_ISSUES = 2
+PATROL_LIMIT = 30_000
 MAX_COST_USD = 3
 BODY_LIMIT = 12_000
 HELD_BODY_LIMIT = 4_000
@@ -158,6 +165,21 @@ def main_schema(hard: bool) -> dict[str, Any]:
         "goal": _text("revert나 fix면 무엇이 깨졌고 무엇을 할지. revert면 되돌릴 PR 번호"),
         "criteria": _text("revert나 fix면 예/아니오로 판정할 수락 기준 한 줄"),
         "size": {"type": "string", "enum": list(VALID_SIZES)},
+    })
+
+
+def patrol_schema(risks: Sequence[str] | None) -> dict[str, Any]:
+    issue = _object({
+        "title": _text("20자 이내 명사형 이슈 제목"),
+        "goal": _text("무엇이 문제이고 무엇을 할지"),
+        "criteria": {"type": "array", "items": _text("예/아니오로 판정할 수락 기준 한 줄")},
+        "facts": _text("근거가 된 값, 재는 명령, 원인 파일과 줄, 고칠 방향, 지켜야 할 기능"),
+        "size": {"type": "string", "enum": list(VALID_SIZES)},
+        "risk": {"type": "string", "enum": [NO_RISK, *(risk for risk in risks or () if risk != NO_RISK)]},
+    })
+    return _object({
+        "reason": _text("이슈를 쓴 이유나 쓰지 않은 이유 한두 문장"),
+        "issues": {"type": "array", "items": issue, "maxItems": MAX_PATROL_ISSUES},
     })
 
 
@@ -348,6 +370,68 @@ def fix_main(desk: Desk, event: Event, git: GitClient) -> None:
     desk.note(f"깨진 main {sha[:9]}: #{ref.number} 시작시킴. {decision['reason']}")
 
 
+def _run_patrol(command: Sequence[str], checkout: Path) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(command, cwd=checkout, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=PATROL_TIMEOUT.total_seconds())
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ExternalCommandError(list(command), 1, str(exc)) from exc
+
+
+def _note_once_a_day(desk: Desk, did: str) -> None:
+    today = datetime.now().astimezone().date()
+    said = [run for run in load_runs(desk.agent.name) if run.get("did") == did]
+    if not said or datetime.fromisoformat(said[-1]["at"]).astimezone().date() != today:
+        desk.note(did)
+
+
+def _patrol_material(desk: Desk, found: str) -> str:
+    known = {issue.number: issue for label in (FOLLOWUP_LABEL, *STAGE_LABELS) for issue in desk.gh.list_issues(desk.repo_slug, labels=[label], state="open") if issue.author == desk.owner}
+    rejected = desk.gh.rejected_titles(desk.repo_slug)
+    parts = [f"{desk.repo_slug}의 정기 점검 결과다. 이슈로 쓸 것이 있는지 정한다. 최대 {MAX_PATROL_ISSUES}건이고 없으면 빈 목록이다.", f"## 점검 결과\n{_cut(found, PATROL_LIMIT)}"]
+    if known:
+        parts.append("## 이미 열린 이슈 (겹치면 쓰지 않는다)\n" + "\n".join(f"- #{issue.number} {issue.title}" for issue in known.values()))
+    if rejected:
+        parts.append("## 하지 않기로 하고 닫은 이슈\n" + "\n".join(f"- {title}" for title in rejected))
+    return "\n\n".join(parts)
+
+
+def patrol(desk: Desk, event: Event) -> None:
+    done = _run_patrol(desk.agent.patrol_command, desk.checkout)
+    if done.returncode == PATROL_BUSY_EXIT:
+        book = load_book(desk.agent.name)
+        book.patrolled_on.pop(desk.repo_slug, None)
+        save_book(desk.agent.name, book)
+        _note_once_a_day(desk, "점검을 미룸: PC가 바쁩니다")
+        return
+    if done.returncode != 0:
+        alert.show_popup(f"{desk.agent.title}의 점검이 실패했습니다", redact_secrets((done.stderr or done.stdout)[-NOTE_LIMIT:]), None)
+        raise ExternalCommandError(list(desk.agent.patrol_command), done.returncode, done.stderr[-LOG_LIMIT:])
+    if not done.stdout.strip():
+        desk.note("점검함: 알릴 것 없음")
+        return
+    risks = load_repo_config(desk.repo_path).issue_risks
+    decision = desk.decide(event, _patrol_material(desk, done.stdout), patrol_schema(risks))
+    for item in decision["issues"][:MAX_PATROL_ISSUES]:
+        _hold_patrol_issue(desk, item)
+    if not decision["issues"]:
+        desk.note(f"점검함: 이슈 없음. {decision['reason']}")
+
+
+def _hold_patrol_issue(desk: Desk, item: dict[str, Any]) -> None:
+    draft = agent_state_dir(desk.agent.name) / "issue-draft.md"
+    sections = {
+        "종류": "chore",
+        "목표": item["goal"],
+        "수락 기준": "\n".join(f"- [ ] {' '.join(line.split())}" for line in item["criteria"]),
+        "아는 정보와 제약": f"{desk.agent.title}가 올렸다. {item['facts']}",
+        "크기": item["size"],
+        "위험": item["risk"],
+    }
+    draft.write_text(redact_secrets("\n\n".join([f"# {item['title']}", *(f"## {name}\n{text}" for name, text in sections.items())]) + "\n"), encoding="utf-8")
+    ref, lint = create_issue_from_file(desk.gh, str(desk.repo_path), draft, hold=True, runner=desk.agent.runner)
+    desk.note(f"보류 이슈 #{ref.number} 올림: {item['title']}" if lint.ok else f"이슈를 올리지 못함: {'; '.join(lint.errors)}")
+
+
 def run_agent(
     agent: AgentSettings, event: Event, out: TextIO, *, gh: GitHubClient | None = None, git: GitClient | None = None, ask: Ask = ask_claude,
     issues_root: Path | None = None,
@@ -369,6 +453,8 @@ def run_agent(
                 review_followups(desk, event)
             elif event.kind == MAIN_BROKEN:
                 fix_main(desk, event, git)
+            elif event.kind == PATROL:
+                patrol(desk, event)
         except (ExternalCommandError, ConfigError) as exc:
             desk.note(f"{event.kind} 실패: {exc}")
             raise
