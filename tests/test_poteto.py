@@ -318,6 +318,7 @@ class PotetoModeTest(IsolatedTickTestCase):
                     "harness.role=lead",
                     "harness.mode=poteto",
                     "harness.flow=poteto",
+                    "harness.shown=1",
                     "herdr.space=sp1",
                 },
             )

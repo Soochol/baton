@@ -61,7 +61,6 @@ diff -ruN a/agents.js b/agents.js
        .when(a.focused, el => el.bg(t.selected))
        .hover(s => s.bg(t.hover)).cursor_pointer()
 -      .tooltip([a.space_name, detail, machine].filter(Boolean).join(" · "))
-+      .tooltip([a.space_name, detail, /^\d+$/.test(a.tab_name) || a.tab_name === detail ? null : a.tab_name, machine].filter(Boolean).join(" · "))
        .on_hover((over, cx) => {
          if (over) this.hovered = a.address;
          else if (this.hovered === a.address) this.hovered = null;
@@ -73,8 +72,10 @@ diff -ruN a/agents.js b/agents.js
 +      .on_click((e) => e.modifiers?.control ? openSpaceTicket(a.space, a.address) : run("pane.focus", { pane: a.pane }))
        .when(Boolean(pic), el => el.child(div().id(`agent-icon-${a.address}`).flex_none().child(pic)
          .when(members.length > 0 && !forced, icon => icon.on_click(toggle))))
-       .child(h_flex().flex_1().min_w(0).items_center().gap(5)
+-      .child(h_flex().flex_1().min_w(0).items_center().gap(5)
 -        .child(div().min_w(0).max_w(full && detail ? 112 : 200).truncate().text_color(a.status === "idle" && !a.focused ? t.muted : t.foreground).child(title))
++      .child(h_flex().id(`agent-name-${a.address}`).h_full().flex_1().min_w(0).items_center().gap(5)
++        .tooltip([projectOf(a.space_name), detail, machine].filter(Boolean).join(" · "))
 +        .child(div().min_w(0).max_w(full && detail ? 112 : 200).truncate().text_color(a.status === "idle" && !a.focused ? t.muted : t.foreground).when(this.linkHot === a.address && /#\d+/.test(a.space_name ?? ""), el => el.underline().text_color(t.accent)).child(title))
 +        .when(this.linkHot === a.address && /#\d+/.test(a.space_name ?? ""), el => el.child(svg(LINK_ICON).size(12).flex_none().text_color(t.accent)))
          .when(full && Boolean(detail), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`· ${detail}`))))
@@ -93,7 +94,7 @@ diff -ruN a/agents.js b/agents.js
      if (rail) return ordered.map(({ agent: a }, i) => h_flex().flex_none().justify_center().child(h_flex().id(`agent-${a.address}`).w(36).h(26).px(1).gap(3)
        .rounded(6).flex_none().items_center().when(a.focused, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
 -      .tooltip(`${a.space_name} · ${a.tab_name}`).on_click(() => run("pane.focus", { pane: a.pane }))
-+      .tooltip(`${a.space_name} · ${a.tab_name}`).on_click((e) => e.modifiers?.control ? openSpaceTicket(a.space, a.address) : run("pane.focus", { pane: a.pane }))
++      .tooltip([projectOf(a.space_name), spacePurpose(a.space) ?? a.tab_name].join(" · ")).on_click((e) => e.modifiers?.control ? openSpaceTicket(a.space, a.address) : run("pane.focus", { pane: a.pane }))
        .child(h_flex().flex_1().min_w(0).justify_end().child(appIcon(a.program, 15, t) ?? div().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1))))
        .child(mark(t, a.status, true))));
  
@@ -148,7 +149,7 @@ diff -ruN a/spaces.js b/spaces.js
      return v_flex()
        .relative()
        .id(`space-${w.id}`)
-+      .tooltip([w.name, purpose].filter(Boolean).join(" · "))
++      .tooltip([project, purpose].filter(Boolean).join(" · "))
        .px(8)
        .h(tree ? 28 : 30)
        .flex_none()

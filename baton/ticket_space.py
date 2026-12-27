@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from baton.config import apply_project_overrides, find_project_entry, load_repo_config
@@ -56,7 +57,8 @@ def _move(repo: Path, number: int, title: str) -> str:
     if here is None:
         return "Herdr 창에 보이는 터미널이 아니라 티켓 space로 옮기지 않았습니다."
 
-    cfg = apply_project_overrides(load_repo_config(repo), find_project_entry(repo))
+    # 대화 중인 세션은 티켓 space로만 옮긴다. 공용 space(herdr_space)로는 옮기지 않는다.
+    cfg = replace(apply_project_overrides(load_repo_config(repo), find_project_entry(repo)), herdr_space=None)
     issue = Issue(number=number, title=title, body="", author="", labels=[], state="open", url="")
     space = _resolve_lead_space(hc, cfg, repo, issue, None, sys.stderr)
     if space is None:

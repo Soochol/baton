@@ -2,7 +2,7 @@
 
 export const projectOf = spaceName => (spaceName ?? "").replace(/\s*#\d+/, "").trim() || (spaceName ?? "");
 
-export const purposeOf = title => title.replace(/\s*#\d+$/, "").trim() || title;
+export const purposeOf = title => title.replace(/\s*(?:#\d+|\(#\d+\))$/, "").trim() || title;
 
 // "/backtest 영상 전략"처럼 빗금 명령으로 시작하는 제목은 경로가 아니다.
 export const isPath = title => /^(?:[~/]\S*|[A-Za-z]:\\.*)$/.test((title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, "").trim());

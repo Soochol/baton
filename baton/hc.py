@@ -312,6 +312,9 @@ class HcClient:
             first_tab=str(raw_tab) if isinstance(raw_tab, str) and raw_tab else None,
         )
 
+    def label(self, target: str, labels: dict[str, str]) -> None:
+        self._run(["label", target, *(f"{k}={v}" for k, v in labels.items())])
+
     def close_herdr_tab(self, tab_id: str) -> bool:
         payload = json.dumps({"id": tab_id, "confirmed": True})
         try:
