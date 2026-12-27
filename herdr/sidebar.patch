@@ -1,15 +1,43 @@
 diff -ruN a/agents.js b/agents.js
 --- a/agents.js
 +++ b/agents.js
-@@ -1,5 +1,7 @@
+@@ -1,5 +1,8 @@
  import { div, image, svg } from "gpui-kit";
  import { h_flex } from "gpui-base";
++import { isPath, projectOf, purposeOf } from "./names.js";
 +import { PrStatus } from "./pr.js";
 +import { LINK_ICON, openSpaceTicket, trackLinkHover } from "./ticket.js";
  import { agents, terminals, panes, focused, spaces, hc, run, shared, setAgentOrder, window, layoutOptions } from "herdr";
  
  const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
-@@ -89,6 +91,7 @@
+@@ -28,9 +31,9 @@
+     const lead = many ? a : leads.get(a.tab);
+     const program = lead?.program?.name;
+     const live = clean(lead?.title);
+-    const path = /^[~/]|^[A-Za-z]:\\/.test((lead?.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
++    const path = isPath(lead?.title);
+     const telling = live && live !== (lead?.terminal ?? lead?.address) && live !== program && !path && !live.includes("@") && live.toLowerCase() !== lead?.program?.key;
+-    const label = tab ? ((tab.name === program || !tab.named || many) && telling ? live : tab.name) : a.title || a.program?.name || "";
++    const label = tab ? (telling ? purposeOf(live) : tab.name) : a.title || a.program?.name || "";
+     const detail = /^\d+$/.test(label) ? null : label;
+     const key = JSON.stringify([a.space_name, detail]);
+     seen.set(key, (seen.get(key) ?? 0) + 1);
+@@ -42,6 +45,14 @@
+   return labels;
+ }
+ 
++// 에이전트가 하나뿐인 space가 지금 하는 일. 여럿이거나 알 수 없으면 null.
++export function spacePurpose(space) {
++  const members = agents().filter(a => a.space === space);
++  if (members.length !== 1) return null;
++  const { detail } = labelsFor(members).get(members[0].address);
++  return detail === members[0].program?.name ? null : detail;
++}
++
+ function age(ms) {
+   const minutes = Math.floor(ms / 60000);
+   if (minutes < 1) return "<1m";
+@@ -89,6 +100,7 @@
      catch { this.changed = {}; }
      if (!this.changed || typeof this.changed !== "object" || Array.isArray(this.changed)) this.changed = {};
  
@@ -17,7 +45,7 @@ diff -ruN a/agents.js b/agents.js
      if (persist) cx.timer.every(30000, cx => { if (window()?.visible && agents().length) cx.notify(); });
    }
  
-@@ -190,6 +193,7 @@
+@@ -190,26 +202,30 @@
        saveHelperChoices({ ...helperChoices(), [a.address]: !folded });
        cx.notify();
      };
@@ -25,7 +53,15 @@ diff -ruN a/agents.js b/agents.js
      const duration = age(now - this.changed[a.address].at);
      const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
      const pic = appIcon(a.program, 15, t);
-@@ -203,13 +207,16 @@
+     const full = byPriority || a.pinned;
+-    const title = full ? a.space_name || label : detail ?? (/^\d+$/.test(label) ? a.program?.name || label : label);
++    const title = full ? projectOf(a.space_name) || label : detail ?? (/^\d+$/.test(label) ? a.program?.name || label : label);
+     const helperStatus = members.reduce((top, kid) => urgency(kid.status) > urgency(top) ? kid.status : top, null);
+     return h_flex().id(`agent-${a.address}`).h(30).px(8).gap(7).rounded(7).flex_none().items_center()
+       .when(a.focused, el => el.bg(t.selected))
+       .hover(s => s.bg(t.hover)).cursor_pointer()
+-      .tooltip([a.space_name, detail, machine].filter(Boolean).join(" · "))
++      .tooltip([a.space_name, detail, /^\d+$/.test(a.tab_name) || a.tab_name === detail ? null : a.tab_name, machine].filter(Boolean).join(" · "))
        .on_hover((over, cx) => {
          if (over) this.hovered = a.address;
          else if (this.hovered === a.address) this.hovered = null;
@@ -44,7 +80,7 @@ diff -ruN a/agents.js b/agents.js
          .when(full && Boolean(detail), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`· ${detail}`))))
        .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
        .when(members.length > 0, el => el.child(h_flex().id(`helper-fold-${a.address}`).gap(2).flex_none().items_center()
-@@ -219,6 +226,7 @@
+@@ -219,6 +235,7 @@
            .on_click(toggle).tooltip(folded ? "Show helpers" : "Hide helpers"))
          .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11))
          .when(folded, btn => btn.child(String(members.length)))))
@@ -52,7 +88,7 @@ diff -ruN a/agents.js b/agents.js
        .when(this.hovered === a.address, el => el.child(
          div().id(`pin-${a.address}`).p(2).rounded(4).flex_none().text_color(t.dim).cursor_pointer()
            .hover(s => s.bg(t.hover).text_color(t.foreground))
-@@ -291,7 +299,7 @@
+@@ -291,7 +308,7 @@
      // A fixed cell centered in the rail: the rail is wider where window buttons sit above it.
      if (rail) return ordered.map(({ agent: a }, i) => h_flex().flex_none().justify_center().child(h_flex().id(`agent-${a.address}`).w(36).h(26).px(1).gap(3)
        .rounded(6).flex_none().items_center().when(a.focused, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
@@ -61,18 +97,62 @@ diff -ruN a/agents.js b/agents.js
        .child(h_flex().flex_1().min_w(0).justify_end().child(appIcon(a.program, 15, t) ?? div().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1))))
        .child(mark(t, a.status, true))));
  
+@@ -303,7 +320,7 @@
+       const section = state ?? "idle";
+       const id = byPriority ? `status-${section}` : `space-${agent.space}`;
+       if (groups.at(-1)?.id === id) groups.at(-1).members.push(item);
+-      else groups.push({ id, label: byPriority ? sections[section] : agent.space_name, members: [item], state: byPriority ? section : null });
++      else groups.push({ id, label: byPriority ? sections[section] : projectOf(agent.space_name), members: [item], state: byPriority ? section : null });
+     }
+     return groups.flatMap(({ id, label, members, state }) => {
+       const idle = state === "idle";
 diff -ruN a/spaces.js b/spaces.js
 --- a/spaces.js
 +++ b/spaces.js
-@@ -5,6 +5,7 @@
+@@ -5,6 +5,9 @@
  
  import { div, svg } from "gpui-kit";
  import { v_flex, h_flex } from "gpui-base";
++import { spacePurpose } from "./agents.js";
++import { projectOf, repeatsProject } from "./names.js";
 +import { LINK_ICON, openSpaceTicket, trackLinkHover } from "./ticket.js";
  import { spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";
  
  // Where a space is now: its first terminal's live folder, else where it was made.
-@@ -543,11 +544,14 @@
+@@ -498,7 +501,7 @@
+   // branch goes when the name already says it (a worktree is named after its branch),
+   // and master/main go: nearly every space is on one. When the row is full, it
+   // and the name both start from their text's width and give way in proportion.
+-  gitTail(g, tree, name, t) {
++  gitTail(g, tree, name, t, purpose) {
+     const raw = g.branch ?? "detached";
+     const fullName = name.toLowerCase();
+     const emoji = EMOJI.exec(name)?.[0];
+@@ -508,7 +511,7 @@
+       return text === fullName || text === label;
+     };
+     const branch = same(raw) || raw === "master" || raw === "main" ? "" : raw;
+-    const repo = tree || same(g.name) ? "" : g.name;
++    const repo = tree || same(g.name) || (purpose && repeatsProject(g.name, projectOf(name))) ? "" : g.name;
+     const where = [repo, branch].filter(Boolean).join(" \u00b7 ");
+     return h_flex()
+       .flex_auto()
+@@ -525,11 +528,14 @@
+ 
+   row({ w, i, g, tree }, t, fill, fromIndex, sp) {
+     const on = w.active;
++    const project = projectOf(w.name);
++    const purpose = spacePurpose(w.id);
+     const emoji = EMOJI.exec(w.name)?.[0];
+     const letters = lettersOn();
+     return v_flex()
+       .relative()
+       .id(`space-${w.id}`)
++      .tooltip([w.name, purpose].filter(Boolean).join(" · "))
+       .px(8)
+       .h(tree ? 28 : 30)
+       .flex_none()
+@@ -543,11 +549,14 @@
            .when(fromIndex < i, line => line.bottom(0))
            .when(fromIndex > i, line => line.top(0)),
        ))
@@ -89,7 +169,7 @@ diff -ruN a/spaces.js b/spaces.js
          if (this.pressed === null) return;
          const source = sp.find(s => s.id === this.pressed);
          const over = source && (source.machine ?? null) === (w.machine ?? null) ? w.id : null;
-@@ -557,6 +561,7 @@
+@@ -557,6 +566,7 @@
          }
        })
        .on_mouse_up("left", (_e, cx) => {
@@ -97,17 +177,20 @@ diff -ruN a/spaces.js b/spaces.js
          const from = this.pressed;
          const over = this.over;
          this.pressed = null;
-@@ -576,7 +581,8 @@
+@@ -576,8 +586,10 @@
            .when(!tree && letters, el => el.child(letterMark(w.name, fill, 18, 10.5)))
            .when(!tree && !letters, el => el.child(h_flex().w(15).flex_none().items_center().justify_center()
              .child(emoji ? div().text_size(13).child(emoji) : div().size(9).rounded(3).bg(fill))))
 -          .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(on ? t.foreground : t.muted).child(emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name))
-+          .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(on ? t.foreground : t.muted).when(this.linkHot === w.id && /#\d+/.test(w.name), el => el.underline().text_color(t.accent)).child(emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name))
+-          .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),
++          .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(on ? t.foreground : t.muted).when(this.linkHot === w.id && /#\d+/.test(w.name), el => el.underline().text_color(t.accent)).when(Boolean(purpose), el => el.min_w(0).max_w(112).flex_none()).child(emoji && !tree ? project.slice(emoji.length).trimStart() : project))
 +          .when(this.linkHot === w.id && /#\d+/.test(w.name), el => el.child(svg(LINK_ICON).size(12).flex_none().ml(-4).text_color(t.accent)))
-           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),
++          .when(Boolean(purpose), el => el.child(div().flex_1().min_w(0).ml(-4).truncate().text_color(t.dim).child(`· ${purpose}`)))
++          .child(g ? this.gitTail(g, tree, w.name, t, purpose).when(Boolean(purpose), el => el.flex_none()) : div().when(!purpose, el => el.flex_1())),
        );
    }
-@@ -593,7 +599,7 @@
+ 
+@@ -593,7 +605,7 @@
        .items_center()
        .when(w.active, (el) => el.bg(t.selected))
        .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))

@@ -9,7 +9,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 app="${HERDR_APP_DIR:-$HOME/.config/herdr-app}"
 mod="my-sheet-side"
 layout="my-main"
-files=("$here"/*.js "$here"/*.svg)
+files=("$here"/*.js "$here"/*.svg "$here"/session-prs.py)
 
 staging="$(mktemp -d)"
 trap 'rm -rf "$staging"' EXIT
