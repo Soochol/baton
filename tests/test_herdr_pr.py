@@ -78,7 +78,8 @@ class PrStateTest(unittest.TestCase):
         names = MODULE.parent / "names.js"
         for name, shown in (("vally #2579", "vally"), ("repo #3 제목", "repo 제목"), ("psa-stm32-firmware", "psa-stm32-firmware"), ("#7", "#7"), (None, "")):
             self.assertEqual(self.call("projectOf", name, module=names), shown)
-        self.assertEqual(self.call("purposeOf", "개장 전 응답 확인 #2588", module=names), "개장 전 응답 확인")
+        for title in ("개장 전 응답 확인 #2588", "개장 전 응답 확인 (#2588)"):
+            self.assertEqual(self.call("purposeOf", title, module=names), "개장 전 응답 확인")
         for title, path in (("~/code/app", True), ("✳ /home/dev", True), ("C:\\Program Files", True), ("/backtest 영상 전략", False), ("제목", False), (None, False)):
             self.assertEqual(self.call("isPath", title, module=names), path)
 

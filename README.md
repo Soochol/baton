@@ -89,9 +89,10 @@ required = ["ci-ok"]
 
 [workspace]
 worktrees = "../repo-wt"
-herdr_space = "my-space"
+herdr_space = "my-space" # 없으면 세션을 띄울 때 만든다
 # 티켓마다 Herdr space를 따로 만든다. {number}는 이슈 번호, {title}(선택)은 20자 안쪽으로 줄인 제목.
-# 같은 번호로 시작하는 space가 있으면 다시 쓴다. 없으면 herdr_space를 쓴다.
+# 같은 번호로 시작하는 space가 있으면 다시 쓴다. 만들지 못하면 herdr_space를 쓴다.
+# Herdr 창이 꺼져 있던 동안 뜬 세션은 창이 켜진 뒤 tick이 화면에 올린다. 세션마다 한 번만 올린다.
 # 티켓 space의 리드 탭 이름은 20자 이내 이슈 제목이다. 이슈 제목은 lint가 20자로 제한한다.
 ticket_space = "vally #{number}"
 
@@ -220,7 +221,7 @@ python3 -m unittest discover -s tests
 
 `herdr/install`을 돌리면 Herdr 사이드바의 space·에이전트 줄을 Ctrl+클릭할 때 그 티켓의 GitHub 이슈가 브라우저로 열립니다. Ctrl을 누른 채 올리면 이름에 밑줄과 링크 아이콘이 붙습니다. 이슈는 리드 터미널의 `harness.ticket` 라벨에서, 없으면 space 이름의 `#번호`와 space 폴더의 origin에서 찾습니다.
 
-space·에이전트 줄은 `프로젝트 · 세션 목적`으로 보입니다. 프로젝트는 space 이름에서 `#번호`를 뺀 것이고, 목적은 에이전트가 붙인 터미널 제목입니다. 제목이 없으면 직접 붙인 탭 이름을 씁니다. 에이전트가 여럿인 space는 Spaces 목록에 프로젝트만 나옵니다. 보이는 글자만 바꾸므로 실제 space 이름은 그대로이고, 줄에 올리면 툴팁에 나옵니다.
+space·에이전트 줄은 `프로젝트 · 세션 목적`으로 보입니다. 프로젝트는 space 이름에서 `#번호`를 뺀 것이고, 목적은 에이전트가 붙인 터미널 제목입니다. 제목이 없으면 직접 붙인 탭 이름을 씁니다. 에이전트가 여럿인 space는 Spaces 목록에 프로젝트만 나옵니다. 보이는 글자만 바꾸므로 실제 space 이름은 그대로입니다. 이름에 올리면 잘린 글자까지 툴팁에 나옵니다.
 
 에이전트 줄 오른쪽에는 그 작업의 PR 상태 아이콘과 PR 번호가 붙습니다. 올리면 PR 제목, 상태, 통과한 검사 수가 나오고, 누르면 PR이 열립니다.
 

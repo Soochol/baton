@@ -38,6 +38,8 @@ WRAP_UP_GRACE = timedelta(minutes=30)
 AGENT_ANSWER_GRACE = timedelta(minutes=20)
 NOTES_MISSING_MESSAGE = f"{NOTES_MISSING_MARKER}\n세션이 '사람이 알 것' 댓글을 남기지 않고 끝났습니다. 배포 때 할 일, 바뀐 동작, 확인하지 못한 것을 PR과 댓글에서 직접 확인하고 baton:notes를 뗍니다."
 TICKET_SPACE_TITLE_LIMIT = 20
+# 한 번 화면에 올린 세션 표시. 사용자가 화면에서 내린 세션을 다시 올리지 않게 한다.
+SHOWN_LABEL = "harness.shown"
 PLAIN_HEADER = "이 이슈를 끝까지 처리한다. 방법론 스킬 없이 이슈 본문과 아래 규칙을 따른다."
 POTETO_HEADERS = {"claude": "/pstack:poteto-mode", "agy": "/poteto-mode"}
 POTETO_HUMAN_ANSWERED_MESSAGE = "사람이 답했다. 이슈 댓글을 읽고 이어서 진행하라"
@@ -332,6 +334,18 @@ def _ticket_space_prefix(template: str, issue_number: int) -> str:
     return " ".join(head.format(number=issue_number).split())
 
 
+def _shared_space(hc: HcClient, repo_cfg: RepoConfig, repo_path: Path, known_id: str | None, err: TextIO) -> LeadSpace | None:
+    name = repo_cfg.herdr_space
+    space_id = known_id or (hc.find_herdr_space_id(name) if name else None)
+    if space_id or not name:
+        return LeadSpace(space_id) if space_id else None
+    created = hc.create_herdr_space(name, repo_path, focus=False)
+    if not created.ok or not created.id:
+        err.write(f"경고: Herdr space '{name}'를 만들지 못했습니다 ({created.error or 'id 없음'}). 화면에 올리지 못한 세션은 다음 tick에 다시 올립니다.\n")
+        return None
+    return LeadSpace(created.id, placeholder_tab=created.first_tab)
+
+
 def _resolve_lead_space(
     hc: HcClient,
     repo_cfg: RepoConfig,
@@ -340,15 +354,14 @@ def _resolve_lead_space(
     shared_space_id: str | None,
     err: TextIO,
 ) -> LeadSpace | None:
-    shared = LeadSpace(shared_space_id) if shared_space_id else None
     template = repo_cfg.ticket_space
     if template is None:
-        return shared
+        return _shared_space(hc, repo_cfg, repo_path, shared_space_id, err)
     prefix = _ticket_space_prefix(template, issue.number)
     ok, spaces, ls_err = hc.list_herdr_spaces()
     if not ok:
         err.write(f"경고: Herdr space 목록을 읽지 못해 #{issue.number} 티켓 스페이스를 정하지 못했습니다 ({ls_err}).\n")
-        return shared
+        return None
     for existing in spaces:
         name = str(existing.get("name") or "")
         if existing.get("id") and (name == prefix or name.startswith(prefix + " ")):
@@ -358,7 +371,7 @@ def _resolve_lead_space(
     if not created.ok or not created.id:
         reason = created.error or "id 없음"
         err.write(f"경고: 티켓 스페이스 '{name}'를 만들지 못했습니다 ({reason}).\n")
-        return shared
+        return _shared_space(hc, repo_cfg, repo_path, shared_space_id, err)
     return LeadSpace(created.id, per_ticket=True, placeholder_tab=created.first_tab)
 
 
@@ -375,7 +388,7 @@ def _start_lead_terminal(
     err: TextIO,
     sleep_fn: Callable[[float], None] | None,
 ) -> str:
-    run_labels = {**labels, "herdr.space": space.id} if space else dict(labels)
+    run_labels = {**labels, "herdr.space": space.id, SHOWN_LABEL: "1"} if space else dict(labels)
     run_res = hc.run(
         cmd,
         name=name,
@@ -386,15 +399,57 @@ def _start_lead_terminal(
         no_notify=True,
     )
     lead_addr = str(run_res.get("address") or run_res.get("id") or "")
-    if space is None:
-        return lead_addr
+    if space is not None:
+        _name_lead_tab(hc, lead_addr, issue, space, ticket_id, err, sleep_fn)
+    return lead_addr
+
+
+def _name_lead_tab(
+    hc: HcClient,
+    lead_addr: str,
+    issue: Issue,
+    space: LeadSpace,
+    ticket_id: str,
+    err: TextIO,
+    sleep_fn: Callable[[float], None] | None,
+) -> None:
     tab_name = ticket_tab_name(issue.title) if space.per_ticket else format_lead_tab_name(issue.number, issue.title)
     renamed = bool(lead_addr) and hc.rename_terminal_tab(lead_addr, tab_name, space_id=space.id, sleep_fn=sleep_fn)
     if not renamed:
         err.write(f"경고: {ticket_id} 리드 탭 이름을 바꾸지 못했습니다.\n")
     elif space.placeholder_tab and not hc.close_herdr_tab(space.placeholder_tab):
         err.write(f"경고: {ticket_id} 티켓 스페이스의 빈 탭을 닫지 못했습니다.\n")
-    return lead_addr
+
+
+def _is_hidden_lead(info: TerminalInfo) -> bool:
+    return "herdr.space" not in info.labels and SHOWN_LABEL not in info.labels
+
+
+def _show_hidden_lead(
+    hc: HcClient,
+    repo_cfg: RepoConfig,
+    repo_path: Path,
+    issue: Issue,
+    info: TerminalInfo,
+    shared_space_id: str | None,
+    ticket_id: str,
+    err: TextIO,
+    sleep_fn: Callable[[float], None] | None,
+) -> bool:
+    """창이 꺼져 있던 동안 뜬 세션을 화면에 올린다. 창이 아직 꺼져 있으면 조용히 다음 tick을 기다린다."""
+    if not hc.list_herdr_spaces()[0]:
+        return False
+    space = _resolve_lead_space(hc, repo_cfg, repo_path, issue, shared_space_id, err)
+    if space is None:
+        return False
+    target = info.id or info.name
+    try:
+        hc.label(target, {"herdr.space": space.id, SHOWN_LABEL: "1"})
+    except ExternalCommandError as exc:
+        err.write(f"경고: {ticket_id} 숨은 세션을 화면에 올리지 못했습니다: {exc}\n")
+        return False
+    _name_lead_tab(hc, target, issue, space, ticket_id, err, sleep_fn)
+    return True
 
 
 def _launch_poteto_session(
@@ -644,8 +699,6 @@ def _run_tick_locked(
         space_id: str | None = None
         if repo_cfg.herdr_space:
             space_id = hc.find_herdr_space_id(repo_cfg.herdr_space)
-            if space_id is None:
-                err.write(f"경고: herdr_space '{repo_cfg.herdr_space}'의 id를 찾지 못했습니다. 라벨 없이 띄웁니다.\n")
 
         repo_bundles.append((repo_path, repo_cfg, repo_slug, repo_owner, issues, closed_targets, space_id))
 
@@ -776,6 +829,11 @@ def _run_tick_locked(
             if on_orca and repo_slug in orca_unreachable:
                 decisions.append(TickDecision(ticket_id, "skip", "Orca에 연결하지 못함", repo_path, issue.number, stage))
                 continue
+
+            lead_info = live_lead_details.get(ticket_id)
+            if not dry_run and not on_orca and lead_info is not None and _is_hidden_lead(lead_info):
+                if _show_hidden_lead(hc, repo_cfg, repo_path, issue, lead_info, space_id, ticket_id, err, tab_rename_sleep_fn):
+                    decisions.append(TickDecision(ticket_id, "show", "숨은 세션을 Herdr 화면에 올림", repo_path, issue.number, stage))
 
             if stage == "baton:impl":
                 if "baton:human" in issue.labels:
