@@ -264,16 +264,21 @@ class FollowupTest(AgentTestCase):
         self.assertEqual(self.show_popup.call_args.args[1], "#5 제목 5\n#4 제목 4")
         self.assertEqual(sorted(agents.load_book("reo").reviewed[SLUG]), [1, 2, 3, 4, 5])
 
-    def test_only_the_bigger_model_starts_a_risky_issue(self) -> None:
-        gh = FakeGitHub(issue(1, "baton:followup", text=body(risk="사용자 자료")), issue(2, "baton:followup"))
-        asked = self.run_event(
-            gh, Event(FOLLOWUP, SLUG), {"decisions": [self.decide(1, "start"), self.decide(2, "start")]}, {"decisions": []},
-        )
-        self.assertEqual([model for model, _ in asked], ["sonnet", "opus"])
-        self.assertNotIn("정할 이슈 #2", asked[1][1])
-        self.assertNotIn("baton:ready", gh.issues[1].labels)
-        self.assertIn("baton:ready", gh.issues[2].labels)
-        self.assertEqual(agents.load_book("reo").reviewed[SLUG], [2])
+    def test_only_the_bigger_model_starts_or_closes_a_risky_issue(self) -> None:
+        for action in ("start", "close"):
+            with self.subTest(action):
+                gh = FakeGitHub(issue(1, "baton:followup", text=body(risk="사용자 자료")), issue(2, "baton:followup"))
+                agents.agent_state_dir("reo").mkdir(parents=True, exist_ok=True)
+                agents.save_book("reo", agents.Book())
+                asked = self.run_event(
+                    gh, Event(FOLLOWUP, SLUG), {"decisions": [self.decide(1, action), self.decide(2, "start")]}, {"decisions": []},
+                )
+                self.assertEqual([model for model, _ in asked], ["sonnet", "opus"])
+                self.assertNotIn("정할 이슈 #2", asked[1][1])
+                self.assertNotIn("baton:ready", gh.issues[1].labels)
+                self.assertNotIn(1, gh.closed)
+                self.assertIn("baton:ready", gh.issues[2].labels)
+                self.assertEqual(agents.load_book("reo").reviewed[SLUG], [2])
 
     def test_does_not_start_a_malformed_issue(self) -> None:
         gh = FakeGitHub(issue(1, "baton:followup", text="## 위험\n없음\n"))

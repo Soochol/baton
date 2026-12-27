@@ -268,7 +268,7 @@ def review_followups(desk: Desk, event: Event) -> None:
     decisions = picked(desk.decide(event, _followup_material(desk, list(batch.values()), waiting), followup_schema(False)), batch)
     hard = {
         number: batch[number] for number, item in decisions.items()
-        if item["action"] == HARD or (item["action"] == "start" and risk_of(batch[number].body) != NO_RISK)
+        if item["action"] == HARD or (item["action"] != LEAVE and risk_of(batch[number].body) != NO_RISK)
     }
     if hard:
         for number in hard:

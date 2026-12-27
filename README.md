@@ -148,7 +148,7 @@ ticket_space = "vally #{number}"
 | `followup` | 새 보류 이슈가 있을 때 `followup_every`마다 한 번 | 시작, 닫기, 합치기, 사용자에게 남김 |
 
 - 설정은 `~/.config/baton/agents/agents.toml`(`BATON_AGENTS_DIR`로 경로 변경), 지시문은 같은 폴더의 `common.md`와 `<이름>.md`입니다.
-- 어려운 결정은 `model`이 `opus`로 넘기고 `hard_model`이 다시 정합니다. `## 위험`이 `없음`이 아닌 보류 이슈는 `hard_model`만 시작시킬 수 있습니다.
+- 어려운 결정은 `model`이 `opus`로 넘기고 `hard_model`이 다시 정합니다. `## 위험`이 `없음`이 아닌 보류 이슈는 `hard_model`만 시작시키거나 닫거나 합칠 수 있습니다.
 - 저장소 주인이 쓴 이슈와 댓글만 읽습니다. 코드는 `origin/main`을 꺼낸 읽기용 폴더에서 봅니다.
 - 하루 `max_runs_per_day`번을 넘으면 멈추고 화면에 알립니다. 기록은 `~/.local/state/baton/agents/<이름>/runs.jsonl`입니다.
 
