@@ -8,6 +8,8 @@ from typing import Sequence
 
 from dataclasses import replace
 
+from baton.agent_run import run_agent
+from baton.agents import EVENT_KINDS, Event, find_agent, report_lines, switch_agent
 from baton.answer import answer_ticket, ask_human
 from baton.config import (
     LEAD_LABEL_CHOICES,
@@ -311,6 +313,22 @@ def _cmd_tick(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_agents_show(args: argparse.Namespace) -> int:
+    for line in report_lines(detail=True) or ["등록된 에이전트가 없습니다."]:
+        sys.stdout.write(f"{line}\n")
+    return 0
+
+
+def _cmd_agents_switch(args: argparse.Namespace) -> int:
+    switch_agent(args.name, args.agents_command == "on")
+    return _cmd_agents_show(args)
+
+
+def _cmd_agents_run(args: argparse.Namespace) -> int:
+    run_agent(find_agent(args.name), Event(args.event, args.repo, args.issue), sys.stdout)
+    return 0
+
+
 def _cmd_status(args: argparse.Namespace) -> int:
     projects_path = Path(args.projects).expanduser() if args.projects else None
     collect_status(projects_path=projects_path)
@@ -459,6 +477,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_status = sub.add_parser("status", help="진행 중인 티켓 상태 조회")
     p_status.add_argument("--projects", help="projects.toml 경로(선택)")
     p_status.set_defaults(func=_cmd_status)
+
+    p_agents = sub.add_parser("agents", help="판단이 필요할 때만 깨우는 관리 에이전트의 한 일과 토큰 보기, 켜고 끄기")
+    p_agents.set_defaults(func=_cmd_agents_show)
+    agents_sub = p_agents.add_subparsers(dest="agents_command")
+    for switch, text in (("on", "켠다"), ("off", "끈다")):
+        p_switch = agents_sub.add_parser(switch, help=f"에이전트를 {text}")
+        p_switch.add_argument("name", help="에이전트 이름")
+        p_switch.set_defaults(func=_cmd_agents_switch)
+    p_agents_run = agents_sub.add_parser("run", help="일 하나를 판단하게 한다. tick이 부른다")
+    p_agents_run.add_argument("name", help="에이전트 이름")
+    p_agents_run.add_argument("event", choices=EVENT_KINDS, help="깨우는 까닭")
+    p_agents_run.add_argument("repo", help="저장소 owner/name")
+    p_agents_run.add_argument("--issue", type=int, default=0, help="question이면 이슈 번호")
+    p_agents_run.set_defaults(func=_cmd_agents_run)
 
     p_setup = sub.add_parser("setup", help="리드 에이전트와 모델을 사용자 설정으로 바꾸기")
     setup_sub = p_setup.add_subparsers(dest="setup_command", required=True)
