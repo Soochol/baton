@@ -153,7 +153,17 @@ class WakeTest(AgentTestCase):
         gh = FakeGitHub(issue(7, "baton:impl", "baton:human", author="stranger"), issue(8, "baton:followup", author="stranger"))
         self.assertEqual(self.wake(gh), [])
 
-    def test_looks_at_held_issues_every_six_hours_only_when_there_is_a_new_one(self) -> None:
+    def test_wakes_at_once_for_each_new_held_issue(self) -> None:
+        gh = FakeGitHub(issue(8, "baton:followup"))
+        self.assertEqual(self.wake(gh)[:1], [FOLLOWUP])
+        book = agents.load_book("reo")
+        book.reviewed[SLUG] = [8]
+        agents.save_book("reo", book)
+        self.assertEqual(self.wake(gh, 1), [])
+        gh.issues[9] = issue(9, "baton:followup")
+        self.assertEqual([self.wake(gh, minutes)[:1] for minutes in (2, 3)], [[FOLLOWUP], []])
+
+    def test_retries_a_held_issue_left_undecided_only_after_the_interval(self) -> None:
         gh = FakeGitHub(issue(8, "baton:followup"))
         self.assertEqual([self.wake(gh, minutes)[:1] for minutes in (0, 359, 360)], [[FOLLOWUP], [], [FOLLOWUP]])
         book = agents.load_book("reo")

@@ -73,6 +73,7 @@ class Book:
     questions: dict[str, int] = field(default_factory=dict)
     broken_mains: dict[str, dict[str, Any]] = field(default_factory=dict)
     reviewed: dict[str, list[int]] = field(default_factory=dict)
+    offered: dict[str, list[int]] = field(default_factory=dict)
     followup_at: dict[str, str] = field(default_factory=dict)
     patrolled_on: dict[str, str] = field(default_factory=dict)
     limit_alerted_on: str = ""
@@ -276,13 +277,16 @@ def _question_event(book: Book, repo: WatchedRepo) -> Event | None:
 
 
 def _followup_event(gh: GitHubClient, agent: AgentSettings, book: Book, repo: WatchedRepo, now: datetime) -> Event | None:
-    last = parse_iso_utc(book.followup_at.get(repo.slug, ""))
-    if last is not None and now - last < agent.followup_every:
-        return None
     held = [issue.number for issue in held_followups(gh, repo.slug, repo.owner)]
     book.reviewed[repo.slug] = [number for number in book.reviewed.get(repo.slug, []) if number in held]
-    if set(held) <= set(book.reviewed[repo.slug]):
+    undecided = [number for number in held if number not in book.reviewed[repo.slug]]
+    if not undecided:
         return None
+    last = parse_iso_utc(book.followup_at.get(repo.slug, ""))
+    nothing_new = set(undecided) <= set(book.offered.get(repo.slug, []))
+    if nothing_new and last is not None and now - last < agent.followup_every:
+        return None
+    book.offered[repo.slug] = undecided
     book.followup_at[repo.slug] = now.isoformat()
     return Event(FOLLOWUP, repo.slug)
 

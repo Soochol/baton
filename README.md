@@ -145,7 +145,7 @@ ticket_space = "vally #{number}"
 |---|---|---|
 | `main_broken` | main 최신 커밋의 `[checks] required`가 실패할 때. 고치는 이슈가 열려 있으면 다시 깨우지 않는다 | 되돌리는 이슈나 고치는 이슈를 바로 시작, 할 일 없음, 사용자에게 남김 |
 | `question` | 진행 중인 티켓에 `baton:human`이 붙었을 때. 실패하면 한 번 더 | 답, 사용자에게 남김 |
-| `followup` | 새 보류 이슈가 있을 때 `followup_every`마다 한 번 | 시작, 닫기, 합치기, 사용자에게 남김 |
+| `followup` | 새 보류 이슈가 있으면 바로. 깨웠는데도 정하지 못한 이슈는 `followup_every`가 지나야 다시 | 시작, 닫기, 합치기, 사용자에게 남김 |
 | `patrol` | 하루 한 번 `patrol_at` 뒤 3시간 안에 `patrol_command`를 돌리고, 명령이 무언가 출력했을 때만 | 보류 이슈 최대 2건, 이슈 없음 |
 
 - 설정은 `~/.config/baton/agents/agents.toml`(`BATON_AGENTS_DIR`로 경로 변경), 지시문은 같은 폴더의 `common.md`와 `<이름>.md`입니다.
@@ -162,7 +162,7 @@ repos = ["owner/name"]
 model = "sonnet"
 hard_model = "opus"
 wake_on = ["main_broken", "question", "followup"]
-followup_every = "6h"
+followup_every = "6h"  # 정하지 못한 보류 이슈를 다시 볼 간격
 max_runs_per_day = 20
 read_dirs = []   # 저장소 밖에서 읽게 할 폴더
 runner = "orca"  # 에이전트가 올린 이슈를 띄울 곳. 생략하면 Herdr
