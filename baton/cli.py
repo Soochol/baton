@@ -325,7 +325,7 @@ def _cmd_agents_switch(args: argparse.Namespace) -> int:
 
 
 def _cmd_agents_run(args: argparse.Namespace) -> int:
-    run_agent(find_agent(args.name), Event(args.event, args.repo, args.issue), sys.stdout)
+    run_agent(find_agent(args.name), Event(args.event, args.repo, args.issue, args.patrol), sys.stdout)
     return 0
 
 
@@ -490,6 +490,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_agents_run.add_argument("event", choices=EVENT_KINDS, help="깨우는 까닭")
     p_agents_run.add_argument("repo", help="저장소 owner/name")
     p_agents_run.add_argument("--issue", type=int, default=0, help="question이면 이슈 번호")
+    p_agents_run.add_argument("--patrol", default="", help="patrol이면 점검 이름")
     p_agents_run.set_defaults(func=_cmd_agents_run)
 
     p_setup = sub.add_parser("setup", help="리드 에이전트와 모델을 사용자 설정으로 바꾸기")

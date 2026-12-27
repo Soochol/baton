@@ -23,7 +23,7 @@ FOLLOWUP = "followup"
 PATROL = "patrol"
 DEFAULT_WAKE_ON = (MAIN_BROKEN, QUESTION, FOLLOWUP)
 EVENT_KINDS = (*DEFAULT_WAKE_ON, PATROL)
-PATROL_WINDOW = timedelta(hours=3)
+DEFAULT_PATROL_ISSUES = 2
 FOLLOWUP_LABEL = "baton:followup"
 HUMAN_LABEL = "baton:human"
 MAX_QUESTION_TRIES = 2
@@ -31,6 +31,16 @@ RECENT_ACTIONS = 10
 _AGENT_NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 _CLOCK_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 _DURATION_RE = re.compile(r"^(\d+)([mh])$")
+
+
+@dataclass(frozen=True)
+class Patrol:
+    name: str
+    repo_slug: str
+    at: time
+    until: time
+    command: tuple[str, ...]
+    max_issues: int = DEFAULT_PATROL_ISSUES
 
 
 @dataclass(frozen=True)
@@ -45,8 +55,7 @@ class AgentSettings:
     followup_every: timedelta
     max_runs_per_day: int
     read_dirs: tuple[Path, ...] = ()
-    patrol_at: time | None = None
-    patrol_command: tuple[str, ...] = ()
+    patrols: tuple[Patrol, ...] = ()
     runner: str | None = None
 
 
@@ -64,6 +73,7 @@ class Event:
     kind: str
     repo_slug: str
     number: int = 0
+    patrol: str = ""
 
 
 @dataclass
@@ -88,13 +98,40 @@ def agent_state_dir(name: str) -> Path:
     return baton_state_dir() / "agents" / name
 
 
+def _is_strings(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) and item.strip() for item in value)
+
+
+def _parse_patrol(owner: str, raw: object, repos: Sequence[str], path: Path) -> Patrol:
+    if not isinstance(raw, dict) or not isinstance(name := raw.get("name"), str) or not _AGENT_NAME_RE.match(name):
+        raise ConfigError(f"{owner}.patrols에는 영문소문자 name이 필요합니다: {path}")
+    unknown = sorted(set(raw) - {"name", "repo", "at", "until", "command", "max_issues"})
+    if unknown:
+        raise ConfigError(f"{owner}.patrols의 {name}에 모르는 설정이 있습니다: {', '.join(unknown)}: {path}")
+    clocks = [_CLOCK_RE.match(value) if isinstance(value := raw.get(key), str) else None for key in ("at", "until")]
+    if None in clocks:
+        raise ConfigError(f"{owner}.patrols의 {name}은 at과 until을 '04:30'처럼 적습니다: {path}")
+    at, until = (time(int(clock[1]), int(clock[2])) for clock in clocks if clock)
+    if at >= until:
+        raise ConfigError(f"{owner}.patrols의 {name}은 until이 at보다 늦어야 합니다: {path}")
+    if raw.get("repo") not in repos:
+        raise ConfigError(f"{owner}.patrols의 {name}은 repo를 {owner}.repos에서 고릅니다: {path}")
+    command = raw.get("command")
+    if not command or not _is_strings(command):
+        raise ConfigError(f"{owner}.patrols의 {name}은 command가 비어 있지 않은 문자열 리스트여야 합니다: {path}")
+    limit = raw.get("max_issues", DEFAULT_PATROL_ISSUES)
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        raise ConfigError(f"{owner}.patrols의 {name}은 max_issues가 1 이상의 정수여야 합니다: {path}")
+    return Patrol(name, raw["repo"], at, until, tuple(command), limit)
+
+
 def _parse_agent(name: str, raw: object, path: Path) -> AgentSettings:
     if not _AGENT_NAME_RE.match(name) or not isinstance(raw, dict):
         raise ConfigError(f"에이전트는 [영문소문자 이름] 테이블이어야 합니다 (현재: {name!r}): {path}")
 
     def strings(key: str) -> tuple[str, ...]:
         value = raw.get(key, [])
-        if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
+        if not _is_strings(value):
             raise ConfigError(f"{name}.{key}는 문자열 리스트여야 합니다: {path}")
         return tuple(value)
 
@@ -109,13 +146,15 @@ def _parse_agent(name: str, raw: object, path: Path) -> AgentSettings:
     unknown = [kind for kind in wake_on if kind not in EVENT_KINDS]
     if unknown:
         raise ConfigError(f"{name}.wake_on은 {', '.join(EVENT_KINDS)} 중에서 고릅니다 (현재: {', '.join(unknown)}): {path}")
-    patrol_at = raw.get("patrol_at")
-    clock = _CLOCK_RE.match(patrol_at) if isinstance(patrol_at, str) else None
-    if patrol_at is not None and clock is None:
-        raise ConfigError(f"{name}.patrol_at은 '04:30'처럼 적습니다: {path}")
-    patrol_command = strings("patrol_command")
-    if PATROL in wake_on and not (clock and patrol_command):
-        raise ConfigError(f"{name}.wake_on에 {PATROL}이 있으면 patrol_at과 patrol_command가 필요합니다: {path}")
+    repos = strings("repos")
+    raw_patrols = raw.get("patrols", [])
+    if not isinstance(raw_patrols, list):
+        raise ConfigError(f"{name}의 점검은 [[{name}.patrols]]로 적습니다: {path}")
+    patrols = tuple(_parse_patrol(name, item, repos, path) for item in raw_patrols)
+    if len({patrol.name for patrol in patrols}) != len(patrols):
+        raise ConfigError(f"{name}.patrols의 name이 겹칩니다: {path}")
+    if (PATROL in wake_on) != bool(patrols):
+        raise ConfigError(f"{name}.wake_on의 {PATROL}과 [[{name}.patrols]]는 함께 적습니다: {path}")
     enabled = raw.get("enabled", False)
     limit = raw.get("max_runs_per_day", 20)
     if not isinstance(enabled, bool) or not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
@@ -127,15 +166,14 @@ def _parse_agent(name: str, raw: object, path: Path) -> AgentSettings:
         name=name,
         title=texts["title"],
         enabled=enabled,
-        repos=strings("repos"),
+        repos=repos,
         model=texts["model"],
         hard_model=texts["hard_model"],
         wake_on=wake_on,
         followup_every=timedelta(minutes=int(every[1]) * (60 if every[2] == "h" else 1)),
         max_runs_per_day=limit,
         read_dirs=tuple(Path(item).expanduser() for item in strings("read_dirs")),
-        patrol_at=time(int(clock[1]), int(clock[2])) if clock else None,
-        patrol_command=patrol_command,
+        patrols=patrols,
         runner=runner,
     )
 
@@ -291,15 +329,13 @@ def _followup_event(gh: GitHubClient, agent: AgentSettings, book: Book, repo: Wa
     return Event(FOLLOWUP, repo.slug)
 
 
-def _patrol_event(agent: AgentSettings, book: Book, repo: WatchedRepo, now: datetime) -> Event | None:
-    if agent.patrol_at is None:
-        return None
-    local = now.astimezone()
-    due = local.replace(hour=agent.patrol_at.hour, minute=agent.patrol_at.minute, second=0, microsecond=0)
-    if not due <= local < due + PATROL_WINDOW or book.patrolled_on.get(repo.slug) == _local_day(now):
-        return None
-    book.patrolled_on[repo.slug] = _local_day(now)
-    return Event(PATROL, repo.slug)
+def _patrol_event(agent: AgentSettings, book: Book, now: datetime) -> Event | None:
+    today, clock = _local_day(now), now.astimezone().time()
+    for patrol in agent.patrols:
+        if patrol.at <= clock < patrol.until and book.patrolled_on.get(patrol.name) != today:
+            book.patrolled_on[patrol.name] = today
+            return Event(PATROL, patrol.repo_slug, patrol=patrol.name)
+    return None
 
 
 def _next_event(gh: GitHubClient, agent: AgentSettings, book: Book, repos: Sequence[WatchedRepo], now: datetime) -> Event | None:
@@ -316,15 +352,13 @@ def _next_event(gh: GitHubClient, agent: AgentSettings, book: Book, repos: Seque
         for repo in mine:
             if event := _followup_event(gh, agent, book, repo, now):
                 return event
-    if PATROL in agent.wake_on:
-        for repo in mine:
-            if event := _patrol_event(agent, book, repo, now):
-                return event
-    return None
+    return _patrol_event(agent, book, now)
 
 
 def spawn_agent(agent: AgentSettings, event: Event) -> None:
     command = [str(BATON_ROOT / "bin" / "baton"), "agents", "run", agent.name, event.kind, event.repo_slug, "--issue", str(event.number)]
+    if event.patrol:
+        command += ["--patrol", event.patrol]
     with (agent_state_dir(agent.name) / "last-run.log").open("w", encoding="utf-8") as log:
         subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
