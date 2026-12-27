@@ -7,7 +7,7 @@ import os
 import re
 import subprocess
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator, Sequence, TextIO
 
@@ -20,12 +20,16 @@ from baton.ticket_state import current_stage, load_json
 QUESTION = "question"
 MAIN_BROKEN = "main_broken"
 FOLLOWUP = "followup"
-EVENT_KINDS = (MAIN_BROKEN, QUESTION, FOLLOWUP)
+PATROL = "patrol"
+DEFAULT_WAKE_ON = (MAIN_BROKEN, QUESTION, FOLLOWUP)
+EVENT_KINDS = (*DEFAULT_WAKE_ON, PATROL)
+PATROL_WINDOW = timedelta(hours=3)
 FOLLOWUP_LABEL = "baton:followup"
 HUMAN_LABEL = "baton:human"
 MAX_QUESTION_TRIES = 2
 RECENT_ACTIONS = 10
 _AGENT_NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
+_CLOCK_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 _DURATION_RE = re.compile(r"^(\d+)([mh])$")
 
 
@@ -41,6 +45,8 @@ class AgentSettings:
     followup_every: timedelta
     max_runs_per_day: int
     read_dirs: tuple[Path, ...] = ()
+    patrol_at: time | None = None
+    patrol_command: tuple[str, ...] = ()
     runner: str | None = None
 
 
@@ -68,6 +74,7 @@ class Book:
     broken_mains: dict[str, dict[str, Any]] = field(default_factory=dict)
     reviewed: dict[str, list[int]] = field(default_factory=dict)
     followup_at: dict[str, str] = field(default_factory=dict)
+    patrolled_on: dict[str, str] = field(default_factory=dict)
     limit_alerted_on: str = ""
 
 
@@ -97,10 +104,17 @@ def _parse_agent(name: str, raw: object, path: Path) -> AgentSettings:
     every = _DURATION_RE.match(texts["followup_every"])
     if every is None:
         raise ConfigError(f"{name}.followup_every는 '30m'이나 '6h'처럼 적습니다: {path}")
-    wake_on = strings("wake_on") or EVENT_KINDS
+    wake_on = strings("wake_on") or DEFAULT_WAKE_ON
     unknown = [kind for kind in wake_on if kind not in EVENT_KINDS]
     if unknown:
         raise ConfigError(f"{name}.wake_on은 {', '.join(EVENT_KINDS)} 중에서 고릅니다 (현재: {', '.join(unknown)}): {path}")
+    patrol_at = raw.get("patrol_at")
+    clock = _CLOCK_RE.match(patrol_at) if isinstance(patrol_at, str) else None
+    if patrol_at is not None and clock is None:
+        raise ConfigError(f"{name}.patrol_at은 '04:30'처럼 적습니다: {path}")
+    patrol_command = strings("patrol_command")
+    if PATROL in wake_on and not (clock and patrol_command):
+        raise ConfigError(f"{name}.wake_on에 {PATROL}이 있으면 patrol_at과 patrol_command가 필요합니다: {path}")
     enabled = raw.get("enabled", False)
     limit = raw.get("max_runs_per_day", 20)
     if not isinstance(enabled, bool) or not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
@@ -119,6 +133,8 @@ def _parse_agent(name: str, raw: object, path: Path) -> AgentSettings:
         followup_every=timedelta(minutes=int(every[1]) * (60 if every[2] == "h" else 1)),
         max_runs_per_day=limit,
         read_dirs=tuple(Path(item).expanduser() for item in strings("read_dirs")),
+        patrol_at=time(int(clock[1]), int(clock[2])) if clock else None,
+        patrol_command=patrol_command,
         runner=runner,
     )
 
@@ -271,6 +287,17 @@ def _followup_event(gh: GitHubClient, agent: AgentSettings, book: Book, repo: Wa
     return Event(FOLLOWUP, repo.slug)
 
 
+def _patrol_event(agent: AgentSettings, book: Book, repo: WatchedRepo, now: datetime) -> Event | None:
+    if agent.patrol_at is None:
+        return None
+    local = now.astimezone()
+    due = local.replace(hour=agent.patrol_at.hour, minute=agent.patrol_at.minute, second=0, microsecond=0)
+    if not due <= local < due + PATROL_WINDOW or book.patrolled_on.get(repo.slug) == _local_day(now):
+        return None
+    book.patrolled_on[repo.slug] = _local_day(now)
+    return Event(PATROL, repo.slug)
+
+
 def _next_event(gh: GitHubClient, agent: AgentSettings, book: Book, repos: Sequence[WatchedRepo], now: datetime) -> Event | None:
     mine = [repo for repo in repos if repo.slug in agent.repos]
     if MAIN_BROKEN in agent.wake_on:
@@ -284,6 +311,10 @@ def _next_event(gh: GitHubClient, agent: AgentSettings, book: Book, repos: Seque
     if FOLLOWUP in agent.wake_on:
         for repo in mine:
             if event := _followup_event(gh, agent, book, repo, now):
+                return event
+    if PATROL in agent.wake_on:
+        for repo in mine:
+            if event := _patrol_event(agent, book, repo, now):
                 return event
     return None
 
