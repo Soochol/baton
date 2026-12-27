@@ -244,7 +244,7 @@ def _cmd_ask(args: argparse.Namespace) -> int:
     if error:
         sys.stderr.write(f"오류: {error}\n")
         return 1
-    sys.stdout.write(f"물음: {repo_slug}#{number}. 턴을 끝냅니다. 답이 오면 baton이 이 세션에 알립니다.\n")
+    sys.stdout.write(f"물음: {repo_slug}#{number}. 사용자 화면에 알림이 갑니다. 답과 상관없는 일을 마저 하고 턴을 끝냅니다. 답이 오면 baton이 이 세션에 알립니다.\n")
     return 0
 
 
@@ -424,7 +424,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_ask = sub.add_parser("ask", help="세션이 혼자 정할 수 없는 것을 이슈에 묻고 멈춘다")
     p_ask.add_argument("ticket", help="티켓 식별자 (<owner/name>#<번호>)")
-    p_ask.add_argument("--file", required=True, help="질문, 선택지, 추천안을 적은 파일")
+    p_ask.add_argument("--file", required=True, help="첫 줄 '질문: 한 문장', 다음 줄 '추천: 한 문장', 그 아래에 선택지와 이유를 적은 파일")
     p_ask.set_defaults(func=_cmd_ask)
 
     p_followup = sub.add_parser("followup", help="이 티켓에서 찾은 다른 할 일을 후속 이슈로 올리는 법을 출력한다")

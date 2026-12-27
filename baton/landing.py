@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Sequence
 
+from baton.alert import QUESTION_PREFIX
 from baton.config import RepoConfig, default_issues_root
 from baton.github import CheckRunInfo, ExternalCommandError, GitClient, GitHubClient, Issue, PullRequest
 from baton.hc import HcClient, TerminalInfo
@@ -310,7 +311,7 @@ class LandingDesk:
     def _ask_human(self, number: int, landing: Landing, question: str) -> LandingStep:
         if self._dry_run:
             return LandingStep("would_ask", question)
-        self._gh.add_comment(self._slug, number, question)
+        self._gh.add_comment(self._slug, number, f"{QUESTION_PREFIX} {question}")
         self._gh.edit_issue_labels(self._slug, number, add=[IMPL_LABEL, *HUMAN_LABELS], remove=[LAND_LABEL])
         self._save(number, replace(landing, state=RETURNED, stage=IMPL_LABEL, label_missing=False, ejections=0))
         return LandingStep("ask", question)

@@ -8,6 +8,7 @@ GitHub 이슈 티켓을 받아 에이전트 세션을 띄우고, 세션이 넘�
 - `baton/config.py`: `projects.toml`, `lead.toml`, 저장소 `baton.toml` 읽기
 - `baton/issue.py`: 이슈 형식 검사(`lint`) 및 등록(`create`)
 - `baton/answer.py`: 세션의 질문에 답하고 `baton:human` 떼기
+- `baton/alert.py`: 답을 기다리는 질문을 PC 화면에 알리기
 - `baton/notes.py`: "사람이 알 것" 댓글 읽기·남기기와 `baton:notes` 모아 보기
 - `baton/direct.py`: 대화 중인 세션이 직접 구현하는 이슈의 등록과 마무리
 - `baton/landing.py`: 세션이 넘긴 PR의 머지 확인, 마무리, 돌려주기(`land`)
@@ -120,6 +121,7 @@ ticket_space = "vally #{number}"
 - 지시문과 규칙: 첫 줄은 claude면 `/pstack:poteto-mode`, agy면 `/poteto-mode`이고, 저장소·이슈 번호·제목·본문 뒤에 `roles/work.md`를 붙입니다. 작업 폴더 문장은 `roles/place.md`에서 띄우는 곳(Herdr, Orca, 이어받기)에 맞는 줄을 골라 넣고, poteto 흐름이면 `roles/flow-poteto.md`를 뒤에 붙입니다. `baton direct start`도 같은 `work.md`를 출력하므로, baton이 띄운 세션과 직접 구현하는 세션이 같은 규칙을 받습니다. 세션이 물을 때는 `baton ask`가 댓글과 `baton:human`·`baton:needs-you`를 붙이고, 후속 이슈를 올리는 법은 `baton followup`이 출력합니다.
 - 머지 방식(`[merge]`): 세션은 PR을 올리고 `baton land`로 넘긴 뒤 끝나고, 머지를 기다리지 않습니다. `method = "queue"`(기본, `label = "queue"`)이면 `land`가 그 라벨을 붙여 머지 큐에 올립니다. `method = "direct"`이면 `[checks] required`가 모두 통과했을 때 tick이 넘긴 커밋을 `gh pr merge --squash --match-head-commit`으로 머지합니다.
 - `baton:ready`: `baton:impl`이고 세션 터미널이 살아 있는 티켓 기준 동시 상한(20)을 지킨 뒤, 저장소 경로(`projects.toml` 경로)를 `cwd`로 `hc` 터미널을 먼저 띄우고 성공하면 `baton:ready`를 떼고 `baton:impl`을 붙입니다(라벨 변경 실패 시 터미널을 정리). worktree와 브랜치는 세션이 만듭니다.
+- `baton:human` 알림: tick이 이 라벨이 붙은 진행 중 티켓을 보면 `notify-send`로 질문과 추천안을 띄우고, 떼어질 때까지 30분마다 같은 알림을 다시 띄웁니다(`baton/alert.py`의 `REMIND_EVERY`). 문장은 `baton ask` 파일의 첫 두 줄(`질문:`, `추천:`)이고, 두 줄이 없으면 `ask`가 거절합니다. 알림을 못 띄우면 경고를 남기고 다음 tick에 다시 합니다.
 - `baton:human` 해제: 세션이 `baton:human`을 붙였다가 사람이 떼면(`baton answer`가 답 댓글과 함께 뗀다), 세션 터미널이 살아 있을 때는 `"사람이 답했다. 이슈 댓글을 읽고 이어서 진행하라"`를 `hc send`로 전송하고, 죽었으면 같은 지시문 뒤에 `"이어서 진행, 이슈 댓글과 PR 상태부터 확인"`을 붙여 새 세션을 띄웁니다.
 - 이슈가 닫히면(`state = "closed"`, PR의 `Closes`로 닫힌 경우 포함) 해당 세션 터미널을 정리하고 `baton:impl` 라벨을 뗍니다. 세션이 살아 있으면 "사람이 알 것" 댓글이 올라올 때까지 기다리고, 닫힌 지 30분이 지나면 댓글이 없어도 정리합니다. 완료 없이(`NOT_PLANNED`) 닫힌 이슈는 기다리지 않습니다. 열려 있는 동안에는 종료된 터미널을 지우지 않습니다.
 - `baton status`와 `baton setup show`에서 흐름·에이전트·모델을 확인할 수 있습니다.
