@@ -14,7 +14,9 @@ from baton.agents import WatchedRepo, answers_questions, load_agents, report_lin
 from baton.alert import alert_waiting_question, forget_alert
 from baton.config import (
     ConfigError,
+    HERDR_RUNNER,
     ORCA_LABEL,
+    ORCA_RUNNER,
     PLAIN_MODE,
     LeadConfig,
     ProjectEntry,
@@ -31,6 +33,7 @@ from baton.notes import HUMAN_NOTES_MARKER, NOTES_LABEL, NOTES_MISSING_MARKER
 from baton.orca import OrcaClient, OrcaSession, forget_session, load_sessions, save_session
 from baton.redact import redact_secrets
 from baton.rules import flow_rules, place_rule, work_rules
+from baton.runner import RUNNER_NAMES
 from baton.ticket_state import STAGE_LABELS, current_stage, ensure_issue_dir, issue_dir_path, load_json
 
 MAX_CONCURRENT_LEADS = 10
@@ -1252,8 +1255,8 @@ def collect_status(
                     lead_status = f"{lead.mode} ({lead.agent}/{lead.model}: {raw_lead_status})"
                 except ConfigError as exc:
                     lead_status = f"{exc} ({raw_lead_status})"
-            if ORCA_LABEL in issue.labels or issue.number in orca_sessions:
-                lead_status = f"{lead_status} · Orca"
+            on_orca = ORCA_LABEL in issue.labels or issue.number in orca_sessions
+            lead_status = f"{lead_status} · {RUNNER_NAMES[ORCA_RUNNER if on_orca else HERDR_RUNNER]}"
             if stage == "baton:ready":
                 ready_lint = lint_issue(issue.body, allowed_risks=repo_cfg.issue_risks if repo_cfg else None)
                 waiting = predecessor_wait_reason(gh, repo_slug, issue.number, ready_lint.issue.predecessors) if ready_lint.issue else None

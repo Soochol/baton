@@ -282,7 +282,7 @@ class OrcaTickTest(IsolatedTickTestCase):
 
 
 class OrcaClientTest(IsolatedTickTestCase):
-    def test_followup_of_an_orca_ticket_also_runs_on_orca(self) -> None:
+    def test_followup_runs_where_its_origin_is_labelled_to_run(self) -> None:
         created: list[list[str]] = []
         origin_labels: list[dict[str, str]] = []
 
@@ -290,7 +290,7 @@ class OrcaClientTest(IsolatedTickTestCase):
             if cmd[:3] == ["gh", "issue", "view"]:
                 return FakeResult(0, json.dumps({**_make_issue(40, labels=[]), "labels": origin_labels}))
             if cmd[:3] == ["gh", "label", "list"]:
-                return FakeResult(0, json.dumps([{"name": "run:orca"}]))
+                return FakeResult(0, json.dumps([{"name": "run:orca"}, {"name": "run:herdr"}]))
             if cmd[:3] == ["gh", "issue", "create"]:
                 created.append(cmd)
                 return FakeResult(0, f"https://github.com/{SLUG}/issues/41\n")
@@ -299,11 +299,10 @@ class OrcaClientTest(IsolatedTickTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             draft = Path(tmp) / "draft.md"
             draft.write_text(VALID_FEATURE, encoding="utf-8")
-            create_issue_from_file(GitHubClient(runner=runner), SLUG, draft, origin=40)
-            origin_labels.append({"name": "run:orca"})
-            create_issue_from_file(GitHubClient(runner=runner), SLUG, draft, origin=40)
-        self.assertNotIn("run:orca", created[0])
-        self.assertIn("run:orca", created[1])
+            for labels in ([], ["run:orca"], ["run:herdr"]):
+                origin_labels[:] = [{"name": name} for name in labels]
+                create_issue_from_file(GitHubClient(runner=runner), SLUG, draft, origin=40)
+        self.assertEqual([[arg for arg in cmd if arg.startswith("run:")] for cmd in created], [[], ["run:orca"], ["run:herdr"]])
 
     def test_new_workspace_is_tied_to_the_issue_without_starting_a_chat(self) -> None:
         orca = FakeOrca()

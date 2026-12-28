@@ -301,7 +301,7 @@ class TickTest(IsolatedTickTestCase):
             )
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["human_turn"], "예")
-            self.assertEqual(rows[0]["lead"], "blocked")
+            self.assertEqual(rows[0]["lead"], "blocked · Herdr")
             self.assertIn("vally/baton-sandbox#1", out.getvalue())
 
     def test_cli_lint(self) -> None:

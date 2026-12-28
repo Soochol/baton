@@ -75,7 +75,8 @@ LEAD_LABEL_PREFIX = "lead:"
 ORCA_RUNNER = "orca"
 HERDR_RUNNER = "herdr"
 RUNNER_CHOICES = (ORCA_RUNNER, HERDR_RUNNER)
-ORCA_LABEL = f"run:{ORCA_RUNNER}"
+RUNNER_LABELS = {runner: f"run:{runner}" for runner in RUNNER_CHOICES}
+ORCA_LABEL = RUNNER_LABELS[ORCA_RUNNER]
 
 
 def lead_label(agent: str) -> str:

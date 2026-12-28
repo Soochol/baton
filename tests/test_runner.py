@@ -71,7 +71,7 @@ class RegisterTest(unittest.TestCase):
             with self.subTest(env=env, extra=extra):
                 code, out, err = self._cli(env, *create, *extra)
                 self.assertEqual(code, 0, err)
-                self.assertEqual("run:orca" in self.created, on_orca)
+                self.assertEqual([label for label in self.created if label.startswith("run:")], ["run:orca" if on_orca else "run:herdr"])
                 self.assertIn("띄울 곳: Orca" if on_orca else "띄울 곳: Herdr", out)
 
     def test_nothing_is_filed_when_the_place_is_unclear(self) -> None:
