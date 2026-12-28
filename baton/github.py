@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
 from urllib.parse import quote
 
-from baton.config import ORCA_LABEL, PLAIN_MODE, POTETO_MODE, lead_label
+from baton.config import HERDR_RUNNER, ORCA_RUNNER, PLAIN_MODE, POTETO_MODE, RUNNER_LABELS, lead_label
 
 
 class CommandResult(Protocol):
@@ -57,7 +57,12 @@ LEAD_LABELS: list[tuple[str, str, str]] = [
     (lead_label(PLAIN_MODE), "EDEDED", "baton: 방법론 없는 세션으로"),
 ]
 
-BATON_LABELS: list[tuple[str, str, str]] = [*BATON_LABELS, *LEAD_LABELS, (ORCA_LABEL, "0B7285", "baton: 세션을 Herdr 대신 Orca에 띄움")]
+RUN_LABELS: list[tuple[str, str, str]] = [
+    (RUNNER_LABELS[ORCA_RUNNER], "0B7285", "baton: 세션을 Herdr 대신 Orca에 띄움"),
+    (RUNNER_LABELS[HERDR_RUNNER], "5F3DC4", "baton: 세션을 Herdr에 띄움"),
+]
+
+BATON_LABELS: list[tuple[str, str, str]] = [*BATON_LABELS, *LEAD_LABELS, *RUN_LABELS]
 
 
 @dataclass(frozen=True)

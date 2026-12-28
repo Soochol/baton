@@ -751,8 +751,8 @@ class PotetoModeTest(IsolatedTickTestCase):
             )
             by_ticket = {r["ticket"]: r for r in rows}
             self.assertIn("vally/poteto-repo#1", by_ticket)
-            self.assertEqual(by_ticket["vally/poteto-repo#1"]["lead"], "poteto (agy/gemini-4-neon-high: working)")
-            self.assertEqual(by_ticket["vally/other-repo#2"]["lead"], "poteto (claude/claude-opus-5-5: -)")
+            self.assertEqual(by_ticket["vally/poteto-repo#1"]["lead"], "poteto (agy/gemini-4-neon-high: working) · Herdr")
+            self.assertEqual(by_ticket["vally/other-repo#2"]["lead"], "poteto (claude/claude-opus-5-5: -) · Herdr")
 
     def test_tick_poteto_agy_launches_agy_command_with_defaults(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

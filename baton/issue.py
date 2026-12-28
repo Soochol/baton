@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Sequence
 
-from baton.config import FLOW_LABEL_MODES, ORCA_LABEL, ORCA_RUNNER, PLAIN_MODE, POTETO_MODE, ConfigError, LeadConfig, lead_for_labels, lead_label, load_repo_config
+from baton.config import FLOW_LABEL_MODES, PLAIN_MODE, POTETO_MODE, RUNNER_LABELS, ConfigError, LeadConfig, lead_for_labels, lead_label, load_repo_config
 from baton.github import ExternalCommandError, GitHubClient, Issue, IssueRef
 
 VALID_KINDS = ("bug", "feature", "chore")
@@ -318,9 +318,11 @@ def create_issue_from_file(
         lead_for_labels(LeadConfig(), labels)
     except ConfigError as exc:
         return IssueRef(number=0, url=""), LintResult(ok=False, errors=[str(exc)])
-    if runner == ORCA_RUNNER or (runner is None and result.issue.origin is not None and _runs_on_orca(gh, repo_slug, result.issue.origin)):
-        gh.ensure_label(repo_slug, ORCA_LABEL)
-        labels.append(ORCA_LABEL)
+    if runner is None and result.issue.origin is not None:
+        runner = _labelled_runner(gh, repo_slug, result.issue.origin)
+    if runner is not None:
+        gh.ensure_label(repo_slug, RUNNER_LABELS[runner])
+        labels.append(RUNNER_LABELS[runner])
     ref = gh.create_issue(repo_slug, effective_title, result.issue.body, labels=labels)
     return replace(ref, held_reason=held_reason), result
 
@@ -330,11 +332,12 @@ def default_flow(issue: ParsedIssue) -> tuple[str, ...]:
     return (PLAIN_MODE,) if issue.origin is not None or safe_chore else ()
 
 
-def _runs_on_orca(gh: GitHubClient, repo_slug: str, number: int) -> bool:
+def _labelled_runner(gh: GitHubClient, repo_slug: str, number: int) -> str | None:
     try:
-        return ORCA_LABEL in gh.get_issue(repo_slug, number).labels
+        labels = gh.get_issue(repo_slug, number).labels
     except ExternalCommandError:
-        return False
+        return None
+    return next((runner for runner, label in RUNNER_LABELS.items() if label in labels), None)
 
 
 def risky_followup_reason(risk: str) -> str:

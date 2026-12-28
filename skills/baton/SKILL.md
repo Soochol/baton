@@ -18,7 +18,7 @@ description: baton에 올린 티켓을 살피고 다룬다. 진행 상태, 안 �
 | `baton:followup` | 관리 에이전트나 사람. `baton:ready`를 붙여야 시작한다 |
 | `baton:notes` | 끝난 티켓에 사람이 알 것이 남아 있다 |
 
-`run:orca`가 붙은 티켓은 Orca 워크스페이스에서, 없는 티켓은 Herdr에서 돈다. 돌리는 곳을 바꾸려면 `baton:ready`를 붙이기 전에 이 라벨을 붙이거나 뗀다.
+`run:orca`가 붙은 티켓은 Orca 워크스페이스에서, `run:herdr`가 붙었거나 둘 다 없는 티켓은 Herdr에서 돈다. 둘 다 붙으면 Orca다. 돌리는 곳을 바꾸려면 `baton:ready`를 붙이기 전에 라벨을 바꿔 붙인다.
 
 ## 할 일별 명령
 
